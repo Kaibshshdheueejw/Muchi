@@ -643,7 +643,7 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             if let cachedFileUrl = Self.getCachedAudioFile(videoId: currentVideoId, title: currentTitle, artist: currentArtist, isrc: currentIsrc) {
                 let minFullSongBytes: Int64 = fallbackDurationMs >= 90000
                     ? Int64((fallbackDurationMs / 1000.0) * 9500.0)
-                    : minUncappedAudioCacheBytes
+                    : Self.minUncappedAudioCacheBytes
                 let fileSize = ((try? FileManager.default.attributesOfItem(atPath: cachedFileUrl.path)[.size] as? NSNumber)?.int64Value) ?? 0
                 if fileSize >= minFullSongBytes {
                     resolvingOnDevice = false

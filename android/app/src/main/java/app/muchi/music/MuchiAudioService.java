@@ -34,7 +34,6 @@ import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
-import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -1740,7 +1739,6 @@ public class MuchiAudioService extends Service {
     }
 
     private final class PrebufferedDataSource extends BaseDataSource {
-        private final List<TransferListener> listeners = new ArrayList<>();
         private DataSpec dataSpec;
         private HeadBufferEntry headEntry;
         private int headOffset = 0;
@@ -1749,17 +1747,11 @@ public class MuchiAudioService extends Service {
         private boolean headOpened = false;
         private DefaultHttpDataSource upstream;
         private boolean upstreamOpened = false;
+        private boolean transferActive = false;
         private long remainingAfterHead = C.LENGTH_UNSET;
 
         PrebufferedDataSource() {
             super(true);
-        }
-
-        @Override
-        public void addTransferListener(@NonNull TransferListener transferListener) {
-            super.addTransferListener(transferListener);
-            listeners.add(transferListener);
-            if (upstream != null) upstream.addTransferListener(transferListener);
         }
 
         @Override
@@ -1784,6 +1776,7 @@ public class MuchiAudioService extends Service {
                 }
                 this.headOpened = true;
                 transferStarted(dataSpec);
+                this.transferActive = true;
                 if (wantLen != C.LENGTH_UNSET) return wantLen;
                 if (entry.totalContentLength > 0 && dataSpec.position < entry.totalContentLength) {
                     return entry.totalContentLength - dataSpec.position;
@@ -1793,13 +1786,14 @@ public class MuchiAudioService extends Service {
 
             this.headEntry = null;
             this.headOpened = false;
+            transferInitializing(dataSpec);
             DefaultHttpDataSource.Factory factory = buildConfiguredHttpFactory(uriStr, urlUserAgentMap.get(uriStr));
             this.upstream = factory.createDataSource();
-            for (TransferListener tl : listeners) {
-                this.upstream.addTransferListener(tl);
-            }
+            long opened = this.upstream.open(dataSpec);
             this.upstreamOpened = true;
-            return this.upstream.open(dataSpec);
+            transferStarted(dataSpec);
+            this.transferActive = true;
+            return opened;
         }
 
         @Override
@@ -1829,17 +1823,18 @@ public class MuchiAudioService extends Service {
                     String uriStr = dataSpec.uri != null ? dataSpec.uri.toString() : "";
                     DefaultHttpDataSource.Factory factory = buildConfiguredHttpFactory(uriStr, urlUserAgentMap.get(uriStr));
                     upstream = factory.createDataSource();
-                    for (TransferListener tl : listeners) {
-                        upstream.addTransferListener(tl);
-                    }
                     long opened = upstream.open(tailSpec);
                     upstreamOpened = true;
                     if (opened == 0L) return C.RESULT_END_OF_INPUT;
                 }
-                return upstream.read(buffer, offset, length);
+                int n = upstream.read(buffer, offset, length);
+                if (n > 0) bytesTransferred(n);
+                return n;
             }
             if (upstream != null) {
-                return upstream.read(buffer, offset, length);
+                int n = upstream.read(buffer, offset, length);
+                if (n > 0) bytesTransferred(n);
+                return n;
             }
             return C.RESULT_END_OF_INPUT;
         }
@@ -1868,8 +1863,9 @@ public class MuchiAudioService extends Service {
             }
             upstreamOpened = false;
             upstream = null;
-            if (headOpened) {
-                headOpened = false;
+            headOpened = false;
+            if (transferActive) {
+                transferActive = false;
                 transferEnded();
             }
             headEntry = null;
