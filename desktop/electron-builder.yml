@@ -1,0 +1,50 @@
+appId: com.kaibshshdheueejw.muchi
+productName: Muchi
+copyright: Copyright © 2026 Kaibshshdheueejw
+asar: true
+compression: normal
+directories:
+  output: dist
+  buildResources: assets
+files:
+  - main.cjs
+  - preload.cjs
+  - package.json
+  - assets/**/*
+  - from: ../server.js
+    to: server.js
+  - from: ../src
+    to: src
+    filter:
+      - "**/*"
+  - from: ../public
+    to: public
+    filter:
+      - "**/*"
+      - "!assets/aistudio/**"
+  - "!**/.aistudio/**"
+  - "!**/.playwright-cli/**"
+  - "!**/.dev.vars*"
+  - "!**/.muchi-cloud-db.json"
+  - "!**/android/**"
+  - "!**/ios/**"
+  - "!**/native-shell/**"
+  - "!**/dist/**"
+win:
+  icon: assets/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+  requestedExecutionLevel: asInvoker
+  verifyUpdateCodeSignature: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Muchi
+  uninstallDisplayName: Muchi
+  artifactName: "Muchi-Setup-${version}-x64.${ext}"

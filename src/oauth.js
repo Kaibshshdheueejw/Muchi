@@ -710,8 +710,17 @@ export async function handleUserLibrary(request, env) {
         }
       }
       for (const p of (body.playlists || [])) {
-        const k = p && (p.id || p.name);
-        if (k) plMap.set(k, p);
+        if (!p) continue;
+        const k = p.id || p.name;
+        if (!k) continue;
+        if (p.id) {
+          for (const [ek, ep] of plMap.entries()) {
+            if (ep && ep.id === p.id) {
+              plMap.delete(ek);
+            }
+          }
+        }
+        plMap.set(k, p);
       }
 
       const followMap = new Map();

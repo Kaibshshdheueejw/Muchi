@@ -11,17 +11,19 @@ const __dirname = path.dirname(__filename);
 const PORT = 3000;
 const HOST = "0.0.0.0";
 const CLOUD_DB_FILE = path.join(__dirname, ".muchi-cloud-db.json");
+let _overrideCloudDbFile = "";
 
 // Persistent Cloudflare D1 stub for session, OAuth state & user library storage
 function createInMemoryD1() {
+  const cloudDbFile = (typeof _overrideCloudDbFile === "string" && _overrideCloudDbFile) || CLOUD_DB_FILE;
   const sessions = new Map();
   const oauthStates = new Map();
   const userLibraries = new Map();
 
   // Load persisted sessions & user libraries from disk if present
   try {
-    if (fs.existsSync(CLOUD_DB_FILE)) {
-      const raw = JSON.parse(fs.readFileSync(CLOUD_DB_FILE, "utf8") || "{}");
+    if (fs.existsSync(cloudDbFile)) {
+      const raw = JSON.parse(fs.readFileSync(cloudDbFile, "utf8") || "{}");
       if (raw && raw.sessions && typeof raw.sessions === "object") {
         for (const [k, v] of Object.entries(raw.sessions)) {
           if (v && v.expires_at > Date.now()) sessions.set(k, v);
@@ -40,11 +42,12 @@ function createInMemoryD1() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       try {
+        fs.mkdirSync(path.dirname(cloudDbFile), { recursive: true });
         const dump = {
           sessions: Object.fromEntries(sessions.entries()),
           userLibraries: Object.fromEntries(userLibraries.entries()),
         };
-        fs.writeFileSync(CLOUD_DB_FILE, JSON.stringify(dump), "utf8");
+        fs.writeFileSync(cloudDbFile, JSON.stringify(dump), { encoding: "utf8", mode: 0o600 });
       } catch {}
     }, 150);
   };
@@ -174,135 +177,173 @@ function createInMemoryKV() {
   };
 }
 
-const env = {
-  DB: createInMemoryD1(),
-  CACHE: createInMemoryKV(),
-  GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || "",
-  GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET || "",
-  GOOGLE_REDIRECT_URI: process.env.GOOGLE_REDIRECT_URI || "",
-  // Secrets must be injected explicitly. Empty values keep auth/webhooks off
-  // instead of silently enabling a shared preview credential in production.
-  MUCHI_SESSION_SECRET: process.env.MUCHI_SESSION_SECRET || "",
-  MUCHI_ADMIN_KEY: process.env.MUCHI_ADMIN_KEY || process.env.ADMIN_KEY || "",
-  ADMIN_EMAILS: process.env.ADMIN_EMAILS || "",
-  WEBHOOK_SECRET: process.env.WEBHOOK_SECRET || "",
-  GITHUB_WEBHOOK_SECRET: process.env.GITHUB_WEBHOOK_SECRET || "",
-  MUCHI_WEBHOOK_SECRET: process.env.MUCHI_WEBHOOK_SECRET || "",
-  MUCHI_GITHUB: process.env.MUCHI_GITHUB || "",
-  MUCHI_GITHUB_REPO: process.env.MUCHI_GITHUB_REPO || "Kaibshshdheueejw/Muchi",
-  MUCHI_PREVIEW_SEED: process.env.MUCHI_PREVIEW_SEED || "",
-  MUCHI_CORS_ORIGINS: process.env.MUCHI_CORS_ORIGINS || "",
-  MUCHI_DEBUG: process.env.MUCHI_DEBUG || "",
-  NODE_ENV: process.env.NODE_ENV || "production",
-};
-
-const app = express();
-app.disable("x-powered-by");
-
-// Global HTTP Security Headers. The policy is intentionally compatible with
-// the existing Web shell (inline styles, generated markup, YouTube iframe),
-// while blocking objects, unknown framing, and non-HTTPS remote code.
-app.use((req, res, next) => {
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("X-Frame-Options", "SAMEORIGIN");
-  res.setHeader("X-XSS-Protection", "1; mode=block");
-  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
-  res.setHeader("Content-Security-Policy", "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https: wss:; font-src 'self' data: https:; style-src 'self' 'unsafe-inline' https:; script-src 'self' 'unsafe-inline' https://www.youtube.com https://www.gstatic.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; worker-src 'self' blob:;");
-  const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
-  if (req.secure || forwardedProto === "https") {
-    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
-  }
-  next();
-});
-
-// Never let the private local session/library database resolve through the SPA
-// fallback or a static-file route, even if a developer creates it locally.
-app.get("/.muchi-cloud-db.json", (_req, res) => res.sendStatus(404));
-
-// Serve static assets from public/ directory
-const publicDir = path.join(__dirname, "public");
-app.use(express.static(publicDir));
-
-app.get(["/privacy", "/privacy.html"], (req, res) => {
-  res.sendFile(path.join(publicDir, "privacy.html"));
-});
-app.get(["/terms", "/terms.html"], (req, res) => {
-  res.sendFile(path.join(publicDir, "terms.html"));
-});
-
-// Route all /api requests to the Worker fetch handler
-app.use("/api", async (req, res) => {
+export function createMuchiApp(options = {}) {
+  const userDataDir = options && typeof options.userDataDir === "string" && options.userDataDir.trim()
+    ? options.userDataDir.trim()
+    : "";
+  _overrideCloudDbFile = userDataDir
+    ? path.join(userDataDir, "muchi-cloud-db.json")
+    : "";
+  let dbInstance;
   try {
-    const protocol = req.headers["x-forwarded-proto"] || req.protocol || "http";
-    const host = req.get("host") || "localhost:3000";
-    const fullUrl = new URL(req.originalUrl, `${protocol}://${host}`);
+    dbInstance = createInMemoryD1();
+  } finally {
+    _overrideCloudDbFile = "";
+  }
 
-    const headers = new Headers();
-    for (const [key, val] of Object.entries(req.headers)) {
-      if (val !== undefined) {
-        if (Array.isArray(val)) {
-          for (const v of val) headers.append(key, v);
-        } else {
-          headers.set(key, val);
+  const env = {
+    DB: dbInstance,
+    CACHE: createInMemoryKV(),
+    GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || "",
+    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET || "",
+    GOOGLE_REDIRECT_URI: process.env.GOOGLE_REDIRECT_URI || "",
+    // Secrets must be injected explicitly. Empty values keep auth/webhooks off
+    // instead of silently enabling a shared preview credential in production.
+    MUCHI_SESSION_SECRET: process.env.MUCHI_SESSION_SECRET || "",
+    MUCHI_ADMIN_KEY: process.env.MUCHI_ADMIN_KEY || process.env.ADMIN_KEY || "",
+    ADMIN_EMAILS: process.env.ADMIN_EMAILS || "",
+    WEBHOOK_SECRET: process.env.WEBHOOK_SECRET || "",
+    GITHUB_WEBHOOK_SECRET: process.env.GITHUB_WEBHOOK_SECRET || "",
+    MUCHI_WEBHOOK_SECRET: process.env.MUCHI_WEBHOOK_SECRET || "",
+    MUCHI_GITHUB: process.env.MUCHI_GITHUB || "",
+    MUCHI_GITHUB_REPO: process.env.MUCHI_GITHUB_REPO || "Kaibshshdheueejw/Muchi",
+    MUCHI_PREVIEW_SEED: process.env.MUCHI_PREVIEW_SEED || "",
+    MUCHI_CORS_ORIGINS: process.env.MUCHI_CORS_ORIGINS || "",
+    MUCHI_DEBUG: process.env.MUCHI_DEBUG || "",
+    NODE_ENV: process.env.NODE_ENV || "production",
+  };
+
+  const app = express();
+  app.disable("x-powered-by");
+
+  // Global HTTP Security Headers. The policy is intentionally compatible with
+  // the existing Web shell (inline styles, generated markup, YouTube iframe),
+  // while blocking objects, unknown framing, and non-HTTPS remote code.
+  app.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-XSS-Protection", "1; mode=block");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    res.setHeader("Content-Security-Policy", "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.usercontent.goog; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https:; font-src 'self' data: https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; style-src-elem 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; script-src 'self' https://www.youtube.com https://www.gstatic.com; script-src-elem 'self' https://www.youtube.com https://www.gstatic.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; worker-src 'self' blob:; form-action 'self';");
+    next();
+  });
+
+  // Never let the private local session/library database resolve through the SPA
+  // fallback or a static-file route, even if a developer creates it locally.
+  app.get(["/.muchi-cloud-db.json", "/muchi-cloud-db.json"], (_req, res) => res.sendStatus(404));
+
+  // Serve static assets from public/ directory
+  const publicDir = path.join(__dirname, "public");
+  app.use(express.static(publicDir));
+
+  app.get(["/privacy", "/privacy.html"], (req, res) => {
+    res.sendFile(path.join(publicDir, "privacy.html"));
+  });
+  app.get(["/terms", "/terms.html"], (req, res) => {
+    res.sendFile(path.join(publicDir, "terms.html"));
+  });
+
+  // Route all /api requests to the Worker fetch handler
+  app.use("/api", async (req, res) => {
+    try {
+      const protocol = req.headers["x-forwarded-proto"] || req.protocol || "http";
+      const host = req.get("host") || "localhost:3000";
+      const fullUrl = new URL(req.originalUrl, `${protocol}://${host}`);
+
+      const headers = new Headers();
+      for (const [key, val] of Object.entries(req.headers)) {
+        if (val !== undefined) {
+          if (Array.isArray(val)) {
+            for (const v of val) headers.append(key, v);
+          } else {
+            headers.set(key, val);
+          }
         }
       }
-    }
 
-    const method = req.method.toUpperCase();
-    const hasBody = method !== "GET" && method !== "HEAD";
+      const method = req.method.toUpperCase();
+      const hasBody = method !== "GET" && method !== "HEAD";
 
-    const webReq = new Request(fullUrl.toString(), {
-      method,
-      headers,
-      body: hasBody ? req : undefined,
-      duplex: hasBody ? "half" : undefined,
-    });
+      const webReq = new Request(fullUrl.toString(), {
+        method,
+        headers,
+        body: hasBody ? req : undefined,
+        duplex: hasBody ? "half" : undefined,
+      });
 
-    const webRes = await worker.fetch(webReq, env, {
-      waitUntil: (p) => p && typeof p.catch === "function" && p.catch(console.error),
-      passThroughOnException: () => {},
-    });
+      const webRes = await worker.fetch(webReq, env, {
+        waitUntil: (p) => p && typeof p.catch === "function" && p.catch(console.error),
+        passThroughOnException: () => {},
+      });
 
-    res.status(webRes.status);
+      res.status(webRes.status);
 
-    if (typeof webRes.headers.getSetCookie === "function") {
-      const cookies = webRes.headers.getSetCookie();
-      if (cookies.length > 0) {
-        res.setHeader("set-cookie", cookies);
+      if (typeof webRes.headers.getSetCookie === "function") {
+        const cookies = webRes.headers.getSetCookie();
+        if (cookies.length > 0) {
+          res.setHeader("set-cookie", cookies);
+        }
+      }
+
+      for (const [k, v] of webRes.headers.entries()) {
+        if (k.toLowerCase() === "set-cookie") continue;
+        res.setHeader(k, v);
+      }
+
+      if (!webRes.body) {
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(webRes.body);
+      nodeStream.pipe(res);
+    } catch (err) {
+      console.error("API handler error:", err);
+      if (!res.headersSent) {
+        const isDev = process.env.NODE_ENV === "development";
+        res.status(500).json({ error: isDev ? String((err && err.message) || err) : "Internal server error" });
       }
     }
+  });
 
-    for (const [k, v] of webRes.headers.entries()) {
-      if (k.toLowerCase() === "set-cookie") continue;
-      res.setHeader(k, v);
+  // SPA fallback for all unmatched navigation requests
+  app.use((req, res) => {
+    if (req.method === "GET") {
+      res.sendFile(path.join(publicDir, "index.html"));
+    } else {
+      res.status(404).json({ error: "Not found" });
     }
+  });
 
-    if (!webRes.body) {
-      res.end();
-      return;
-    }
+  return { app, env };
+}
 
-    const nodeStream = Readable.fromWeb(webRes.body);
-    nodeStream.pipe(res);
-  } catch (err) {
-    console.error("API handler error:", err);
-    if (!res.headersSent) {
-      const isDev = process.env.NODE_ENV === "development";
-      res.status(500).json({ error: isDev ? String((err && err.message) || err) : "Internal server error" });
-    }
-  }
-});
+export async function startMuchiServer({ port = PORT, host = HOST, userDataDir } = {}) {
+  const { app, env } = createMuchiApp({ userDataDir });
+  return await new Promise((resolve, reject) => {
+    const server = app.listen(port, host, () => {
+      const addr = server.address();
+      const boundPort = addr && typeof addr === "object" ? addr.port : port;
+      resolve({
+        server,
+        port: boundPort,
+        host,
+        app,
+        env,
+        close: () => new Promise((done) => server.close(() => done())),
+      });
+    });
+    server.once("error", reject);
+  });
+}
 
-// SPA fallback for all unmatched navigation requests
-app.use((req, res) => {
-  if (req.method === "GET") {
-    res.sendFile(path.join(publicDir, "index.html"));
-  } else {
-    res.status(404).json({ error: "Not found" });
-  }
-});
-
-app.listen(PORT, HOST, () => {
-  console.log(`Muchi server running on http://${HOST}:${PORT}`);
-});
+const isDirectEntry = Boolean(process.argv[1] && path.resolve(process.argv[1]) === __filename);
+if (isDirectEntry) {
+  startMuchiServer({ port: PORT, host: HOST }).then(({ port, host }) => {
+    console.log(`Muchi server running on http://${host}:${port}`);
+  }).catch((err) => {
+    console.error("Failed to start Muchi server:", err);
+    process.exit(1);
+  });
+}

@@ -29,8 +29,12 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.BaseDataSource;
+import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -44,6 +48,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -51,7 +56,9 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -81,6 +88,8 @@ public class MuchiAudioService extends Service {
     public static final String ACTION_SESSION = "app.muchi.music.action.SESSION";
     public static final String ACTION_PREFS = "app.muchi.music.action.PREFS";
     public static final String ACTION_NEXT_TRACK = "app.muchi.music.action.NEXT_TRACK";
+    public static final String ACTION_SET_QUEUE = "app.muchi.music.action.SET_QUEUE";
+    public static final String ACTION_UPDATE_QUEUE_PREFS = "app.muchi.music.action.UPDATE_QUEUE_PREFS";
     public static final String ACTION_STOP = "app.muchi.music.action.STOP";
     /** Notification transport buttons (v1.5.4): these arrive as getService
      *  PendingIntents from the media notification itself. */
@@ -104,11 +113,17 @@ public class MuchiAudioService extends Service {
     public static final String EXTRA_NORMALIZE = "normalize";
     public static final String EXTRA_SPEED = "speed";
     public static final String EXTRA_SPATIAL = "spatial";
+    public static final String EXTRA_QUEUE_JSON = "queueJson";
+    public static final String EXTRA_QUEUE_INDEX = "queueIndex";
+    public static final String EXTRA_SHUFFLE = "shuffle";
+    public static final String EXTRA_REPEAT = "repeat";
+    private static final String QUEUE_SNAPSHOT_FILE = "muchi_native_queue.json";
 
     /** Service → plugin channel (main thread). */
     public interface PluginListener {
         void onControls(String message, long positionMs);
         void onProgress(long positionMs, long durationMs, boolean playing);
+        void onStateSync(String stateJson);
     }
 
     /**
@@ -126,6 +141,9 @@ public class MuchiAudioService extends Service {
         public void sessionIntent(Intent i) { ticker.post(() -> handleSessionIntent(i)); }
         public void prefsIntent(Intent i) { ticker.post(() -> handlePrefsIntent(i)); }
         public void nextTrackIntent(Intent i) { ticker.post(() -> handleNextTrackIntent(i)); }
+        public void setQueueIntent(Intent i) { ticker.post(() -> handleSetQueueIntent(i)); }
+        public void updateQueuePrefsIntent(Intent i) { ticker.post(() -> handleUpdateQueuePrefsIntent(i)); }
+        public String getPlaybackSnapshotJson() { return buildSnapshotJson(); }
         public void pausePlayback() {
             ticker.post(() -> {
                 cancelPendingCacheStart();
@@ -134,8 +152,12 @@ public class MuchiAudioService extends Service {
                     updatePlaybackState(false, mirrorPositionMs);
                     showNotification();
                     updateLocks(false);
+                    persistQueueSnapshotAsync(true);
+                    emitStateSync();
                 } else if (player != null) {
                     player.pause();
+                    persistQueueSnapshotAsync(true);
+                    emitStateSync();
                 }
             });
         }
@@ -147,11 +169,15 @@ public class MuchiAudioService extends Service {
                     updatePlaybackState(true, mirrorPositionMs);
                     showNotification();
                     updateLocks(true);
+                    persistQueueSnapshotAsync(true);
+                    emitStateSync();
                 } else if (player != null) {
                     startInForeground();
                     player.play();
                     showNotification();
                     updateLocks(true);
+                    persistQueueSnapshotAsync(true);
+                    emitStateSync();
                 }
             });
         }
@@ -176,6 +202,7 @@ public class MuchiAudioService extends Service {
                     }
                     updatePlaybackState(isCurrentlyPlaying(), targetMs);
                 }
+                persistQueueSnapshotAsync(true);
             });
         }
         public void stopAll() {
@@ -199,6 +226,7 @@ public class MuchiAudioService extends Service {
     private NotificationManager notificationManager;
     private PluginListener listener;
     private static volatile PluginListener staticListener;
+    private static volatile MuchiAudioService activeServiceInstance;
     private PowerManager.WakeLock cpuWakeLock;
     private WifiManager.WifiLock wifiLock;
 
@@ -232,6 +260,7 @@ public class MuchiAudioService extends Service {
     private String currentRequestedUrl;
     private String currentVideoId = "";
     private String currentCandidates = "";
+    private String currentSource = "";
     private long currentDurationMs = 0L;
     private boolean triedOnDeviceResolve = false;
     private int midSongRecoveryCount = 0;
@@ -252,6 +281,112 @@ public class MuchiAudioService extends Service {
     private boolean mirrorPlaying = false;
     private long mirrorPositionMs = 0L;
     private long mirrorDurationMs = 0L;
+
+    // Full native queue ownership (Spotify-grade background progression & hydration):
+    private static class NativeQueueTrack {
+        String id = "";
+        String title = "Muchi";
+        String artist = "";
+        String artwork = "";
+        String videoId = "";
+        String candidates = "";
+        String isrc = "";
+        String source = "";
+        String url = "";
+        String trackId = "";
+        String stationId = "";
+        long durationMs = 0L;
+
+        static NativeQueueTrack fromJson(JSONObject obj) {
+            if (obj == null) return null;
+            NativeQueueTrack t = new NativeQueueTrack();
+            t.id = obj.optString("id", "").trim();
+            String rawTitle = obj.optString("title", "").trim();
+            t.title = rawTitle.isEmpty() ? "Muchi" : rawTitle;
+            t.artist = obj.optString("artist", "").trim();
+            t.artwork = obj.optString("artwork", "").trim();
+            t.videoId = obj.optString("videoId", "").trim();
+            t.candidates = obj.optString("candidates", "").trim();
+            t.isrc = obj.optString("isrc", "").trim();
+            t.source = obj.optString("source", "").trim();
+            String rawUrl = obj.optString("streamUrl", "");
+            if (rawUrl.isEmpty()) rawUrl = obj.optString("url", "");
+            t.url = rawUrl.trim();
+            t.trackId = obj.optString("trackId", "").trim();
+            t.stationId = obj.optString("stationId", "").trim();
+            long durMs = obj.optLong("durationMs", 0L);
+            if (durMs <= 0L) {
+                double durSec = obj.optDouble("duration", 0.0);
+                if (durSec > 0.0) durMs = Math.round(durSec * 1000.0);
+            }
+            t.durationMs = Math.max(0L, durMs);
+            return t;
+        }
+
+        JSONObject toJson() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("id", id);
+                obj.put("title", title);
+                obj.put("artist", artist);
+                obj.put("artwork", artwork);
+                obj.put("videoId", videoId);
+                obj.put("candidates", candidates);
+                obj.put("isrc", isrc);
+                obj.put("source", source);
+                obj.put("url", url);
+                obj.put("trackId", trackId);
+                obj.put("stationId", stationId);
+                obj.put("durationMs", durationMs);
+                obj.put("duration", durationMs > 0 ? (durationMs / 1000.0) : 0.0);
+            } catch (Exception ignored) {}
+            return obj;
+        }
+
+        String canonicalKey() {
+            if (!videoId.isEmpty()) return "vid:" + videoId;
+            String t = title.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim();
+            String a = artist.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim();
+            if (!t.isEmpty()) return "song:" + t + "|" + a;
+            if (!id.isEmpty()) return "id:" + id;
+            return url;
+        }
+
+        boolean sameAs(NativeQueueTrack other) {
+            if (other == null) return false;
+            if (!videoId.isEmpty() && !other.videoId.isEmpty() && videoId.equals(other.videoId)) return true;
+            String k1 = canonicalKey();
+            String k2 = other.canonicalKey();
+            return !k1.isEmpty() && k1.equals(k2);
+        }
+
+        boolean matches(String vid, String titleArg, String artistArg) {
+            String v = vid != null ? vid.trim() : "";
+            if (!v.isEmpty() && !videoId.isEmpty() && v.equals(videoId)) return true;
+            String t1 = title.toLowerCase(java.util.Locale.ROOT).trim();
+            String t2 = titleArg != null ? titleArg.toLowerCase(java.util.Locale.ROOT).trim() : "";
+            if (t1.isEmpty() || !t1.equals(t2)) return false;
+            String a1 = artist.toLowerCase(java.util.Locale.ROOT).trim();
+            String a2 = artistArg != null ? artistArg.toLowerCase(java.util.Locale.ROOT).trim() : "";
+            return a1.isEmpty() || a2.isEmpty() || a1.equals(a2) || a1.contains(a2) || a2.contains(a1);
+        }
+    }
+
+    private final Object queueLock = new Object();
+    private final List<NativeQueueTrack> nativeQueue = new ArrayList<>();
+    private int nativeQueueIndex = -1;
+    private int pendingNextQueueIndex = -1;
+    private boolean shuffleEnabled = false;
+    private String repeatMode = "off";
+    private final Set<String> shuffleVisitedKeys = new java.util.HashSet<>();
+    private volatile long queueSequence = 0L;
+    private volatile long queueStateVersion = 0L;
+    private volatile boolean queueRefillInFlight = false;
+    private volatile long lastPersistedAtMs = 0L;
+    private volatile String activeStreamingUrl = "";
+    private NativeQueueTrack queuedExoNextTrack = null;
+    private NextTrackInfo queuedExoNextInfo = null;
+    private String queuedExoNextUrl = "";
 
     // Spotify-like gapless background auto-advance pipeline: holds the pre-queued
     // next track in native memory so playback never stops when the screen is locked
@@ -363,6 +498,7 @@ public class MuchiAudioService extends Service {
             lastReportedPlaying = playing;
             if (l != null) l.onProgress(positionMs, durationMs, playing);
             updatePlaybackState(playing, positionMs);
+            if (playing) persistQueueSnapshotAsync(false);
             ticker.postDelayed(tick, 250L);
         }
     };
@@ -372,6 +508,7 @@ public class MuchiAudioService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        activeServiceInstance = this;
         notificationManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         createChannel();
         initLocks();
@@ -379,6 +516,7 @@ public class MuchiAudioService extends Service {
         // use the same lock, so stale temporary files cannot be removed underneath an
         // active download or a final publication.
         sharedResolvePool.execute(() -> getAudioCacheDir(getApplicationContext()));
+        io.execute(this::restoreQueueFromDisk);
     }
 
     private void initLocks() {
@@ -448,6 +586,10 @@ public class MuchiAudioService extends Service {
             handlePrefsIntent(intent);
         } else if (ACTION_NEXT_TRACK.equals(action)) {
             handleNextTrackIntent(intent);
+        } else if (ACTION_SET_QUEUE.equals(action)) {
+            handleSetQueueIntent(intent);
+        } else if (ACTION_UPDATE_QUEUE_PREFS.equals(action)) {
+            handleUpdateQueuePrefsIntent(intent);
         } else if (ACTION_TOGGLE.equals(action)) {
             if (mirrorMode) {
                 mirrorPlaying = !mirrorPlaying;
@@ -455,6 +597,8 @@ public class MuchiAudioService extends Service {
                 showNotification();
                 updateLocks(mirrorPlaying);
                 emitControls(mirrorPlaying ? "play" : "pause", mirrorPositionMs);
+                persistQueueSnapshotAsync(true);
+                emitStateSync();
             } else if (player != null) {
                 if (player.isPlaying()) {
                     cancelPendingCacheStart();
@@ -464,18 +608,13 @@ public class MuchiAudioService extends Service {
                     player.play();
                     emitControls("play", player.getCurrentPosition());
                 }
+                persistQueueSnapshotAsync(true);
+                emitStateSync();
             }
         } else if (ACTION_NEXT.equals(action)) {
-            if (queuedNextTrack != null) {
-                NextTrackInfo next = queuedNextTrack;
-                queuedNextTrack = null;
-                emitControls("auto-advance", 0L);
-                loadTrack(next.url, next.videoId, next.candidates, next.title, next.artist, next.artwork, next.durationMs, 0L, next.isrc);
-            } else {
-                emitControls("next", 0L);
-            }
+            advanceQueueNative(true);
         } else if (ACTION_PREV.equals(action)) {
-            emitControls("previous", 0L);
+            previousQueueNative();
         } else if (intent == null && ((player != null && (player.isPlaying() || player.getPlayWhenReady())) || (mirrorMode && mirrorPlaying) || resolvingOnDevice)) {
             // START_STICKY restart: the OS recreated us. Re-attach the
             // foreground notification so background playback survives a
@@ -632,6 +771,7 @@ public class MuchiAudioService extends Service {
         }
         if ((url == null || url.isEmpty()) && (videoId == null || videoId.isEmpty()) && (title == null || title.isEmpty())) {
             queuedNextTrack = null;
+            syncExoPlayerNextMediaItem();
             return;
         }
         queuedNextTrack = new NextTrackInfo(url, videoId, candidates, title, artist, artwork, durationMs, isrc, sequence);
@@ -640,6 +780,769 @@ public class MuchiAudioService extends Service {
         } else if (shouldPreload && title != null && !title.isEmpty()) {
             preloadStream("", candidates != null ? candidates : "", title, artist != null ? artist : "", isrc != null ? isrc : "");
         }
+        syncExoPlayerNextMediaItem();
+    }
+
+    private void handleSetQueueIntent(Intent intent) {
+        if (intent == null) return;
+        long seq = Math.max(0L, intent.getLongExtra(EXTRA_NEXT_SEQUENCE, 0L));
+        synchronized (queueLock) {
+            if (seq > 0L && seq < queueSequence) return;
+            if (seq > 0L) queueSequence = seq;
+            String queueJson = intent.getStringExtra(EXTRA_QUEUE_JSON);
+            int idx = intent.getIntExtra(EXTRA_QUEUE_INDEX, -1);
+            boolean shuf = intent.getBooleanExtra(EXTRA_SHUFFLE, shuffleEnabled);
+            String rep = intent.getStringExtra(EXTRA_REPEAT);
+            if (rep != null && ("off".equals(rep) || "all".equals(rep) || "one".equals(rep))) {
+                repeatMode = rep;
+            }
+            shuffleEnabled = shuf;
+            nativeQueue.clear();
+            if (queueJson != null && !queueJson.isEmpty()) {
+                try {
+                    JSONArray arr = new JSONArray(queueJson);
+                    for (int i = 0; i < arr.length(); i++) {
+                        NativeQueueTrack item = NativeQueueTrack.fromJson(arr.optJSONObject(i));
+                        if (item != null) nativeQueue.add(item);
+                    }
+                } catch (Exception ignored) {}
+            }
+            if (nativeQueue.isEmpty()) {
+                nativeQueueIndex = -1;
+            } else {
+                nativeQueueIndex = Math.max(0, Math.min(nativeQueue.size() - 1, idx >= 0 ? idx : 0));
+            }
+            shuffleVisitedKeys.clear();
+            pendingNextQueueIndex = -1;
+            if (nativeQueueIndex >= 0 && nativeQueueIndex < nativeQueue.size()) {
+                String k = nativeQueue.get(nativeQueueIndex).canonicalKey();
+                if (!k.isEmpty()) shuffleVisitedKeys.add(k);
+                NativeQueueTrack cur = nativeQueue.get(nativeQueueIndex);
+                if (!cur.source.isEmpty()) currentSource = cur.source;
+            }
+            queueStateVersion++;
+        }
+        preloadUpcomingFromQueue();
+        syncExoPlayerNextMediaItem();
+        maybeRefillQueueNativelyAsync(false);
+        persistQueueSnapshotAsync(true);
+        emitStateSync();
+    }
+
+    private void handleUpdateQueuePrefsIntent(Intent intent) {
+        if (intent == null) return;
+        synchronized (queueLock) {
+            if (intent.hasExtra(EXTRA_SHUFFLE)) {
+                shuffleEnabled = intent.getBooleanExtra(EXTRA_SHUFFLE, shuffleEnabled);
+                if (shuffleEnabled && nativeQueueIndex >= 0 && nativeQueueIndex < nativeQueue.size()) {
+                    String k = nativeQueue.get(nativeQueueIndex).canonicalKey();
+                    if (!k.isEmpty()) shuffleVisitedKeys.add(k);
+                }
+            }
+            if (intent.hasExtra(EXTRA_REPEAT)) {
+                String rep = intent.getStringExtra(EXTRA_REPEAT);
+                if ("off".equals(rep) || "all".equals(rep) || "one".equals(rep)) {
+                    repeatMode = rep;
+                }
+            }
+            pendingNextQueueIndex = -1;
+            queueStateVersion++;
+        }
+        preloadUpcomingFromQueue();
+        syncExoPlayerNextMediaItem();
+        persistQueueSnapshotAsync(true);
+        emitStateSync();
+    }
+
+    private int peekNextQueueIndexLocked(boolean userSkip) {
+        if (nativeQueue.isEmpty()) return -1;
+        if ("one".equals(repeatMode) && !userSkip) {
+            return nativeQueueIndex >= 0 && nativeQueueIndex < nativeQueue.size() ? nativeQueueIndex : 0;
+        }
+        if (shuffleEnabled && pendingNextQueueIndex >= 0 && pendingNextQueueIndex < nativeQueue.size()
+                && pendingNextQueueIndex != nativeQueueIndex) {
+            return pendingNextQueueIndex;
+        }
+        NativeQueueTrack cur = (nativeQueueIndex >= 0 && nativeQueueIndex < nativeQueue.size())
+                ? nativeQueue.get(nativeQueueIndex)
+                : null;
+        if (shuffleEnabled && nativeQueue.size() > 1) {
+            List<Integer> unvisited = new ArrayList<>();
+            List<Integer> diffArtist = new ArrayList<>();
+            String curArtist = cur != null ? cur.artist.toLowerCase(java.util.Locale.ROOT).trim() : "";
+            for (int i = 0; i < nativeQueue.size(); i++) {
+                NativeQueueTrack cand = nativeQueue.get(i);
+                if (i == nativeQueueIndex || (cur != null && cur.sameAs(cand))) continue;
+                String k = cand.canonicalKey();
+                if (!shuffleVisitedKeys.contains(k)) {
+                    unvisited.add(i);
+                    String cArtist = cand.artist.toLowerCase(java.util.Locale.ROOT).trim();
+                    if (curArtist.isEmpty() || !cArtist.equals(curArtist)) {
+                        diffArtist.add(i);
+                    }
+                }
+            }
+            if (unvisited.isEmpty()) {
+                if (!"all".equals(repeatMode) && (nativeQueue.size() - 1 - Math.max(0, nativeQueueIndex)) <= 0) {
+                    return -1;
+                }
+                for (int i = 0; i < nativeQueue.size(); i++) {
+                    NativeQueueTrack cand = nativeQueue.get(i);
+                    if (i == nativeQueueIndex || (cur != null && cur.sameAs(cand))) continue;
+                    unvisited.add(i);
+                    String cArtist = cand.artist.toLowerCase(java.util.Locale.ROOT).trim();
+                    if (curArtist.isEmpty() || !cArtist.equals(curArtist)) {
+                        diffArtist.add(i);
+                    }
+                }
+            }
+            List<Integer> pool = !diffArtist.isEmpty() ? diffArtist : unvisited;
+            if (!pool.isEmpty()) {
+                pendingNextQueueIndex = pool.get(new java.util.Random().nextInt(pool.size()));
+                return pendingNextQueueIndex;
+            }
+        }
+        int idx = nativeQueueIndex + 1;
+        while (idx < nativeQueue.size() && cur != null && cur.sameAs(nativeQueue.get(idx))) {
+            idx++;
+        }
+        if (idx < nativeQueue.size()) return idx;
+        if ("all".equals(repeatMode)) {
+            if (nativeQueue.size() > 1 && cur != null && cur.sameAs(nativeQueue.get(0))) return 1;
+            return 0;
+        }
+        return -1;
+    }
+
+    private int pickNextQueueIndexLocked(boolean userSkip) {
+        if (nativeQueue.isEmpty()) return -1;
+        if ("one".equals(repeatMode) && !userSkip) {
+            return nativeQueueIndex >= 0 && nativeQueueIndex < nativeQueue.size() ? nativeQueueIndex : 0;
+        }
+        if (shuffleEnabled && nativeQueue.size() > 1) {
+            int chosen = peekNextQueueIndexLocked(userSkip);
+            pendingNextQueueIndex = -1;
+            if (chosen >= 0 && chosen < nativeQueue.size()) {
+                NativeQueueTrack cur = (nativeQueueIndex >= 0 && nativeQueueIndex < nativeQueue.size())
+                        ? nativeQueue.get(nativeQueueIndex)
+                        : null;
+                boolean needReset = shuffleVisitedKeys.contains(nativeQueue.get(chosen).canonicalKey());
+                if (needReset) {
+                    shuffleVisitedKeys.clear();
+                    if (cur != null) {
+                        String curKey = cur.canonicalKey();
+                        if (!curKey.isEmpty()) shuffleVisitedKeys.add(curKey);
+                    }
+                }
+                String ck = nativeQueue.get(chosen).canonicalKey();
+                if (!ck.isEmpty()) shuffleVisitedKeys.add(ck);
+                return chosen;
+            }
+            return -1;
+        }
+        pendingNextQueueIndex = -1;
+        return peekNextQueueIndexLocked(userSkip);
+    }
+
+    private String resolveStreamUrlForTrack(NativeQueueTrack t) {
+        if (t == null) return "";
+        String u = t.url != null ? t.url.trim() : "";
+        if (!u.isEmpty() && !u.startsWith("yt:") && !isOneMinuteCappedGoogleVideoUrl(u)) {
+            return u;
+        }
+        if ("audius".equalsIgnoreCase(t.source) && !t.trackId.isEmpty()) {
+            try {
+                return "https://discoveryprovider.audius.co/v1/tracks/"
+                        + java.net.URLEncoder.encode(t.trackId, "UTF-8")
+                        + "/stream?app_name=MUCHI";
+            } catch (Exception ignored) {}
+        }
+        return "yt:" + (t.videoId != null ? t.videoId : "");
+    }
+
+    private void preloadUpcomingFromQueue() {
+        List<NativeQueueTrack> toPreload = new ArrayList<>(2);
+        synchronized (queueLock) {
+            if (nativeQueue.isEmpty() || nativeQueueIndex < 0) return;
+            int firstIdx = peekNextQueueIndexLocked(true);
+            if (firstIdx >= 0 && firstIdx < nativeQueue.size() && firstIdx != nativeQueueIndex) {
+                NativeQueueTrack firstCand = nativeQueue.get(firstIdx);
+                if (firstCand != null && !"radio".equalsIgnoreCase(firstCand.source)) {
+                    toPreload.add(firstCand);
+                }
+            }
+            int secondIdx = nativeQueueIndex + 2;
+            if (secondIdx >= nativeQueue.size() && "all".equals(repeatMode) && !nativeQueue.isEmpty()) {
+                secondIdx = secondIdx % nativeQueue.size();
+            }
+            if (secondIdx != nativeQueueIndex && secondIdx != firstIdx && secondIdx >= 0 && secondIdx < nativeQueue.size()) {
+                NativeQueueTrack cand = nativeQueue.get(secondIdx);
+                if (cand != null && !"radio".equalsIgnoreCase(cand.source)) {
+                    toPreload.add(cand);
+                }
+            }
+        }
+        for (NativeQueueTrack t : toPreload) {
+            preloadStream(t.videoId, t.candidates, t.title, t.artist, t.isrc);
+        }
+    }
+
+    private void syncExoPlayerNextMediaItem() {
+        if (mirrorMode || resolvingOnDevice || player == null) return;
+        if ("one".equals(repeatMode)) {
+            queuedExoNextTrack = null;
+            queuedExoNextInfo = null;
+            queuedExoNextUrl = "";
+            try {
+                if (player.getMediaItemCount() > 1) {
+                    player.removeMediaItems(1, player.getMediaItemCount());
+                }
+            } catch (Exception ignored) {}
+            return;
+        }
+        NativeQueueTrack nextTrack = null;
+        NextTrackInfo nextInfoFallback = null;
+        synchronized (queueLock) {
+            if (!nativeQueue.isEmpty()) {
+                int idx = peekNextQueueIndexLocked(false);
+                if (idx >= 0 && idx < nativeQueue.size() && idx != nativeQueueIndex) {
+                    nextTrack = nativeQueue.get(idx);
+                }
+            }
+        }
+        if (nextTrack == null && queuedNextTrack != null) {
+            nextInfoFallback = queuedNextTrack;
+        }
+        String vid = nextTrack != null ? nextTrack.videoId : (nextInfoFallback != null ? nextInfoFallback.videoId : "");
+        String title = nextTrack != null ? nextTrack.title : (nextInfoFallback != null ? nextInfoFallback.title : "");
+        String artist = nextTrack != null ? nextTrack.artist : (nextInfoFallback != null ? nextInfoFallback.artist : "");
+        String isrc = nextTrack != null ? nextTrack.isrc : (nextInfoFallback != null ? nextInfoFallback.isrc : "");
+        String rawUrl = nextTrack != null ? resolveStreamUrlForTrack(nextTrack) : (nextInfoFallback != null ? nextInfoFallback.url : "");
+        long expDurMs = nextTrack != null ? nextTrack.durationMs : (nextInfoFallback != null ? nextInfoFallback.durationMs : 0L);
+
+        String resolvedNextUri = "";
+        String resolvedUa = DEFAULT_UA;
+        if (!title.isEmpty() || !vid.isEmpty()) {
+            File cachedFile = getCachedAudioFile(this, vid, title, artist, isrc);
+            if (cachedFile != null) {
+                long minFullSongBytes = expDurMs >= 90000L
+                        ? (expDurMs / 1000L) * 9500L
+                        : MIN_UNCAPPED_AUDIO_CACHE_BYTES;
+                if (cachedFile.length() >= minFullSongBytes) {
+                    resolvedNextUri = android.net.Uri.fromFile(cachedFile).toString();
+                }
+            }
+        }
+        if (resolvedNextUri.isEmpty() && rawUrl != null && !rawUrl.isEmpty() && !rawUrl.startsWith("yt:")
+                && !isOneMinuteCappedGoogleVideoUrl(rawUrl)) {
+            resolvedNextUri = rawUrl;
+            resolvedUa = userAgentForStreamUrl(rawUrl);
+        }
+        if (resolvedNextUri.isEmpty()) {
+            String syncQKey = queryCacheKey(title, artist);
+            ResolvedStream hit = !vid.isEmpty() ? getCachedStream(vid) : null;
+            if (hit == null && !syncQKey.isEmpty()) hit = getCachedStream(syncQKey);
+            if (hit != null && hit.url != null && !hit.url.isEmpty() && isDurationAcceptableStatic(hit.durationMs, expDurMs)) {
+                resolvedNextUri = hit.url;
+                resolvedUa = hit.userAgent != null && !hit.userAgent.isEmpty() ? hit.userAgent : userAgentForStreamUrl(hit.url);
+            }
+        }
+        if (resolvedNextUri.isEmpty()) return;
+
+        if (!resolvedNextUri.equals(activeStreamingUrl)
+                && (resolvedNextUri.startsWith("http://") || resolvedNextUri.startsWith("https://"))) {
+            urlUserAgentMap.put(resolvedNextUri, resolvedUa);
+            prefetchHeadBytesAsync(resolvedNextUri, resolvedUa);
+        }
+        queuedExoNextTrack = nextTrack;
+        queuedExoNextInfo = nextInfoFallback;
+        queuedExoNextUrl = resolvedNextUri;
+        try {
+            int count = player.getMediaItemCount();
+            if (count > 1) {
+                MediaItem existingNext = player.getMediaItemAt(1);
+                if (existingNext.localConfiguration != null
+                        && resolvedNextUri.equals(existingNext.localConfiguration.uri.toString())) {
+                    return;
+                }
+                player.replaceMediaItems(1, count, Collections.singletonList(MediaItem.fromUri(resolvedNextUri)));
+            } else if (count == 1) {
+                player.addMediaItem(MediaItem.fromUri(resolvedNextUri));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void onExoMediaItemAutoTransition() {
+        long prevPosMs = Math.max(lastKnownPositionMs, player != null ? Math.max(0L, player.getCurrentPosition()) : 0L);
+        long prevDurMs = currentDurationMs;
+        boolean prematureKnownDur = prevDurMs >= 90000L && prevPosMs > 15000L && prevPosMs < (prevDurMs - 25000L);
+        if (prematureKnownDur && midSongRecoveryCount < 2 && (!currentVideoId.isEmpty() || !trackTitle.isEmpty())) {
+            recoverMidSongStream(prevPosMs);
+            return;
+        }
+        cancelPendingCacheStart();
+        NativeQueueTrack chosen = queuedExoNextTrack;
+        NextTrackInfo fallbackInfo = queuedExoNextInfo;
+        String newStreamUrl = queuedExoNextUrl != null ? queuedExoNextUrl : "";
+        queuedExoNextTrack = null;
+        queuedExoNextInfo = null;
+        queuedExoNextUrl = "";
+
+        if (chosen == null && fallbackInfo == null) {
+            if (player != null) {
+                int curIdx = player.getCurrentMediaItemIndex();
+                if (curIdx > 0) {
+                    try { player.removeMediaItems(0, curIdx); } catch (Exception ignored) {}
+                }
+            }
+            return;
+        }
+
+        if (player != null) {
+            try {
+                int curIdx = player.getCurrentMediaItemIndex();
+                if (curIdx > 0) {
+                    player.removeMediaItems(0, curIdx);
+                }
+            } catch (Exception ignored) {}
+        }
+
+        if (chosen != null) {
+            synchronized (queueLock) {
+                int matchedIdx = -1;
+                if (pendingNextQueueIndex >= 0 && pendingNextQueueIndex < nativeQueue.size()
+                        && nativeQueue.get(pendingNextQueueIndex).sameAs(chosen)) {
+                    matchedIdx = pendingNextQueueIndex;
+                } else {
+                    for (int i = 0; i < nativeQueue.size(); i++) {
+                        if (nativeQueue.get(i).sameAs(chosen)) {
+                            matchedIdx = i;
+                            break;
+                        }
+                    }
+                }
+                if (matchedIdx >= 0) {
+                    nativeQueueIndex = matchedIdx;
+                    boolean needReset = shuffleVisitedKeys.contains(chosen.canonicalKey());
+                    if (needReset) {
+                        shuffleVisitedKeys.clear();
+                    }
+                    String ck = chosen.canonicalKey();
+                    if (!ck.isEmpty()) shuffleVisitedKeys.add(ck);
+                    queueStateVersion++;
+                }
+                pendingNextQueueIndex = -1;
+            }
+            trackTitle = chosen.title != null && !chosen.title.isEmpty() ? chosen.title : "Muchi";
+            trackArtist = chosen.artist != null ? chosen.artist : "";
+            trackIsrc = chosen.isrc != null ? chosen.isrc : "";
+            currentVideoId = chosen.videoId != null ? chosen.videoId : "";
+            currentCandidates = chosen.candidates != null ? chosen.candidates : "";
+            currentSource = chosen.source != null ? chosen.source : "";
+            currentDurationMs = Math.max(0L, chosen.durationMs);
+            if (currentDurationMs <= 0 && !newStreamUrl.isEmpty()) {
+                currentDurationMs = extractDurationMsFromUrl(newStreamUrl);
+            }
+            if (chosen.artwork != null && !chosen.artwork.isEmpty() && !chosen.artwork.equals(trackArtworkUrl)) {
+                trackArtworkUrl = chosen.artwork;
+                artworkBitmap = null;
+                fetchArtwork(chosen.artwork);
+            }
+        } else {
+            queuedNextTrack = null;
+            trackTitle = fallbackInfo.title;
+            trackArtist = fallbackInfo.artist;
+            trackIsrc = fallbackInfo.isrc;
+            currentVideoId = fallbackInfo.videoId;
+            currentCandidates = fallbackInfo.candidates;
+            currentDurationMs = Math.max(0L, fallbackInfo.durationMs);
+            if (fallbackInfo.artwork != null && !fallbackInfo.artwork.isEmpty() && !fallbackInfo.artwork.equals(trackArtworkUrl)) {
+                trackArtworkUrl = fallbackInfo.artwork;
+                artworkBitmap = null;
+                fetchArtwork(fallbackInfo.artwork);
+            }
+        }
+
+        if (!newStreamUrl.isEmpty()) {
+            currentUrl = newStreamUrl;
+            currentRequestedUrl = newStreamUrl;
+            activeStreamingUrl = newStreamUrl;
+        }
+        endedNotified = false;
+        midSongRecoveryCount = 0;
+        pendingSeekMs = 0L;
+        lastKnownPositionMs = 0L;
+        lastReportedPositionMs = 0L;
+        lastReportedDurationMs = currentDurationMs;
+        lastReportedPlaying = true;
+        loadSeq++;
+
+        ensureSession();
+        session.setMetadata(buildMetadata(currentDurationMs));
+        updatePlaybackState(true, 0L);
+        applyPlayerPrefsAndEffects();
+        showNotification();
+        updateLocks(true);
+
+        if (!newStreamUrl.isEmpty() && (newStreamUrl.startsWith("http://") || newStreamUrl.startsWith("https://"))) {
+            final int expectedSeq = loadSeq;
+            final String cacheUrl = newStreamUrl;
+            final String effectiveUaForCache = urlUserAgentMap.getOrDefault(newStreamUrl, userAgentForStreamUrl(newStreamUrl));
+            final String cacheVid = currentVideoId;
+            final String cacheTitle = trackTitle;
+            final String cacheArtist = trackArtist;
+            final String cacheIsrc = trackIsrc;
+            final long expectedDurationForCache = Math.max(0L, currentDurationMs);
+            final Context appCtx = getApplicationContext();
+            pendingCacheStart = () -> {
+                pendingCacheStart = null;
+                if (expectedSeq != loadSeq
+                        || resolvingOnDevice
+                        || player == null
+                        || player.getPlaybackState() != Player.STATE_READY
+                        || !player.getPlayWhenReady()
+                        || !player.isPlaying()) return;
+                cacheStreamToDiskAsync(appCtx, cacheUrl, effectiveUaForCache, cacheVid, cacheTitle, cacheArtist, cacheIsrc, expectedDurationForCache);
+            };
+            ticker.postDelayed(pendingCacheStart, 6000L);
+        }
+
+        emitControls("auto-advance", 0L);
+        emitStateSync();
+        persistQueueSnapshotAsync(true);
+        preloadUpcomingFromQueue();
+        maybeRefillQueueNativelyAsync(false);
+        syncExoPlayerNextMediaItem();
+    }
+
+    private void advanceQueueNative(boolean userSkip) {
+        NativeQueueTrack chosen = null;
+        NativeQueueTrack seedForRefill = null;
+        boolean repeatSameOne = false;
+        synchronized (queueLock) {
+            if (!nativeQueue.isEmpty()) {
+                if ("one".equals(repeatMode) && !userSkip && nativeQueueIndex >= 0 && nativeQueueIndex < nativeQueue.size()) {
+                    chosen = nativeQueue.get(nativeQueueIndex);
+                    repeatSameOne = true;
+                } else {
+                    int nextIdx = pickNextQueueIndexLocked(userSkip);
+                    if (nextIdx >= 0 && nextIdx < nativeQueue.size()) {
+                        nativeQueueIndex = nextIdx;
+                        chosen = nativeQueue.get(nextIdx);
+                        queueStateVersion++;
+                    } else if (nativeQueueIndex >= 0 && nativeQueueIndex < nativeQueue.size()) {
+                        seedForRefill = nativeQueue.get(nativeQueueIndex);
+                    } else {
+                        seedForRefill = nativeQueue.get(nativeQueue.size() - 1);
+                    }
+                }
+            }
+        }
+        if (chosen != null) {
+            queuedNextTrack = null;
+            if (!repeatSameOne) {
+                preloadUpcomingFromQueue();
+                maybeRefillQueueNativelyAsync(false);
+            }
+            persistQueueSnapshotAsync(true);
+            emitStateSync();
+            emitControls("auto-advance", 0L);
+            currentSource = chosen.source != null ? chosen.source : "";
+            loadTrack(resolveStreamUrlForTrack(chosen), chosen.videoId, chosen.candidates, chosen.title, chosen.artist, chosen.artwork, chosen.durationMs, 0L, chosen.isrc);
+            return;
+        }
+        if (seedForRefill != null && !"radio".equalsIgnoreCase(seedForRefill.source)) {
+            maybeRefillQueueNativelyAsync(true);
+            return;
+        }
+        if (queuedNextTrack != null) {
+            NextTrackInfo next = queuedNextTrack;
+            queuedNextTrack = null;
+            emitControls("auto-advance", 0L);
+            loadTrack(next.url, next.videoId, next.candidates, next.title, next.artist, next.artwork, next.durationMs, 0L, next.isrc);
+        } else {
+            emitControls(userSkip ? "next" : "ended", 0L);
+        }
+    }
+
+    private void previousQueueNative() {
+        long posNow = lastReportedPositionMs;
+        if (player != null && !resolvingOnDevice && player.getPlaybackState() != Player.STATE_IDLE) {
+            posNow = Math.max(0L, player.getCurrentPosition());
+        } else if (mirrorMode) {
+            posNow = mirrorPositionMs;
+        }
+        if (posNow > 3000L) {
+            lastKnownPositionMs = 0L;
+            pendingSeekMs = 0L;
+            endedNotified = false;
+            if (mirrorMode) {
+                mirrorPositionMs = 0L;
+                updatePlaybackState(mirrorPlaying, 0L);
+                emitControls("seek", 0L);
+            } else if (player != null) {
+                player.seekTo(0L);
+                if (!player.isPlaying()) player.play();
+                updatePlaybackState(true, 0L);
+                emitControls("seek", 0L);
+            }
+            persistQueueSnapshotAsync(true);
+            return;
+        }
+        NativeQueueTrack prev = null;
+        synchronized (queueLock) {
+            if (!nativeQueue.isEmpty()) {
+                int targetIdx = (Math.max(0, nativeQueueIndex) - 1 + nativeQueue.size()) % nativeQueue.size();
+                nativeQueueIndex = targetIdx;
+                prev = nativeQueue.get(targetIdx);
+                pendingNextQueueIndex = -1;
+                queueStateVersion++;
+            }
+        }
+        if (prev != null) {
+            queuedNextTrack = null;
+            preloadUpcomingFromQueue();
+            persistQueueSnapshotAsync(true);
+            emitStateSync();
+            emitControls("auto-advance", 0L);
+            currentSource = prev.source != null ? prev.source : "";
+            loadTrack(resolveStreamUrlForTrack(prev), prev.videoId, prev.candidates, prev.title, prev.artist, prev.artwork, prev.durationMs, 0L, prev.isrc);
+        } else {
+            emitControls("previous", 0L);
+        }
+    }
+
+    private void maybeRefillQueueNativelyAsync(final boolean advanceAfter) {
+        final NativeQueueTrack seed;
+        final String excludeParam;
+        final int remaining;
+        synchronized (queueLock) {
+            if (queueRefillInFlight && !advanceAfter) return;
+            if (nativeQueue.isEmpty()) return;
+            if (!advanceAfter && "one".equals(repeatMode)) return;
+            remaining = nativeQueue.size() - 1 - Math.max(0, nativeQueueIndex);
+            if (!advanceAfter && remaining > 2) return;
+            seed = (nativeQueueIndex >= 0 && nativeQueueIndex < nativeQueue.size())
+                    ? nativeQueue.get(nativeQueueIndex)
+                    : nativeQueue.get(nativeQueue.size() - 1);
+            if (seed == null || "radio".equalsIgnoreCase(seed.source) || seed.title.isEmpty()) return;
+            if (queueRefillInFlight) return;
+            queueRefillInFlight = true;
+            StringBuilder exSb = new StringBuilder();
+            int count = 0;
+            for (int i = Math.max(0, nativeQueue.size() - 20); i < nativeQueue.size(); i++) {
+                String k = nativeQueue.get(i).canonicalKey();
+                if (!k.isEmpty()) {
+                    if (count++ > 0) exSb.append(",");
+                    exSb.append(k);
+                }
+            }
+            excludeParam = exSb.toString();
+        }
+
+        sharedResolvePool.execute(() -> {
+            List<NativeQueueTrack> fetched = new ArrayList<>();
+            HttpURLConnection con = null;
+            try {
+                StringBuilder u = new StringBuilder(CLOUDFLARE_BACKEND_BASE + "/api/related?limit=12");
+                u.append("&title=").append(java.net.URLEncoder.encode(seed.title, "UTF-8"));
+                if (!seed.artist.isEmpty()) u.append("&artist=").append(java.net.URLEncoder.encode(seed.artist, "UTF-8"));
+                if (!seed.videoId.isEmpty()) u.append("&videoId=").append(java.net.URLEncoder.encode(seed.videoId, "UTF-8"));
+                if (!seed.source.isEmpty()) u.append("&source=").append(java.net.URLEncoder.encode(seed.source, "UTF-8"));
+                if (!excludeParam.isEmpty()) u.append("&exclude=").append(java.net.URLEncoder.encode(excludeParam, "UTF-8"));
+                con = (HttpURLConnection) new URL(u.toString()).openConnection();
+                con.setConnectTimeout(4500);
+                con.setReadTimeout(6000);
+                con.setRequestProperty("User-Agent", DEFAULT_UA);
+                if (con.getResponseCode() == 200) {
+                    JSONObject root = new JSONObject(readStreamString(con.getInputStream()));
+                    JSONArray arr = root.optJSONArray("tracks");
+                    if (arr == null) arr = root.optJSONArray("related");
+                    if (arr == null) arr = root.optJSONArray("results");
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            NativeQueueTrack cand = NativeQueueTrack.fromJson(arr.optJSONObject(i));
+                            if (cand != null && !cand.title.isEmpty() && !"Muchi".equals(cand.title)) {
+                                fetched.add(cand);
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (con != null) con.disconnect();
+            }
+
+            NativeQueueTrack nextToPlay = null;
+            boolean addedAny = false;
+            synchronized (queueLock) {
+                queueRefillInFlight = false;
+                for (NativeQueueTrack cand : fetched) {
+                    boolean dup = false;
+                    for (NativeQueueTrack existing : nativeQueue) {
+                        if (existing.sameAs(cand)) { dup = true; break; }
+                    }
+                    if (!dup) {
+                        nativeQueue.add(cand);
+                        addedAny = true;
+                    }
+                }
+                if (addedAny) queueStateVersion++;
+                if (advanceAfter && nativeQueueIndex + 1 < nativeQueue.size()) {
+                    nativeQueueIndex += 1;
+                    nextToPlay = nativeQueue.get(nativeQueueIndex);
+                    queueStateVersion++;
+                }
+            }
+
+            if (addedAny) {
+                preloadUpcomingFromQueue();
+                persistQueueSnapshotAsync(true);
+                emitStateSync();
+            }
+            if (nextToPlay != null) {
+                final NativeQueueTrack chosen = nextToPlay;
+                ticker.post(() -> {
+                    emitControls("auto-advance", 0L);
+                    currentSource = chosen.source != null ? chosen.source : "";
+                    loadTrack(resolveStreamUrlForTrack(chosen), chosen.videoId, chosen.candidates, chosen.title, chosen.artist, chosen.artwork, chosen.durationMs, 0L, chosen.isrc);
+                });
+            } else if (advanceAfter) {
+                ticker.post(() -> emitControls("ended", 0L));
+            }
+        });
+    }
+
+    private String buildSnapshotJson() {
+        JSONObject root = new JSONObject();
+        try {
+            boolean playingNow = isCurrentlyPlaying() && isPlaybackActiveNow();
+            long posMs = Math.max(0L, lastReportedPositionMs);
+            long durMs = Math.max(0L, lastReportedDurationMs > 0 ? lastReportedDurationMs : currentDurationMs);
+            synchronized (queueLock) {
+                root.put("version", queueStateVersion);
+                root.put("updatedAtMs", System.currentTimeMillis());
+                root.put("active", isPlaybackActiveNow() || !nativeQueue.isEmpty());
+                root.put("playing", playingNow);
+                root.put("resolving", resolvingOnDevice);
+                root.put("index", nativeQueueIndex);
+                root.put("positionMs", posMs);
+                root.put("durationMs", durMs);
+                root.put("shuffle", shuffleEnabled);
+                root.put("repeat", repeatMode);
+                JSONObject curJson = null;
+                if (nativeQueueIndex >= 0 && nativeQueueIndex < nativeQueue.size()) {
+                    curJson = nativeQueue.get(nativeQueueIndex).toJson();
+                } else if (!"Muchi".equals(trackTitle) || !currentVideoId.isEmpty()) {
+                    curJson = new JSONObject();
+                    curJson.put("title", trackTitle);
+                    curJson.put("artist", trackArtist);
+                    curJson.put("artwork", trackArtworkUrl);
+                    curJson.put("videoId", currentVideoId);
+                    curJson.put("candidates", currentCandidates);
+                    curJson.put("isrc", trackIsrc);
+                    curJson.put("source", currentSource);
+                    curJson.put("durationMs", durMs);
+                }
+                if (curJson != null) root.put("currentTrack", curJson);
+                JSONArray arr = new JSONArray();
+                for (NativeQueueTrack t : nativeQueue) {
+                    arr.put(t.toJson());
+                }
+                root.put("queue", arr);
+            }
+        } catch (Exception ignored) {}
+        return root.toString();
+    }
+
+    private void emitStateSync() {
+        final PluginListener l = activeListener();
+        if (l == null) return;
+        final String snapshotJson = buildSnapshotJson();
+        if (snapshotJson == null || snapshotJson.isEmpty()) return;
+        ticker.post(() -> {
+            PluginListener curL = activeListener();
+            if (curL != null) curL.onStateSync(snapshotJson);
+        });
+    }
+
+    private void persistQueueSnapshotAsync(boolean force) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!force && (now - lastPersistedAtMs) < 5000L) return;
+        lastPersistedAtMs = now;
+        final String json = buildSnapshotJson();
+        final Context appCtx = getApplicationContext();
+        io.execute(() -> {
+            try {
+                File f = new File(appCtx.getFilesDir(), QUEUE_SNAPSHOT_FILE);
+                writeAudioCacheTextAtomically(f, json);
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void restoreQueueFromDisk() {
+        try {
+            String json = readPersistedSnapshotJson(getApplicationContext());
+            if (json == null || json.isEmpty()) return;
+            JSONObject root = new JSONObject(json);
+            synchronized (queueLock) {
+                if (!nativeQueue.isEmpty()) return;
+                shuffleEnabled = root.optBoolean("shuffle", false);
+                String rep = root.optString("repeat", "off");
+                if ("off".equals(rep) || "all".equals(rep) || "one".equals(rep)) repeatMode = rep;
+                JSONArray arr = root.optJSONArray("queue");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        NativeQueueTrack item = NativeQueueTrack.fromJson(arr.optJSONObject(i));
+                        if (item != null) nativeQueue.add(item);
+                    }
+                }
+                int idx = root.optInt("index", -1);
+                nativeQueueIndex = nativeQueue.isEmpty() ? -1 : Math.max(0, Math.min(nativeQueue.size() - 1, idx));
+                if (!isPlaybackActiveNow() && nativeQueueIndex >= 0 && nativeQueueIndex < nativeQueue.size()) {
+                    NativeQueueTrack cur = nativeQueue.get(nativeQueueIndex);
+                    trackTitle = cur.title;
+                    trackArtist = cur.artist;
+                    trackArtworkUrl = cur.artwork;
+                    currentVideoId = cur.videoId;
+                    currentCandidates = cur.candidates;
+                    trackIsrc = cur.isrc;
+                    currentSource = cur.source;
+                    currentDurationMs = cur.durationMs;
+                    long pos = Math.max(0L, root.optLong("positionMs", 0L));
+                    lastKnownPositionMs = pos;
+                    lastReportedPositionMs = pos;
+                    lastReportedDurationMs = cur.durationMs;
+                    lastReportedPlaying = false;
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static String readPersistedSnapshotJson(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            File f = new File(ctx.getFilesDir(), QUEUE_SNAPSHOT_FILE);
+            if (!f.isFile() || f.length() <= 0 || f.length() > 2L * 1024L * 1024L) return "";
+            String raw = readStreamString(new java.io.FileInputStream(f));
+            if (raw == null || raw.isEmpty()) return "";
+            JSONObject obj = new JSONObject(raw);
+            // Process is cold-restarted when read directly without a live binder, so mark playing=false
+            obj.put("playing", false);
+            return obj.toString();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private boolean isPlaybackActiveNow() {
+        if (resolvingOnDevice) return true;
+        if (mirrorMode && mirrorPlaying) return true;
+        if (player != null) {
+            int st = player.getPlaybackState();
+            return player.isPlaying() || (player.getPlayWhenReady() && st != Player.STATE_ENDED && st != Player.STATE_IDLE);
+        }
+        return false;
     }
 
     @Override
@@ -661,18 +1564,27 @@ public class MuchiAudioService extends Service {
     @Override
     public void onRebind(Intent intent) {
         super.onRebind(intent);
+        emitStateSync();
     }
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         super.onTaskRemoved(rootIntent);
-        // When the user swipes the app away from Recents, stop playback immediately,
-        // remove the notification, and release locks so music never keeps playing after closing.
-        stopPlaybackInternal(true);
+        // Spotify-grade background playback: swiping Muchi from Recent Apps closes only
+        // the WebView Activity while ExoPlayer, MediaSession, notification controls, and
+        // locks stay alive so music keeps playing and next/prev/refill work natively.
+        if (isPlaybackActiveNow()) {
+            ensureSession();
+            startInForeground();
+            showNotification();
+            updateLocks(true);
+            persistQueueSnapshotAsync(true);
+        }
     }
 
     @Override
     public void onDestroy() {
+        if (activeServiceInstance == this) activeServiceInstance = null;
         cancelPendingCacheStart();
         ticker.removeCallbacks(tick);
         updateLocks(false);
@@ -692,6 +1604,280 @@ public class MuchiAudioService extends Service {
 
     /* ── playback ──────────────────────────────────────────────────── */
 
+    private static final class HeadBufferEntry {
+        final byte[] data;
+        final long expiresAtMs;
+        final long totalContentLength;
+
+        HeadBufferEntry(byte[] data, long expiresAtMs, long totalContentLength) {
+            this.data = data;
+            this.expiresAtMs = expiresAtMs;
+            this.totalContentLength = totalContentLength;
+        }
+    }
+
+    private static final int HEAD_PREBUFFER_BYTES = 512 * 1024;
+    private static final long HEAD_PREBUFFER_TTL_MS = 10 * 60 * 1000L;
+    private static final int HEAD_PREBUFFER_MAX_ENTRIES = 12;
+    private static final ExecutorService headPrefetchExecutor = Executors.newFixedThreadPool(2);
+    private static final ConcurrentHashMap<String, String> urlUserAgentMap = new ConcurrentHashMap<>();
+    private static final Set<String> headPrefetchInFlight = ConcurrentHashMap.newKeySet();
+    private static final Map<String, HeadBufferEntry> headPrebufferCache = Collections.synchronizedMap(
+            new LinkedHashMap<String, HeadBufferEntry>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, HeadBufferEntry> eldest) {
+                    return size() > HEAD_PREBUFFER_MAX_ENTRIES;
+                }
+            }
+    );
+
+    private static HeadBufferEntry getHeadBufferEntry(String url) {
+        if (url == null || url.isEmpty()) return null;
+        HeadBufferEntry entry = headPrebufferCache.get(url);
+        if (entry == null) return null;
+        if (entry.expiresAtMs <= System.currentTimeMillis()) {
+            headPrebufferCache.remove(url);
+            return null;
+        }
+        return entry;
+    }
+
+    private static DefaultHttpDataSource.Factory buildConfiguredHttpFactory(String streamUrl, String userAgent) {
+        String effectiveUa = (userAgent != null && !userAgent.isEmpty())
+                ? userAgent
+                : urlUserAgentMap.getOrDefault(streamUrl != null ? streamUrl : "", userAgentForStreamUrl(streamUrl));
+        DefaultHttpDataSource.Factory f = new DefaultHttpDataSource.Factory()
+                .setUserAgent(effectiveUa)
+                .setConnectTimeoutMs(12000)
+                .setReadTimeoutMs(18000)
+                .setAllowCrossProtocolRedirects(true);
+        if (streamUrl != null && streamUrl.contains("googlevideo.com")
+                && !streamUrl.contains("c=ANDROID")
+                && !streamUrl.contains("c=IOS")) {
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Origin", "https://www.youtube.com");
+            headers.put("Referer", "https://www.youtube.com/");
+            f.setDefaultRequestProperties(headers);
+        }
+        return f;
+    }
+
+    private static void prefetchHeadBytesAsync(final String streamUrl, final String userAgent) {
+        if (streamUrl == null || streamUrl.isEmpty()) return;
+        if (!streamUrl.startsWith("http://") && !streamUrl.startsWith("https://")) return;
+        String lowUrl = streamUrl.toLowerCase(java.util.Locale.ROOT);
+        if (lowUrl.contains("/radio/") || lowUrl.contains(":8000/") || lowUrl.contains(":8080/")
+                || lowUrl.contains(".pls") || lowUrl.contains(".m3u")) {
+            return;
+        }
+        MuchiAudioService active = activeServiceInstance;
+        if (active != null && streamUrl.equals(active.activeStreamingUrl)) return;
+        if (getHeadBufferEntry(streamUrl) != null) return;
+        if (!headPrefetchInFlight.add(streamUrl)) return;
+
+        final String effectiveUa = (userAgent != null && !userAgent.isEmpty())
+                ? userAgent
+                : userAgentForStreamUrl(streamUrl);
+        urlUserAgentMap.put(streamUrl, effectiveUa);
+
+        headPrefetchExecutor.execute(() -> {
+            HttpURLConnection con = null;
+            try {
+                MuchiAudioService curSvc = activeServiceInstance;
+                if (curSvc != null && streamUrl.equals(curSvc.activeStreamingUrl)) return;
+                con = (HttpURLConnection) new URL(streamUrl).openConnection();
+                con.setConnectTimeout(4500);
+                con.setReadTimeout(5500);
+                con.setInstanceFollowRedirects(true);
+                con.setRequestProperty("User-Agent", effectiveUa);
+                con.setRequestProperty("Range", "bytes=0-" + (HEAD_PREBUFFER_BYTES - 1));
+                if (streamUrl.contains("googlevideo.com")
+                        && !streamUrl.contains("c=ANDROID")
+                        && !streamUrl.contains("c=IOS")) {
+                    con.setRequestProperty("Origin", "https://www.youtube.com");
+                    con.setRequestProperty("Referer", "https://www.youtube.com/");
+                }
+                int code = con.getResponseCode();
+                if (code == 200 || code == 206) {
+                    long totalLen = -1L;
+                    String contentRange = con.getHeaderField("Content-Range");
+                    if (contentRange != null) {
+                        int slash = contentRange.lastIndexOf('/');
+                        if (slash > 0 && slash + 1 < contentRange.length()) {
+                            try {
+                                totalLen = Long.parseLong(contentRange.substring(slash + 1).trim());
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                    if (totalLen <= 0L && code == 200) {
+                        totalLen = con.getContentLengthLong();
+                    }
+                    try (InputStream in = con.getInputStream()) {
+                        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(65536, HEAD_PREBUFFER_BYTES));
+                        byte[] buf = new byte[16384];
+                        int remaining = HEAD_PREBUFFER_BYTES;
+                        while (remaining > 0) {
+                            int n = in.read(buf, 0, Math.min(buf.length, remaining));
+                            if (n <= 0) break;
+                            out.write(buf, 0, n);
+                            remaining -= n;
+                        }
+                        byte[] bytes = out.toByteArray();
+                        if (bytes.length > 0) {
+                            headPrebufferCache.put(
+                                    streamUrl,
+                                    new HeadBufferEntry(bytes, System.currentTimeMillis() + HEAD_PREBUFFER_TTL_MS, totalLen)
+                            );
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                headPrefetchInFlight.remove(streamUrl);
+                if (con != null) con.disconnect();
+            }
+        });
+    }
+
+    private final class PrebufferedDataSource extends BaseDataSource {
+        private final List<TransferListener> listeners = new ArrayList<>();
+        private DataSpec dataSpec;
+        private HeadBufferEntry headEntry;
+        private int headOffset = 0;
+        private int headLimit = 0;
+        private long headRemaining = 0L;
+        private boolean headOpened = false;
+        private DefaultHttpDataSource upstream;
+        private boolean upstreamOpened = false;
+        private long remainingAfterHead = C.LENGTH_UNSET;
+
+        PrebufferedDataSource() {
+            super(true);
+        }
+
+        @Override
+        public void addTransferListener(@NonNull TransferListener transferListener) {
+            super.addTransferListener(transferListener);
+            listeners.add(transferListener);
+            if (upstream != null) upstream.addTransferListener(transferListener);
+        }
+
+        @Override
+        public long open(@NonNull DataSpec dataSpec) throws IOException {
+            this.dataSpec = dataSpec;
+            String uriStr = dataSpec.uri != null ? dataSpec.uri.toString() : "";
+            HeadBufferEntry entry = getHeadBufferEntry(uriStr);
+            if (entry != null && dataSpec.position >= 0 && dataSpec.position < entry.data.length) {
+                transferInitializing(dataSpec);
+                this.headEntry = entry;
+                this.headOffset = (int) dataSpec.position;
+                int availInHead = entry.data.length - this.headOffset;
+                long wantLen = dataSpec.length;
+                if (wantLen != C.LENGTH_UNSET && wantLen <= availInHead) {
+                    this.headLimit = this.headOffset + (int) wantLen;
+                    this.headRemaining = wantLen;
+                    this.remainingAfterHead = 0L;
+                } else {
+                    this.headLimit = entry.data.length;
+                    this.headRemaining = availInHead;
+                    this.remainingAfterHead = (wantLen == C.LENGTH_UNSET) ? C.LENGTH_UNSET : (wantLen - availInHead);
+                }
+                this.headOpened = true;
+                transferStarted(dataSpec);
+                if (wantLen != C.LENGTH_UNSET) return wantLen;
+                if (entry.totalContentLength > 0 && dataSpec.position < entry.totalContentLength) {
+                    return entry.totalContentLength - dataSpec.position;
+                }
+                return C.LENGTH_UNSET;
+            }
+
+            this.headEntry = null;
+            this.headOpened = false;
+            DefaultHttpDataSource.Factory factory = buildConfiguredHttpFactory(uriStr, urlUserAgentMap.get(uriStr));
+            this.upstream = factory.createDataSource();
+            for (TransferListener tl : listeners) {
+                this.upstream.addTransferListener(tl);
+            }
+            this.upstreamOpened = true;
+            return this.upstream.open(dataSpec);
+        }
+
+        @Override
+        public int read(@NonNull byte[] buffer, int offset, int length) throws IOException {
+            if (length == 0) return 0;
+            if (headOpened && headEntry != null && headRemaining > 0L) {
+                int toCopy = (int) Math.min(length, headRemaining);
+                System.arraycopy(headEntry.data, headOffset, buffer, offset, toCopy);
+                headOffset += toCopy;
+                headRemaining -= toCopy;
+                bytesTransferred(toCopy);
+                return toCopy;
+            }
+            if (headOpened && headEntry != null) {
+                if (remainingAfterHead == 0L) {
+                    return C.RESULT_END_OF_INPUT;
+                }
+                if (headEntry.totalContentLength > 0 && headOffset >= headEntry.totalContentLength) {
+                    return C.RESULT_END_OF_INPUT;
+                }
+                if (!upstreamOpened) {
+                    long nextPos = dataSpec.position + (headOffset - (int) dataSpec.position);
+                    DataSpec tailSpec = dataSpec.buildUpon()
+                            .setPosition(nextPos)
+                            .setLength(remainingAfterHead)
+                            .build();
+                    String uriStr = dataSpec.uri != null ? dataSpec.uri.toString() : "";
+                    DefaultHttpDataSource.Factory factory = buildConfiguredHttpFactory(uriStr, urlUserAgentMap.get(uriStr));
+                    upstream = factory.createDataSource();
+                    for (TransferListener tl : listeners) {
+                        upstream.addTransferListener(tl);
+                    }
+                    long opened = upstream.open(tailSpec);
+                    upstreamOpened = true;
+                    if (opened == 0L) return C.RESULT_END_OF_INPUT;
+                }
+                return upstream.read(buffer, offset, length);
+            }
+            if (upstream != null) {
+                return upstream.read(buffer, offset, length);
+            }
+            return C.RESULT_END_OF_INPUT;
+        }
+
+        @Override
+        public android.net.Uri getUri() {
+            if (upstream != null && upstreamOpened && upstream.getUri() != null) return upstream.getUri();
+            return dataSpec != null ? dataSpec.uri : null;
+        }
+
+        @Override
+        public Map<String, List<String>> getResponseHeaders() {
+            if (upstream != null && upstreamOpened) return upstream.getResponseHeaders();
+            return Collections.emptyMap();
+        }
+
+        @Override
+        public void close() throws IOException {
+            IOException err = null;
+            if (upstream != null && upstreamOpened) {
+                try {
+                    upstream.close();
+                } catch (IOException e) {
+                    err = e;
+                }
+            }
+            upstreamOpened = false;
+            upstream = null;
+            if (headOpened) {
+                headOpened = false;
+                transferEnded();
+            }
+            headEntry = null;
+            dataSpec = null;
+            if (err != null) throw err;
+        }
+    }
+
     private void ensurePlayer() {
         if (player != null) return;
         httpFactory = new DefaultHttpDataSource.Factory()
@@ -699,7 +1885,8 @@ public class MuchiAudioService extends Service {
                 .setConnectTimeoutMs(12000)
                 .setReadTimeoutMs(18000)
                 .setAllowCrossProtocolRedirects(true);
-        DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(this, httpFactory);
+        DataSource.Factory prebufferedHttpFactory = PrebufferedDataSource::new;
+        DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(this, prebufferedHttpFactory);
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                         20000,
@@ -722,7 +1909,7 @@ public class MuchiAudioService extends Service {
                                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                                 .setUsage(C.USAGE_MEDIA)
                                 .build(),
-                        false);
+                        true);
         player = builder.build();
         player.addListener(new Player.Listener() {
             @Override
@@ -731,10 +1918,19 @@ public class MuchiAudioService extends Service {
             }
 
             @Override
+            public void onMediaItemTransition(MediaItem mediaItem, int reason) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    onExoMediaItemAutoTransition();
+                }
+            }
+
+            @Override
             public void onPlaybackStateChanged(int playbackState) {
                 if (playbackState == Player.STATE_READY) {
                     applyPlayerPrefsAndEffects();
                     showNotification();
+                    emitStateSync();
+                    syncExoPlayerNextMediaItem();
                 } else if (playbackState == Player.STATE_ENDED && !endedNotified) {
                     long posNow = Math.max(lastKnownPositionMs, player != null ? Math.max(0L, player.getCurrentPosition()) : 0L);
                     // Guard against premature ~1-minute stream cutoff masquerading as STATE_ENDED:
@@ -749,14 +1945,7 @@ public class MuchiAudioService extends Service {
                         return;
                     }
                     endedNotified = true;
-                    if (queuedNextTrack != null) {
-                        NextTrackInfo next = queuedNextTrack;
-                        queuedNextTrack = null;
-                        emitControls("auto-advance", 0L);
-                        loadTrack(next.url, next.videoId, next.candidates, next.title, next.artist, next.artwork, next.durationMs, 0L, next.isrc);
-                    } else {
-                        emitControls("ended", 0L);
-                    }
+                    advanceQueueNative(false);
                 }
             }
 
@@ -833,19 +2022,12 @@ public class MuchiAudioService extends Service {
 
             @Override
             public void onSkipToNext() {
-                if (queuedNextTrack != null) {
-                    NextTrackInfo next = queuedNextTrack;
-                    queuedNextTrack = null;
-                    emitControls("auto-advance", 0L);
-                    loadTrack(next.url, next.videoId, next.candidates, next.title, next.artist, next.artwork, next.durationMs, 0L, next.isrc);
-                } else {
-                    emitControls("next", 0L);
-                }
+                advanceQueueNative(true);
             }
 
             @Override
             public void onSkipToPrevious() {
-                emitControls("previous", 0L);
+                previousQueueNative();
             }
 
             @Override
@@ -954,6 +2136,28 @@ public class MuchiAudioService extends Service {
             long urlDur = extractDurationMsFromUrl(url);
             if (urlDur > 0) currentDurationMs = urlDur;
         }
+        synchronized (queueLock) {
+            if (!nativeQueue.isEmpty()) {
+                boolean aligned = nativeQueueIndex >= 0 && nativeQueueIndex < nativeQueue.size()
+                        && nativeQueue.get(nativeQueueIndex).matches(newVideoId, newTitle, newArtist);
+                if (!aligned) {
+                    for (int i = 0; i < nativeQueue.size(); i++) {
+                        if (nativeQueue.get(i).matches(newVideoId, newTitle, newArtist)) {
+                            nativeQueueIndex = i;
+                            currentSource = nativeQueue.get(i).source;
+                            String ck = nativeQueue.get(i).canonicalKey();
+                            if (!ck.isEmpty()) shuffleVisitedKeys.add(ck);
+                            queueStateVersion++;
+                            break;
+                        }
+                    }
+                } else {
+                    currentSource = nativeQueue.get(nativeQueueIndex).source;
+                }
+            }
+        }
+        persistQueueSnapshotAsync(true);
+        emitStateSync();
 
         currentRequestedUrl = url;
         currentUrl = url;
@@ -982,6 +2186,9 @@ public class MuchiAudioService extends Service {
                 player.clearMediaItems();
             } catch (Exception ignored) {}
         }
+        queuedExoNextTrack = null;
+        queuedExoNextInfo = null;
+        queuedExoNextUrl = "";
         ensureSession();
         session.setMetadata(buildMetadata(currentDurationMs));
         updatePlaybackState(true, pendingSeekMs);
@@ -1071,20 +2278,25 @@ public class MuchiAudioService extends Service {
             final String tTitle = trackTitle;
             final String tArtist = trackArtist;
             final String tIsrc = trackIsrc;
+            final String tSrc = currentSource;
             resolveExecutor.execute(() -> {
                 ResolvedStream rs = resolveYoutubeStreamOnDevice(vid, cands, tTitle, tArtist, tIsrc);
+                if (rs == null && !"radio".equalsIgnoreCase(tSrc) && !tTitle.isEmpty()) {
+                    rs = probeAudiusForTitleStatic(tTitle, tArtist);
+                }
+                final ResolvedStream finalRs = rs;
                 ticker.post(() -> {
                     if (seq != loadSeq) return;
                     resolvingOnDevice = false;
-                    if (rs != null && rs.url != null && !rs.url.isEmpty()) {
-                        currentUrl = rs.url;
-                        if (rs.videoId != null && !rs.videoId.isEmpty() && currentVideoId.isEmpty()) {
-                            currentVideoId = rs.videoId;
+                    if (finalRs != null && finalRs.url != null && !finalRs.url.isEmpty()) {
+                        currentUrl = finalRs.url;
+                        if (finalRs.videoId != null && !finalRs.videoId.isEmpty() && currentVideoId.isEmpty()) {
+                            currentVideoId = finalRs.videoId;
                         }
-                        if (rs.durationMs > 0 && currentDurationMs <= 0) {
-                            currentDurationMs = rs.durationMs;
+                        if (finalRs.durationMs > 0 && currentDurationMs <= 0) {
+                            currentDurationMs = finalRs.durationMs;
                         }
-                        startExoPlayerWithUrl(rs.url, rs.userAgent, currentDurationMs);
+                        startExoPlayerWithUrl(finalRs.url, finalRs.userAgent, currentDurationMs);
                     } else {
                         emitControls("error", 0L);
                     }
@@ -1105,6 +2317,7 @@ public class MuchiAudioService extends Service {
         cancelPendingCacheStart();
         ensurePlayer();
         ensureSession();
+        activeStreamingUrl = streamUrl != null ? streamUrl : "";
         if (durationMs <= 0 && streamUrl != null) {
             long parsedDur = extractDurationMsFromUrl(streamUrl);
             if (parsedDur > 0) {
@@ -1112,11 +2325,14 @@ public class MuchiAudioService extends Service {
                 currentDurationMs = parsedDur;
             }
         }
+        String effectiveUa = userAgent != null && !userAgent.isEmpty() ? userAgent : userAgentForStreamUrl(streamUrl);
+        if (streamUrl != null && !streamUrl.isEmpty()) {
+            urlUserAgentMap.put(streamUrl, effectiveUa);
+        }
         if (httpFactory != null) {
-            String effectiveUa = userAgent != null && !userAgent.isEmpty() ? userAgent : userAgentForStreamUrl(streamUrl);
             httpFactory.setUserAgent(effectiveUa);
             Map<String, String> headers = new HashMap<>();
-            if (streamUrl.contains("googlevideo.com")
+            if (streamUrl != null && streamUrl.contains("googlevideo.com")
                     && !streamUrl.contains("c=ANDROID")
                     && !streamUrl.contains("c=IOS")) {
                 headers.put("Origin", "https://www.youtube.com");
@@ -1125,6 +2341,10 @@ public class MuchiAudioService extends Service {
             httpFactory.setDefaultRequestProperties(headers);
         }
         endedNotified = false;
+        if (player == null || streamUrl == null || streamUrl.trim().isEmpty()) {
+            emitControls("error", 0L);
+            return;
+        }
         long startAtMs = Math.max(0L, pendingSeekMs);
         pendingSeekMs = 0L;
         if (startAtMs > 0) {
@@ -1136,6 +2356,7 @@ public class MuchiAudioService extends Service {
         player.prepare();
         player.play();
         applyPlayerPrefsAndEffects();
+        syncExoPlayerNextMediaItem();
 
         if (streamUrl != null && (streamUrl.startsWith("http://") || streamUrl.startsWith("https://"))) {
             final int expectedSeq = loadSeq;
@@ -1193,24 +2414,29 @@ public class MuchiAudioService extends Service {
         final String tTitle = trackTitle;
         final String tArtist = trackArtist;
         final String tIsrc = trackIsrc;
+        final String tSrc = currentSource;
         resolveExecutor.execute(() -> {
             ResolvedStream rs = resolveYoutubeStreamOnDevice(vid, cands, tTitle, tArtist, tIsrc);
+            if (rs == null && !"radio".equalsIgnoreCase(tSrc) && !tTitle.isEmpty()) {
+                rs = probeAudiusForTitleStatic(tTitle, tArtist);
+            }
+            final ResolvedStream finalRs = rs;
             ticker.post(() -> {
                 if (seq != loadSeq) return;
                 resolvingOnDevice = false;
-                if (rs != null && rs.url != null && !rs.url.isEmpty()) {
-                    currentUrl = rs.url;
-                    if (rs.videoId != null && !rs.videoId.isEmpty()) {
-                        currentVideoId = rs.videoId;
+                if (finalRs != null && finalRs.url != null && !finalRs.url.isEmpty()) {
+                    currentUrl = finalRs.url;
+                    if (finalRs.videoId != null && !finalRs.videoId.isEmpty()) {
+                        currentVideoId = finalRs.videoId;
                     }
-                    if (rs.durationMs > 0 && currentDurationMs <= 0) {
-                        currentDurationMs = rs.durationMs;
+                    if (finalRs.durationMs > 0 && currentDurationMs <= 0) {
+                        currentDurationMs = finalRs.durationMs;
                     }
                     if (pendingSeekMs <= 0 && resumePosMs > 0) {
                         pendingSeekMs = resumePosMs;
                         pendingSeekSetAtMs = android.os.SystemClock.elapsedRealtime();
                     }
-                    startExoPlayerWithUrl(rs.url, rs.userAgent, currentDurationMs);
+                    startExoPlayerWithUrl(finalRs.url, finalRs.userAgent, currentDurationMs);
                 } else {
                     emitControls("error", resumePosMs);
                 }
@@ -1578,14 +2804,37 @@ public class MuchiAudioService extends Service {
         return sanitizeAudioCacheKey("isrc_" + isrc.trim().toUpperCase(java.util.Locale.ROOT));
     }
 
+    private static String stripCacheDecorations(String raw) {
+        if (raw == null) return "";
+        String norm = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "")
+                .toLowerCase(java.util.Locale.ROOT);
+        norm = norm.replaceAll("\\s*[\\[(][^)\\]]*(?:feat\\.?|ft\\.?|featuring|with|official|audio|video|lyrics?|remaster(?:ed)?|version)[^)\\]]*[)\\]]", " ")
+                .replaceAll("\\s+(?:feat\\.?|ft\\.?|featuring)\\s+.*$", " ")
+                .replaceAll("[^a-z0-9]+", "_")
+                .replaceAll("^_+|_+$", "");
+        return norm;
+    }
+
+    private static String audioCacheCanonicalSongKey(String title, String artist) {
+        String coreTitle = stripCacheDecorations(title);
+        if (coreTitle.isEmpty()) return "";
+        String rawArtist = artist != null ? artist : "";
+        String primaryArtistRaw = rawArtist.split("(?i)\\s*(?:,|&|/|\\bfeat\\.?|\\bft\\.?|\\bfeaturing\\b|\\bwith\\b)\\s*")[0];
+        String coreArtist = stripCacheDecorations(primaryArtistRaw);
+        return sanitizeAudioCacheKey("song_" + coreTitle + "_" + coreArtist);
+    }
+
     private static Set<String> audioCacheKeys(String videoId, String title, String artist, String isrc) {
         Set<String> keys = new java.util.HashSet<>();
         String vidKey = audioCacheVideoKey(videoId);
         String queryKey = audioCacheQueryKey(title, artist);
         String isrcKey = audioCacheIsrcKey(isrc);
+        String songKey = audioCacheCanonicalSongKey(title, artist);
         if (!vidKey.isEmpty()) keys.add(vidKey);
         if (!queryKey.isEmpty()) keys.add(queryKey);
         if (!isrcKey.isEmpty()) keys.add(isrcKey);
+        if (!songKey.isEmpty()) keys.add(songKey);
         return keys;
     }
 
@@ -1594,7 +2843,9 @@ public class MuchiAudioService extends Service {
         if (!vidKey.isEmpty()) return vidKey;
         String queryKey = audioCacheQueryKey(title, artist);
         if (!queryKey.isEmpty()) return queryKey;
-        return audioCacheIsrcKey(isrc);
+        String isrcKey = audioCacheIsrcKey(isrc);
+        if (!isrcKey.isEmpty()) return isrcKey;
+        return audioCacheCanonicalSongKey(title, artist);
     }
 
     private static File audioCacheFile(File dir, String key) {
@@ -1658,7 +2909,8 @@ public class MuchiAudioService extends Service {
         String[] keys = {
                 audioCacheVideoKey(videoId),
                 audioCacheQueryKey(title, artist),
-                audioCacheIsrcKey(isrc)
+                audioCacheIsrcKey(isrc),
+                audioCacheCanonicalSongKey(title, artist)
         };
         synchronized (AUDIO_CACHE_LOCK) {
             for (String key : keys) {
@@ -1717,6 +2969,7 @@ public class MuchiAudioService extends Service {
             deleteAudioCacheKey(dir, audioCacheVideoKey(videoId), removedCanonicalKeys);
             deleteAudioCacheKey(dir, audioCacheQueryKey(title, artist), removedCanonicalKeys);
             deleteAudioCacheKey(dir, audioCacheIsrcKey(isrc), removedCanonicalKeys);
+            deleteAudioCacheKey(dir, audioCacheCanonicalSongKey(title, artist), removedCanonicalKeys);
         }
     }
 
@@ -1895,72 +3148,128 @@ public class MuchiAudioService extends Service {
                 }
                 // Never open a second competing HTTP download connection to googlevideo.com while
                 // ExoPlayer is actively streaming that single-session token (prevents ~1-minute stream cutoffs).
-                if (streamUrl.contains("googlevideo.com") || streamUrl.toLowerCase().contains("googlevideo.com") || isOneMinuteCappedGoogleVideoUrl(streamUrl)) {
-                    return;
-                }
-                long urlClen = 0L;
-                try {
-                    java.util.regex.Matcher mClen = java.util.regex.Pattern.compile("(?:[?&]|%26)clen(?:=|%3D)([0-9]+)").matcher(streamUrl);
-                    if (mClen.find()) urlClen = Long.parseLong(mClen.group(1));
-                } catch (Exception ignored) {}
-                tmpFile = new File(dir, canonicalKey + "." + System.currentTimeMillis() + ".tmp");
-                con = (HttpURLConnection) new URL(streamUrl).openConnection();
-                state.connection = con;
-                if (state.cancelled) {
-                    con.disconnect();
-                    return;
-                }
-                con.setConnectTimeout(10000);
-                con.setReadTimeout(20000);
-                con.setInstanceFollowRedirects(true);
-                con.setRequestProperty("User-Agent", userAgent != null && !userAgent.isEmpty() ? userAgent : DEFAULT_UA);
-                if (streamUrl.contains("googlevideo.com")
-                        && !streamUrl.contains("c=ANDROID")
-                        && !streamUrl.contains("c=IOS")) {
-                    con.setRequestProperty("Origin", "https://www.youtube.com");
-                    con.setRequestProperty("Referer", "https://www.youtube.com/");
-                }
-                int code = con.getResponseCode();
-                if (code >= 200 && code < 300 && !state.cancelled) {
-                    long headerLen = con.getContentLengthLong();
-                    long expectedBytes = headerLen > 0 ? headerLen : urlClen;
-                    long written = 0L;
-                    try (InputStream in = con.getInputStream();
-                         FileOutputStream fos = new FileOutputStream(tmpFile)) {
-                        byte[] buf = new byte[32768];
-                        int n;
-                        while (!state.cancelled && (n = in.read(buf)) > 0) {
-                            fos.write(buf, 0, n);
-                            written += n;
-                            if (written > 45L * 1024L * 1024L) break;
+                // Instead, resolve a non-competing cache download URL via Cloudflare edge or a separate source.
+                String downloadUrl = streamUrl;
+                String downloadUa = userAgent != null && !userAgent.isEmpty() ? userAgent : DEFAULT_UA;
+                boolean isGoogleStream = streamUrl.contains("googlevideo.com")
+                        || streamUrl.toLowerCase(java.util.Locale.ROOT).contains("googlevideo.com")
+                        || streamUrl.contains("c=IOS")
+                        || streamUrl.contains("c=ANDROID&")
+                        || isOneMinuteCappedGoogleVideoUrl(streamUrl);
+                if (isGoogleStream) {
+                    downloadUrl = "";
+                    try {
+                        StringBuilder dlSb = new StringBuilder(CLOUDFLARE_BACKEND_BASE + "/api/download?allowPreview=0");
+                        if (videoId != null && !videoId.trim().isEmpty()) {
+                            dlSb.append("&v=").append(java.net.URLEncoder.encode(videoId.trim(), "UTF-8"));
                         }
-                        fos.flush();
+                        if (title != null && !title.trim().isEmpty()) {
+                            dlSb.append("&title=").append(java.net.URLEncoder.encode(title.trim(), "UTF-8"));
+                        }
+                        if (artist != null && !artist.trim().isEmpty()) {
+                            dlSb.append("&artist=").append(java.net.URLEncoder.encode(artist.trim(), "UTF-8"));
+                        }
+                        if (isrc != null && !isrc.trim().isEmpty()) {
+                            dlSb.append("&isrc=").append(java.net.URLEncoder.encode(isrc.trim(), "UTF-8"));
+                        }
+                        downloadUrl = dlSb.toString();
+                        downloadUa = DEFAULT_UA;
+                    } catch (Exception ignored) {}
+                }
+                if (downloadUrl.isEmpty()) return;
+
+                boolean downloaded = false;
+                for (int attempt = 0; attempt < 2 && !downloaded && !state.cancelled; attempt++) {
+                    if (attempt == 1) {
+                        if (!isGoogleStream) break;
+                        // Fallback to an independent alternative resolved stream only if it is
+                        // strictly different from ExoPlayer's active streaming URL and uncapped.
+                        ResolvedStream alt = resolveYoutubeStreamStatic(videoId, "", title, artist, expectedDurationMs, null, isrc, sharedResolvePool);
+                        if (alt == null || alt.url == null || alt.url.isEmpty()
+                                || alt.url.equals(streamUrl)
+                                || isOneMinuteCappedGoogleVideoUrl(alt.url)
+                                || alt.url.toLowerCase(java.util.Locale.ROOT).contains("googlevideo.com")) {
+                            break;
+                        }
+                        downloadUrl = alt.url;
+                        downloadUa = (alt.userAgent != null && !alt.userAgent.isEmpty()) ? alt.userAgent : userAgentForStreamUrl(alt.url);
                     }
-                    boolean completeEnough = !state.cancelled
-                            && written >= MIN_UNCAPPED_AUDIO_CACHE_BYTES
-                            && written < 45L * 1024L * 1024L
-                            && written != 983040L
-                            && (expectedBytes <= 0L || written >= (expectedBytes * 98L) / 100L);
-                    if (completeEnough && targetFile != null) {
-                        boolean published = false;
-                        synchronized (state) {
-                            if (!state.cancelled && !isCompleteAudioCacheFile(targetFile)) {
-                                if (targetFile.exists()) {
-                                    //noinspection ResultOfMethodCallIgnored
-                                    targetFile.delete();
-                                }
-                                // Same-directory rename publishes the only completed artifact atomically;
-                                // aliases are metadata pointers, never copied audio files.
-                                if (tmpFile.renameTo(targetFile)) {
-                                    tmpFile = null;
-                                    published = true;
+
+                    long urlClen = 0L;
+                    try {
+                        java.util.regex.Matcher mClen = java.util.regex.Pattern.compile("(?:[?&]|%26)clen(?:=|%3D)([0-9]+)").matcher(downloadUrl);
+                        if (mClen.find()) urlClen = Long.parseLong(mClen.group(1));
+                    } catch (Exception ignored) {}
+                    if (tmpFile != null && tmpFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tmpFile.delete();
+                    }
+                    tmpFile = new File(dir, canonicalKey + "." + System.currentTimeMillis() + ".tmp");
+                    if (con != null) con.disconnect();
+                    con = (HttpURLConnection) new URL(downloadUrl).openConnection();
+                    state.connection = con;
+                    if (state.cancelled) {
+                        con.disconnect();
+                        return;
+                    }
+                    con.setConnectTimeout(10000);
+                    con.setReadTimeout(25000);
+                    con.setInstanceFollowRedirects(true);
+                    con.setRequestProperty("User-Agent", downloadUa);
+                    if (downloadUrl.contains("googlevideo.com")
+                            && !downloadUrl.contains("c=ANDROID")
+                            && !downloadUrl.contains("c=IOS")) {
+                        con.setRequestProperty("Origin", "https://www.youtube.com");
+                        con.setRequestProperty("Referer", "https://www.youtube.com/");
+                    }
+                    int code = con.getResponseCode();
+                    if (code >= 200 && code < 300 && !state.cancelled) {
+                        long headerLen = con.getContentLengthLong();
+                        long expectedBytes = headerLen > 0 ? headerLen : urlClen;
+                        long written = 0L;
+                        try (InputStream in = con.getInputStream();
+                             FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                            byte[] buf = new byte[32768];
+                            int n;
+                            while (!state.cancelled && (n = in.read(buf)) > 0) {
+                                fos.write(buf, 0, n);
+                                written += n;
+                                if (written > 45L * 1024L * 1024L) break;
+                            }
+                            fos.flush();
+                        }
+                        boolean completeEnough = !state.cancelled
+                                && written >= MIN_UNCAPPED_AUDIO_CACHE_BYTES
+                                && written < 45L * 1024L * 1024L
+                                && written != 983040L
+                                && (expectedBytes <= 0L || written >= (expectedBytes * 98L) / 100L);
+                        if (completeEnough && targetFile != null) {
+                            boolean published = false;
+                            synchronized (state) {
+                                if (!state.cancelled && !isCompleteAudioCacheFile(targetFile)) {
+                                    if (targetFile.exists()) {
+                                        //noinspection ResultOfMethodCallIgnored
+                                        targetFile.delete();
+                                    }
+                                    // Same-directory rename publishes the only completed artifact atomically;
+                                    // aliases are metadata pointers, never copied audio files.
+                                    if (tmpFile.renameTo(targetFile)) {
+                                        tmpFile = null;
+                                        published = true;
+                                        downloaded = true;
+                                    }
                                 }
                             }
+                            if (published) {
+                                writeAudioCacheMetadata(dir, canonicalKey, cacheKeys, videoId, title, artist, isrc, expectedDurationMs);
+                                pruneAudioCacheDir(dir);
+                            }
                         }
-                        if (published) {
-                            writeAudioCacheMetadata(dir, canonicalKey, cacheKeys, videoId, title, artist, isrc, expectedDurationMs);
-                            pruneAudioCacheDir(dir);
-                        }
+                    }
+                    state.connection = null;
+                    if (con != null) {
+                        con.disconnect();
+                        con = null;
                     }
                 }
             } catch (Exception ignored) {
@@ -2042,12 +3351,23 @@ public class MuchiAudioService extends Service {
 
     public static void preloadStream(String primaryVid, String candidatesCsv, String title, String artist, String isrc) {
         if ((primaryVid == null || primaryVid.trim().isEmpty()) && (title == null || title.trim().isEmpty())) return;
-        if (primaryVid != null && !primaryVid.trim().isEmpty() && getCachedStream(primaryVid) != null) return;
+        ResolvedStream existing = (primaryVid != null && !primaryVid.trim().isEmpty()) ? getCachedStream(primaryVid) : null;
         String qKey = queryCacheKey(title, artist);
-        if (!qKey.isEmpty() && getCachedStream(qKey) != null) return;
+        if (existing == null && !qKey.isEmpty()) existing = getCachedStream(qKey);
+        if (existing != null) {
+            prefetchHeadBytesAsync(existing.url, existing.userAgent);
+            MuchiAudioService svc = activeServiceInstance;
+            if (svc != null) svc.ticker.post(svc::syncExoPlayerNextMediaItem);
+            return;
+        }
         sharedResolvePool.execute(() -> {
             try {
-                resolveYoutubeStreamStatic(primaryVid, candidatesCsv, title, artist, 0L, null, isrc, sharedResolvePool);
+                ResolvedStream rs = resolveYoutubeStreamStatic(primaryVid, candidatesCsv, title, artist, 0L, null, isrc, sharedResolvePool);
+                if (rs != null && rs.url != null && !rs.url.isEmpty()) {
+                    prefetchHeadBytesAsync(rs.url, rs.userAgent);
+                    MuchiAudioService svc = activeServiceInstance;
+                    if (svc != null) svc.ticker.post(svc::syncExoPlayerNextMediaItem);
+                }
             } catch (Exception ignored) {}
         });
     }
@@ -2111,24 +3431,51 @@ public class MuchiAudioService extends Service {
         }
 
         if (!wantTitleRaw.isEmpty()) {
-            String coreWantTitle = wantTitleRaw
+            String strippedWantTitle = java.text.Normalizer.normalize(wantTitleRaw, java.text.Normalizer.Form.NFD)
+                    .replaceAll("\\p{M}+", "")
+                    .toLowerCase(java.util.Locale.ROOT)
                     .replaceAll("\\s*[\\[(][^)\\]]*[)\\]]", " ")
-                    .replaceAll("(?i)\\b(feat\\.?|ft\\.?|featuring|with|official|audio|video|lyrics?|remastered|version)\\b.*$", " ")
+                    .replaceAll("\\b(?:feat\\.?|ft\\.?|featuring|with|official|audio|video|lyrics?|remastered|version)\\b.*$", " ");
+            String coreWantTitle = strippedWantTitle.replaceAll("[^a-z0-9]+", " ").trim();
+            String gotNorm = java.text.Normalizer.normalize(gotT, java.text.Normalizer.Form.NFD)
+                    .replaceAll("\\p{M}+", "")
+                    .toLowerCase(java.util.Locale.ROOT);
+            String gotTitleFullClean = gotNorm.replaceAll("[^a-z0-9]+", " ").trim();
+            String gotTitleCoreClean = gotNorm
+                    .replaceAll("\\s*[\\[(][^)\\]]*(?:feat\\.?|ft\\.?|featuring|with|official|audio|video|lyrics?|remaster(?:ed)?|version)[^)\\]]*[)\\]]", " ")
+                    .replaceAll("\\b(?:feat\\.?|ft\\.?|featuring)\\b.*$", " ")
                     .replaceAll("[^a-z0-9]+", " ")
                     .trim();
-            String gotTitleClean = gotT.replaceAll("[^a-z0-9]+", " ").trim();
-            if (coreWantTitle.length() >= 3 && !gotTitleClean.isEmpty()) {
-                String[] titleWords = coreWantTitle.split("\\s+");
-                int matchedWords = 0;
-                int significantWords = 0;
-                for (String w : titleWords) {
-                    if (w.length() >= 2 && !w.matches("^(the|and|for|with|from)$")) {
-                        significantWords++;
-                        if (gotTitleClean.contains(w)) matchedWords++;
+            if (!coreWantTitle.isEmpty() && !gotTitleFullClean.isEmpty()) {
+                Set<String> gotWords = new java.util.HashSet<>(java.util.Arrays.asList(gotTitleFullClean.split("\\s+")));
+                if (!gotTitleCoreClean.isEmpty()) {
+                    gotWords.addAll(java.util.Arrays.asList(gotTitleCoreClean.split("\\s+")));
+                }
+                String[] rawTitleWords = coreWantTitle.split("\\s+");
+                List<String> titleWords = new ArrayList<>();
+                for (String w : rawTitleWords) {
+                    if (!w.isEmpty() && !w.matches("^(the|and|for|with|from)$")) {
+                        titleWords.add(w);
                     }
                 }
-                if (significantWords > 0 && matchedWords == 0) {
-                    return false;
+                if (titleWords.isEmpty()) {
+                    for (String w : rawTitleWords) {
+                        if (!w.isEmpty()) titleWords.add(w);
+                    }
+                }
+                if (!titleWords.isEmpty()) {
+                    int matchedWords = 0;
+                    for (String w : titleWords) {
+                        if (w.length() <= 3 ? gotWords.contains(w) : (gotWords.contains(w) || gotTitleFullClean.contains(w))) {
+                            matchedWords++;
+                        }
+                    }
+                    int required = titleWords.size() <= 2
+                            ? titleWords.size()
+                            : Math.max(2, (titleWords.size() + 1) / 2);
+                    if (matchedWords < required) {
+                        return false;
+                    }
                 }
             }
         }
@@ -2291,10 +3638,20 @@ public class MuchiAudioService extends Service {
             List<String> searched = null;
             if (searchFuture != null) {
                 try {
-                    searched = searchFuture.get(2500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    searched = searchFuture.get(1600, java.util.concurrent.TimeUnit.MILLISECONDS);
                 } catch (Exception ignored) {
                     searchFuture.cancel(true);
                 }
+            }
+            if (earlyCfFuture != null && earlyCfFuture.isDone()) {
+                try {
+                    ResolvedStream cfReady = earlyCfFuture.get();
+                    if (cfReady != null && cfReady.url != null && !cfReady.url.isEmpty()) {
+                        if (primaryVid != null && !primaryVid.trim().isEmpty()) putCachedStream(primaryVid, cfReady);
+                        if (!qKey.isEmpty()) putCachedStream(qKey, cfReady);
+                        return cfReady;
+                    }
+                } catch (Exception ignored) {}
             }
             if (searched == null || searched.isEmpty()) {
                 String q = (cleanTitle + " " + cleanArtist).trim();
@@ -2313,6 +3670,7 @@ public class MuchiAudioService extends Service {
             if (!freshSearchVids.isEmpty()) {
                 ResolvedStream searchHit = probeMultipleVideoIdsParallel(freshSearchVids, Math.min(8, freshSearchVids.size()), expectedDurationMs, cleanTitle, cleanArtist, exec);
                 if (searchHit != null) {
+                    if (earlyCfFuture != null) earlyCfFuture.cancel(true);
                     if (primaryVid != null && !primaryVid.trim().isEmpty()) putCachedStream(primaryVid, searchHit);
                     if (!qKey.isEmpty()) putCachedStream(qKey, searchHit);
                     return searchHit;
@@ -2320,8 +3678,20 @@ public class MuchiAudioService extends Service {
             }
         }
 
-        // Fast parallel fallback: race Cloudflare backend (/api/yt/stream) and Piped instances concurrently
+        // Fast parallel fallback: reuse completed/in-flight Cloudflare probe and Piped instances concurrently
         // (Never call SoundCloud or Audius fallbacks here so YouTube/iTunes/Deezer tracks never play remixes)
+        if (earlyCfFuture != null) {
+            try {
+                ResolvedStream cfDone = earlyCfFuture.isDone()
+                        ? earlyCfFuture.get()
+                        : earlyCfFuture.get(900, java.util.concurrent.TimeUnit.MILLISECONDS);
+                if (cfDone != null && cfDone.url != null && !cfDone.url.isEmpty()) {
+                    if (primaryVid != null && !primaryVid.trim().isEmpty()) putCachedStream(primaryVid, cfDone);
+                    if (!qKey.isEmpty()) putCachedStream(qKey, cfDone);
+                    return cfDone;
+                }
+            } catch (Exception ignored) {}
+        }
         java.util.concurrent.CompletionService<ResolvedStream> fallbackRace =
                 new java.util.concurrent.ExecutorCompletionService<>(exec);
         List<java.util.concurrent.Future<ResolvedStream>> fbFutures = new ArrayList<>();
@@ -2376,20 +3746,12 @@ public class MuchiAudioService extends Service {
         }
         long deadlineMs = System.currentTimeMillis() + 2600L;
         try {
-            // All candidates run concurrently in parallel; check in priority order (0, 1, 2...)
-            // so the primary official videoId always wins over secondary fallback candidates.
-            for (int i = 0; i < futures.size(); i++) {
-                long waitMs = Math.max(150L, deadlineMs - System.currentTimeMillis());
-                try {
-                    ResolvedStream rs = futures.get(i).get(waitMs, java.util.concurrent.TimeUnit.MILLISECONDS);
-                    if (rs != null && rs.url != null && !rs.url.isEmpty()) {
-                        return rs;
-                    }
-                } catch (Exception ignored) {}
-            }
+            // Return the very first valid resolved stream via CompletionService so dead/slow
+            // candidate videoIds never block fast winners.
             for (int i = 0; i < count; i++) {
+                long waitMs = Math.max(50L, deadlineMs - System.currentTimeMillis());
                 java.util.concurrent.Future<ResolvedStream> done =
-                        race.poll(50, java.util.concurrent.TimeUnit.MILLISECONDS);
+                        race.poll(waitMs, java.util.concurrent.TimeUnit.MILLISECONDS);
                 if (done == null) break;
                 try {
                     ResolvedStream rs = done.get();
@@ -2563,53 +3925,96 @@ public class MuchiAudioService extends Service {
         String safeCleanQ = cleanQ.replace("\\", "\\\\").replace("\"", "\\\"");
         String safeRawQ = (cleanQ + " official audio").replace("\\", "\\\\").replace("\"", "\\\"");
 
-        // 1. Primary: Standard YouTube WEB search ("<cleanQ> official audio" + "<cleanQ> lyrics")
-        //    Returns standard YouTube official audio/lyric/video IDs that ANDROID_VR can stream directly on-device
-        //    (whereas WEB_REMIX - Topic IDs are often gated on ANDROID_VR).
+        // 1. Primary: Run YouTube WEB searches ("<cleanQ> official audio" + "<cleanQ> lyrics") concurrently
+        //    so official audio/lyric IDs return in a single RTT instead of sequential stalls.
+        String normalizedQueryWords = java.text.Normalizer.normalize(cleanQ, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "")
+                .toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[^a-z0-9]+", " ")
+                .trim();
+        final List<String> qTokens = new ArrayList<>();
+        for (String tok : normalizedQueryWords.split("\\s+")) {
+            if (!tok.isEmpty() && !tok.matches("^(the|and|for|with|from|official|audio|lyrics?)$")) {
+                qTokens.add(tok);
+            }
+        }
         String safeLyricQ = (cleanQ + " lyrics").replace("\\", "\\\\").replace("\"", "\\\"");
-        for (String webQuery : new String[] { safeRawQ, safeLyricQ }) {
-            HttpURLConnection con2 = null;
-            try {
-                con2 = (HttpURLConnection) new URL("https://www.youtube.com/youtubei/v1/search?prettyPrint=false").openConnection();
-                con2.setRequestMethod("POST");
-                con2.setConnectTimeout(2200);
-                con2.setReadTimeout(2600);
-                con2.setDoOutput(true);
-                con2.setRequestProperty("Content-Type", "application/json");
-                con2.setRequestProperty("Origin", "https://www.youtube.com");
-                con2.setRequestProperty("Referer", "https://www.youtube.com/");
-                con2.setRequestProperty("User-Agent", DEFAULT_UA);
-                String payload = "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20240815.00.00\",\"hl\":\"en\",\"gl\":\"US\"}},\"query\":\"" + webQuery + "\"}";
-                try (OutputStream os = con2.getOutputStream()) {
-                    os.write(payload.getBytes(StandardCharsets.UTF_8));
-                }
-                if (con2.getResponseCode() == 200) {
-                    String text = readStreamString(con2.getInputStream());
-                    int addedForQ = 0;
-                    java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"videoRenderer\"\\s*:\\s*\\{\\s*\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"").matcher(text);
-                    while (m.find() && addedForQ < 4 && out.size() < 8) {
-                        String vid = m.group(1);
-                        if (vid != null && !out.contains(vid)) {
-                            out.add(vid);
-                            addedForQ++;
+        String[] webQueries = new String[] { safeRawQ, safeLyricQ };
+        List<java.util.concurrent.Future<List<String>>> webSearchFutures = new ArrayList<>();
+        for (final String webQuery : webQueries) {
+            webSearchFutures.add(sharedResolvePool.submit(() -> {
+                List<String> ids = new ArrayList<>();
+                List<String> scoredHigh = new ArrayList<>();
+                List<String> scoredLow = new ArrayList<>();
+                HttpURLConnection con2 = null;
+                try {
+                    con2 = (HttpURLConnection) new URL("https://www.youtube.com/youtubei/v1/search?prettyPrint=false").openConnection();
+                    con2.setRequestMethod("POST");
+                    con2.setConnectTimeout(1800);
+                    con2.setReadTimeout(2200);
+                    con2.setDoOutput(true);
+                    con2.setRequestProperty("Content-Type", "application/json");
+                    con2.setRequestProperty("Origin", "https://www.youtube.com");
+                    con2.setRequestProperty("Referer", "https://www.youtube.com/");
+                    con2.setRequestProperty("User-Agent", DEFAULT_UA);
+                    String payload = "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20240815.00.00\",\"hl\":\"en\",\"gl\":\"US\"}},\"query\":\"" + webQuery + "\"}";
+                    try (OutputStream os = con2.getOutputStream()) {
+                        os.write(payload.getBytes(StandardCharsets.UTF_8));
+                    }
+                    if (con2.getResponseCode() == 200) {
+                        String text = readStreamString(con2.getInputStream());
+                        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"videoRenderer\"\\s*:\\s*\\{\\s*\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"").matcher(text);
+                        while (m.find() && (scoredHigh.size() + scoredLow.size()) < 10) {
+                            String vid = m.group(1);
+                            if (vid == null || scoredHigh.contains(vid) || scoredLow.contains(vid)) continue;
+                            int endIdx = Math.min(text.length(), m.end() + 700);
+                            String snippet = text.substring(m.end(), endIdx)
+                                    .replaceAll("[^A-Za-z0-9]+", " ")
+                                    .toLowerCase(java.util.Locale.ROOT);
+                            Set<String> snipWords = new java.util.HashSet<>(java.util.Arrays.asList(snippet.trim().split("\\s+")));
+                            int hits = 0;
+                            for (String qt : qTokens) {
+                                if (snipWords.contains(qt)) hits++;
+                            }
+                            if (qTokens.isEmpty() || hits >= Math.min(2, qTokens.size())) {
+                                scoredHigh.add(vid);
+                            } else {
+                                scoredLow.add(vid);
+                            }
+                        }
+                        ids.addAll(scoredHigh);
+                        ids.addAll(scoredLow);
+                        if (ids.size() > 6) {
+                            ids = new ArrayList<>(ids.subList(0, 6));
+                        }
+                        if (ids.isEmpty()) {
+                            java.util.regex.Matcher mAny = java.util.regex.Pattern.compile("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"").matcher(text);
+                            while (mAny.find() && ids.size() < 4) {
+                                String vid = mAny.group(1);
+                                if (vid != null && !ids.contains(vid)) ids.add(vid);
+                            }
                         }
                     }
-                    if (addedForQ == 0) {
-                        java.util.regex.Matcher mAny = java.util.regex.Pattern.compile("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"").matcher(text);
-                        while (mAny.find() && addedForQ < 4 && out.size() < 8) {
-                            String vid = mAny.group(1);
-                            if (vid != null && !out.contains(vid)) {
-                                out.add(vid);
-                                addedForQ++;
-                            }
+                } catch (Exception ignored) {
+                } finally {
+                    if (con2 != null) con2.disconnect();
+                }
+                return ids;
+            }));
+        }
+        for (java.util.concurrent.Future<List<String>> wf : webSearchFutures) {
+            try {
+                List<String> chunk = wf.get(2300, java.util.concurrent.TimeUnit.MILLISECONDS);
+                if (chunk != null) {
+                    for (String vid : chunk) {
+                        if (vid != null && !out.contains(vid) && out.size() < 8) {
+                            out.add(vid);
                         }
                     }
                 }
             } catch (Exception ignored) {
-            } finally {
-                if (con2 != null) con2.disconnect();
+                wf.cancel(true);
             }
-            if (out.size() >= 6) break;
         }
         if (out.size() >= 4) return out;
 
@@ -3059,7 +4464,15 @@ public class MuchiAudioService extends Service {
         trackArtworkUrl = "";
         currentUrl = null;
         currentRequestedUrl = null;
+        activeStreamingUrl = "";
+        queuedExoNextTrack = null;
+        queuedExoNextInfo = null;
+        queuedExoNextUrl = "";
         currentVideoId = "";
+        currentSource = "";
+        lastReportedPlaying = false;
+        persistQueueSnapshotAsync(true);
+        emitStateSync();
         if (notifyJs) {
             emitControls("stop", 0L);
         }

@@ -15,6 +15,7 @@ import { sessionToken, sidFromToken } from "../src/auth.js";
 import { readSession, handleAuthStatus, handleGoogleCallback, handleYoutubeCallback } from "../src/oauth.js";
 import { checkAdminAuth, isUserAdmin } from "../src/admin.js";
 import { handleWebhook } from "../src/webhook.js";
+import { parseSpotifyInput, decodeSpotifyTotpSecret, extractPathfinderPlaylistTracks, resolveSpotifyEntity } from "../src/spotify.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const rendererPaths = ["public/app.js", "native-shell/android/public/app.js", "native-shell/ios/public/app.js"];
@@ -387,15 +388,16 @@ test("pin, sort, layout and playlist dialogs provide status feedback on all rend
     runInNewContext(`${between(source, "  function togglePinItem(id) {", "\n  function sortSongsList(")}; togglePinItem("liked"); togglePinItem("liked");`, sandbox);
     assert.ok(messages.includes("Folder pinned to top") && messages.includes("Folder unpinned"), path);
     assert.equal(state.pinnedPlaylists.length, 0, path);
-    runInNewContext(`${between(source, "  function openLibSortModal() {", "\n  function openPinFoldersModal(")}; openLibSortModal();`, sandbox);
+    runInNewContext(`${between(source, "  function openLibSortModal() {", "\n  function openPinFolderActionModal(")}; openLibSortModal();`, sandbox);
     assert.equal(modal.title, "Sort & Filter Library", path);
     sort.click();
     assert.equal(state.prefs.trackSort, "alpha", path);
     assert.ok(messages.includes("Sorted: Alphabetical"), path);
+    const toastCountBeforeGrid = messages.length;
     runInNewContext(between(source, '    const libGridToggle = viewEl.querySelector("#libGridToggle");', '    viewEl.querySelectorAll("[data-open-yt-liked]")'), sandbox);
     grid.click();
     assert.equal(state.prefs.libLayout, "grid", path);
-    assert.ok(messages.includes("Squares view (Spotify style)"), path);
+    assert.equal(messages.length, toastCountBeforeGrid, `${path}: grid toggle must not show a toast popup`);
     trackSort.click();
     assert.ok(messages.includes("Sorted: New to Old"), path);
     runInNewContext(`${between(source, "  function openPlaylistEditor(index) {", "\n  function newPlaylist(")}; openPlaylistEditor(0);`, sandbox);
@@ -442,20 +444,2006 @@ test("Spotify import succeeds or displays errors without suppressing feedback", 
   }
 });
 
-test("new-release notifications respect the preference while retaining manual feedback", async () => {
+test("new-release notifications deliver to drawer silently while retaining manual feedback", async () => {
   for (const path of rendererPaths) {
     const source = load(path), messages = [];
-    let nextId = "new-a";
-    const state = { following: [{ name: "Artist", lastId: "old" }], prefs: { notifyInApp: true }, view: "library" };
-    const sandbox = { state, api: async () => ({ latest: { id: nextId, title: "Release" } }), glq: () => "", addReleaseNotification: () => true, toast: (message) => messages.push(message), saveFollowing: () => {}, saveNotificationEntries: () => {}, syncNotificationSurface: () => {} };
+    let nextId = "new-a", added = 0, synced = 0;
+    const state = { following: [{ name: "Artist", lastId: "old" }], prefs: { notifyInApp: true }, view: "home", showNotifications: false };
+    const sandbox = {
+      state,
+      api: async () => ({ latest: { id: nextId, title: "Release" } }),
+      glq: () => "",
+      addReleaseNotification: () => { added += 1; return true; },
+      toast: (message) => messages.push(message),
+      saveFollowing: () => {},
+      saveNotificationEntries: () => {},
+      syncNotificationSurface: () => { synced += 1; },
+    };
     runInNewContext(between(source, "  async function checkFollowReleases(manual = false) {", "\n  async function loadRadio("), sandbox);
     await sandbox.checkFollowReleases(false);
-    assert.ok(messages.some((message) => message.includes("New release from Artist")), path);
-    messages.length = 0;
-    state.prefs.notifyInApp = false;
+    assert.equal(added, 1, path);
+    assert.equal(synced, 1, path);
+    assert.equal(messages.length, 0, path);
     nextId = "new-b";
     await sandbox.checkFollowReleases(true);
+    assert.equal(added, 2, path);
     assert.ok(!messages.some((message) => message.includes("New release from Artist")), path);
     assert.ok(messages.some((message) => message.includes("Found 1 new release")), path);
+  }
+});
+
+test("passive background tasks do not emit sudden popups in any renderer", async () => {
+  for (const path of rendererPaths) {
+    const source = load(path), messages = [];
+    const state = {
+      view: "home",
+      home: null,
+      following: [],
+      prefs: { country: "US", countryChosen: false },
+      update: null,
+      apiStatus: "idle",
+    };
+    const sandbox = {
+      state,
+      API_BASE: "",
+      APP_VERSION: "1.0.0",
+      verNewer: (a, b) => a !== b,
+      safeHttpUrl: (v, d = "") => v || d,
+      viewEl: { children: [] },
+      localStorage: { removeItem() {}, setItem() {}, getItem: () => null },
+      window: {},
+      homeRetries: 0,
+      homeRetryT: null,
+      homeFetchedAt: 0,
+      FALLBACK_SHELVES: [{ id: "today", title: "Today", query: "top hits" }],
+      shelfQueryForCountryClient: (_id, _c, q) => q,
+      glq: () => "gl=IN",
+      savePrefs: () => {},
+      paintHomeSoon: () => {},
+      loadTasteRecommendations: () => {},
+      hydrateShelves: () => {},
+      hydrateForYouCards: () => {},
+      loadForYou: () => {},
+      checkFollowReleases: () => {},
+      render: () => {},
+      toast: (message) => messages.push(message),
+      api: async (url) => {
+        if (url.startsWith("/api/geo")) return { country: "IN" };
+        if (url.startsWith("/api/version")) return { version: "2.0.0" };
+        throw new Error("slow");
+      },
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    };
+    runInNewContext(between(source, "  async function autoDetectCountry() {", "\n  let homePaintT = 0;"), sandbox);
+    runInNewContext(between(source, "  async function checkUpdates(quiet) {", "\n  function updateModalBody()"), sandbox);
+    await sandbox.autoDetectCountry();
+    await sandbox.loadHome(true);
+    await sandbox.checkUpdates(true);
+    assert.equal(state.prefs.country, "IN", path);
+    assert.equal(state.update.available, true, path);
+    assert.equal(messages.length, 0, `${path} emitted unexpected toasts: ${messages.join("; ")}`);
+    assert.ok(!source.includes("Catalogs are slow — filling rows in the background."), path);
+  }
+});
+
+test("Spotify playlist resolver parses URLs and paginates beyond 100 tracks", async () => {
+  assert.deepEqual(
+    parseSpotifyInput("https://open.spotify.com/playlist/4WiXMiDxH7SONhrpLuJMHl?si=Mz-9OFb3SV2Nbf0yuU_tVQ"),
+    { type: "playlist", id: "4WiXMiDxH7SONhrpLuJMHl" },
+  );
+  assert.deepEqual(parseSpotifyInput("spotify:playlist:abc123XYZ"), { type: "playlist", id: "abc123XYZ" });
+  assert.equal(parseSpotifyInput("not a spotify url"), null);
+
+  const decoded = decodeSpotifyTotpSecret(',7/*F("rLJ2oxaKL^f+E1xvP@N');
+  assert.ok(decoded instanceof Uint8Array && decoded.length > 10);
+
+  const extracted = extractPathfinderPlaylistTracks([
+    {
+      itemV2: {
+        data: {
+          uri: "spotify:track:trk1",
+          name: "First Song",
+          trackDuration: { totalMilliseconds: 185000 },
+          artists: { items: [{ profile: { name: "Artist A" } }, { profile: { name: "Artist B" } }] },
+          albumOfTrack: {
+            name: "Album One",
+            coverArt: { sources: [{ url: "https://img/small.jpg", width: 64 }, { url: "https://img/large.jpg", width: 640 }] },
+          },
+        },
+      },
+    },
+    {
+      itemV3: {
+        data: {
+          uri: "spotify:track:trk2",
+          identityTrait: {
+            name: "Second Song",
+            contributors: { items: [{ name: "Artist C" }] },
+            contentHierarchyParent: { identityTrait: { name: "Album Two" } },
+          },
+          consumptionExperienceTrait: { duration: { seconds: 212 } },
+          visualIdentityTrait: {
+            squareCoverImage: { image: { data: { sources: [{ url: "https://img/v3.jpg", maxWidth: 300 }] } } },
+          },
+        },
+      },
+    },
+    {},
+  ], "plTest", "Test Mix", "https://img/fallback.jpg");
+  assert.equal(extracted.length, 2);
+  assert.equal(extracted[0].title, "First Song");
+  assert.equal(extracted[0].artist, "Artist A, Artist B");
+  assert.equal(extracted[0].artwork, "https://img/large.jpg");
+  assert.equal(extracted[0].duration, 185);
+  assert.equal(extracted[1].title, "Second Song");
+  assert.equal(extracted[1].artist, "Artist C");
+  assert.equal(extracted[1].duration, 212);
+
+  const makePageItems = (start, count) => Array.from({ length: count }, (_, idx) => {
+    const n = start + idx + 1;
+    return {
+      itemV2: {
+        data: {
+          uri: `spotify:track:sp${n}`,
+          name: `Track ${n}`,
+          trackDuration: { totalMilliseconds: 200000 },
+          artists: { items: [{ profile: { name: `Artist ${n}` } }] },
+          albumOfTrack: { name: "Album", coverArt: { sources: [{ url: `https://img/t${n}.jpg`, width: 300 }] } },
+        },
+      },
+    };
+  });
+
+  const originalFetch = globalThis.fetch;
+  const offsetsSeen = [];
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes("/api/server-time")) {
+      return new Response(JSON.stringify({ serverTime: Math.floor(Date.now() / 1000) }), { status: 200 });
+    }
+    if (u.includes("/api/token")) {
+      return new Response(JSON.stringify({ accessToken: "mock-sp-token", accessTokenExpirationTimestampMs: Date.now() + 600000 }), { status: 200 });
+    }
+    if (u.includes("api-partner.spotify.com/pathfinder/v1/query")) {
+      const body = JSON.parse(String(init?.body || "{}"));
+      const offset = Number(body?.variables?.offset || 0);
+      offsetsSeen.push(offset);
+      const count = offset === 0 ? 200 : 97;
+      return new Response(JSON.stringify({
+        data: {
+          playlistV2: {
+            name: "Big Playlist",
+            ownerV2: { data: { name: "Mochi" } },
+            images: { items: [{ sources: [{ url: "https://img/pl.jpg", width: 640 }] }] },
+            content: {
+              totalCount: 297,
+              items: makePageItems(offset, count),
+            },
+          },
+        },
+      }), { status: 200 });
+    }
+    throw new Error(`Unexpected external fetch in test: ${u}`);
+  };
+  try {
+    const resolved = await resolveSpotifyEntity("playlist", "paginated297Test");
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.title, "Big Playlist");
+    assert.equal(resolved.artist, "Mochi");
+    assert.equal(resolved.totalCount, 297);
+    assert.equal(resolved.trackCount, 297);
+    assert.equal(resolved.tracks.length, 297);
+    assert.equal(resolved.tracks[0].title, "Track 1");
+    assert.equal(resolved.tracks[100].title, "Track 101");
+    assert.equal(resolved.tracks[296].title, "Track 297");
+    assert.deepEqual(offsetsSeen, [0, 200]);
+
+    // Verify transient token 400 / Pathfinder 401 retry recovery without truncating at 100 tracks
+    let tokenCalls = 0;
+    let queryCalls = 0;
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes("/api/server-time")) {
+        return new Response(JSON.stringify({ serverTime: Math.floor(Date.now() / 1000) }), { status: 200 });
+      }
+      if (u.includes("/api/token")) {
+        tokenCalls += 1;
+        if (tokenCalls === 1) return new Response("bad", { status: 400 });
+        return new Response(JSON.stringify({ accessToken: "mock-retry-token", accessTokenExpirationTimestampMs: Date.now() + 600000 }), { status: 200 });
+      }
+      if (u.includes("open.spotify.com/playlist/")) {
+        return new Response("<html></html>", { status: 200 });
+      }
+      if (u.includes("api-partner.spotify.com/pathfinder/v1/query")) {
+        queryCalls += 1;
+        if (queryCalls === 1) return new Response("expired", { status: 401 });
+        const body = JSON.parse(String(init?.body || "{}"));
+        const offset = Number(body?.variables?.offset || 0);
+        const count = offset === 0 ? 200 : 97;
+        return new Response(JSON.stringify({
+          data: {
+            playlistV2: {
+              name: "Retry Playlist",
+              ownerV2: { data: { name: "Mochi" } },
+              images: { items: [{ sources: [{ url: "https://img/pl.jpg", width: 640 }] }] },
+              content: { totalCount: 297, items: makePageItems(offset, count) },
+            },
+          },
+        }), { status: 200 });
+      }
+      throw new Error(`Unexpected external fetch in retry test: ${u}`);
+    };
+    const retried = await resolveSpotifyEntity("playlist", "retry297Test");
+    assert.equal(retried.trackCount, 297);
+    assert.ok(tokenCalls >= 2 && queryCalls >= 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("custom playlist banner upload, img rendering, and Spotify API_BASE work across Web, Android, and iOS", async () => {
+  const validPngData = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/";
+
+  const makeMockEl = (id = "") => {
+    const classes = new Set();
+    const children = [];
+    const el = {
+      id,
+      className: "",
+      alt: "",
+      src: "",
+      innerHTML: "",
+      textContent: "",
+      children,
+      clientWidth: 420,
+      clientHeight: 140,
+      naturalWidth: 800,
+      naturalHeight: 400,
+      style: {},
+      classList: {
+        add: (...items) => items.forEach((x) => classes.add(x)),
+        remove: (...items) => items.forEach((x) => classes.delete(x)),
+        contains: (x) => classes.has(x),
+      },
+      prepend(child) { children.unshift(child); },
+      remove() {
+        const idx = children.indexOf(el);
+        if (idx >= 0) children.splice(idx, 1);
+      },
+      querySelector(sel) {
+        if (sel.startsWith("#")) {
+          const targetId = sel.slice(1);
+          return children.find((c) => c.id === targetId) || null;
+        }
+        return null;
+      },
+    };
+    return el;
+  };
+
+  for (const path of rendererPaths) {
+    const source = load(path);
+    const messages = [];
+    let savedCount = 0;
+    const plBanner = makeMockEl("plBanner");
+    const plEdBanner = makeMockEl("plEdBanner");
+    const plEdBannerImg = makeMockEl("plEdBannerImg");
+    plEdBanner.children.push(plEdBannerImg);
+    const plEdCover = makeMockEl("plEdCover");
+    const plEdPickBanner = makeMockEl("plEdPickBanner");
+    const pickPlBanner = makeMockEl("pickPlBanner");
+    const cropStage = makeMockEl("cropStage");
+    const cropImg = makeMockEl("cropImg");
+    const state = {
+      view: "library",
+      playlists: [{ name: "Chill", cover: "", banner: "", tracks: [] }],
+      plDraft: null,
+      prefs: {},
+    };
+    const elements = {
+      plBanner,
+      plEdBanner,
+      plEdCover,
+      plEdPickBanner,
+      pickPlBanner,
+      cropStage,
+      cropImg,
+      cropWrap: makeMockEl("cropWrap"),
+    };
+    const sandbox = {
+      state,
+      crop: { kind: "plBanner", plIndex: 0, url: "", z: 1, x: 0, y: 0, _box: null },
+      $: (id) => elements[id] || null,
+      document: {
+        createElement: (tag) => tag === "canvas"
+          ? { width: 0, height: 0, getContext: () => ({ drawImage() {} }), toDataURL: () => validPngData }
+          : makeMockEl(),
+        querySelectorAll: () => [],
+      },
+      showEl: () => {},
+      syncCropChrome: () => {},
+      safeImageUrl: (src, fb = "") => /^data:image\//i.test(String(src || "")) ? src : fb,
+      escapeAttr: escapeHTML,
+      escapeHTML,
+      artUrl: () => "/cover-default.jpg",
+      savePlaylists: () => { savedCount += 1; return true; },
+      savePrefs: () => {},
+      render: () => {},
+      renderPlaylistsNav: () => {},
+      toast: (msg) => messages.push(msg),
+      URL: { createObjectURL: () => "blob:mock", revokeObjectURL: () => {} },
+    };
+
+    const bannerCode = between(source, "  function isSupportedImageFile(file) {", "\n  function playlistArt(");
+    const editorCode = between(source, "  function plEditorHTML(d) {", "\n  function wirePlEditor(");
+    runInNewContext(`${bannerCode}\n${editorCode}`, sandbox);
+
+    // File validation including Android gallery URIs with empty MIME or octet-stream
+    assert.equal(sandbox.isSupportedImageFile({ type: "image/jpeg", name: "cover.jpg" }), true, path);
+    assert.equal(sandbox.isSupportedImageFile({ type: "", name: "banner.heic" }), true, path);
+    assert.equal(sandbox.isSupportedImageFile({ type: "", name: "IMG_2026" }), true, path);
+    assert.equal(sandbox.isSupportedImageFile({ type: "application/octet-stream", name: "" }), true, path);
+    assert.equal(sandbox.isSupportedImageFile({ type: "video/mp4", name: "clip.mp4" }), false, path);
+
+    // Existing playlist banner commit renders <img id="plBannerImg" class="pl-banner-bg">
+    sandbox.commitCrop();
+    assert.equal(state.playlists[0].banner, validPngData, path);
+    assert.equal(savedCount, 1, path);
+    assert.ok(messages.includes("Banner saved"), path);
+    const bannerImg = plBanner.querySelector("#plBannerImg");
+    assert.ok(bannerImg && bannerImg.src === validPngData && bannerImg.className === "pl-banner-bg", path);
+    assert.equal(plBanner.classList.contains("has-img"), true, path);
+    assert.ok(pickPlBanner.innerHTML.includes("Change banner"), path);
+
+    // Draft new playlist modal banner commit stores in state.plDraft & updates editor
+    sandbox.crop.kind = "plBanner";
+    sandbox.crop.plIndex = -1;
+    state.plDraft = { open: true, edit: -1, name: "New Mix", cover: "", banner: "" };
+    sandbox.commitCrop();
+    assert.equal(state.plDraft.banner, validPngData, path);
+    assert.ok(messages.includes("Banner added"), path);
+    assert.equal(plEdPickBanner.textContent, "Change banner", path);
+    assert.ok(sandbox.plEditorHTML(state.plDraft).includes('class="pl-ed-banner-bg"'), path);
+
+    // Spotify import uses API_BASE and keeps >100 tracks intact
+    let requestedUrl = "";
+    const fetchBtn = button(), saveBtn = button(), playBtn = button();
+    const input = { value: "https://open.spotify.com/playlist/4WiXMiDxH7SONhrpLuJMHl" };
+    const preview = { innerHTML: "", querySelector: (id) => id === "#spSavePlBtn" ? saveBtn : id === "#spPlayNowBtn" ? playBtn : null };
+    const card = { querySelector: (id) => id === "#spUrlInput" ? input : id === "#spFetchBtn" ? fetchBtn : id === "#spPreviewArea" ? preview : null };
+    const bigTracks = Array.from({ length: 297 }, (_, idx) => ({ id: `spotify:t${idx}`, title: `Track ${idx}` }));
+    const spSandbox = {
+      API_BASE: "https://api.muchi.test",
+      state: { playlists: [] },
+      showModal: () => {},
+      $: () => card,
+      escapeHTML,
+      escapeAttr: escapeHTML,
+      toast: () => {},
+      hideModal: () => {},
+      savePlaylists: () => {},
+      render: () => {},
+      clearDeletedPlaylistTombstone: () => {},
+      setTimeout: () => {},
+      playFromList: () => {},
+      fetch: async (u) => {
+        requestedUrl = String(u);
+        return { json: async () => ({ ok: true, title: "Liked songs", artist: "Mochi", artwork: "https://img/art.jpg", trackCount: 297, tracks: bigTracks }) };
+      },
+    };
+    runInNewContext(`${between(source, "  function openSpotifyImportModal(initialUrl) {", "\n  function renderLibrary(")}; openSpotifyImportModal("");`, spSandbox);
+    await fetchBtn.click();
+    assert.ok(requestedUrl.startsWith("https://api.muchi.test/api/spotify/resolve?url="), path);
+    saveBtn.click();
+    assert.equal(spSandbox.state.playlists[0].tracks.length, 297, path);
+  }
+
+  const webCss = load("public/styles.css");
+  assert.ok(webCss.includes(':where(html:not([data-native="1"]) .web-motion-surface)'), "public/styles.css");
+  for (const cssPath of ["public/styles.css", "native-shell/android/public/styles.css", "native-shell/ios/public/styles.css"]) {
+    const css = load(cssPath);
+    assert.ok(css.includes(".pl-ed-banner-bg,") && css.includes(".pl-banner-bg"), cssPath);
+    assert.ok(css.includes(".pl-banner.has-img .lib-hero h1"), cssPath);
+    assert.ok(css.includes(".pl-banner.has-img .chip-btn"), cssPath);
+  }
+  const plist = load("ios/App/App/Info.plist");
+  assert.ok(plist.includes("NSPhotoLibraryUsageDescription"), "iOS Info.plist should include NSPhotoLibraryUsageDescription");
+});
+
+test("Web library table renders relative Date added, 4-way sort, column toggles, and removes + and New-to-Old buttons on Web only", () => {
+  const webSource = load("public/app.js");
+  const now = 1_750_000_000_000;
+  const utilsCode = between(webSource, "  function normalizeLibColumns(raw) {", "\n  function escapeHTML(");
+  const sortCode = between(webSource, "  function sortSongsList(arr, opt = {}) {", "\n  function openLibSortModal(");
+
+  const mkSandbox = (nativeMode) => {
+    const state = {
+      view: "library",
+      activePlaylist: 0,
+      playing: false,
+      prefs: {
+        trackSort: "newest",
+        libSort: "recents",
+        libColumns: { album: true, dateAdded: true, duration: true },
+      },
+      liked: [
+        { id: "yt:lnew", title: "Zebra Song", artist: "Artist 1", album: "Modern", duration: 205, addedAt: now - 1000 },
+        { id: "yt:lold", title: "Alpha Song", artist: "Artist 2", album: "", duration: 180 },
+      ],
+      downloads: [
+        { id: "yt:dl1", title: "Beta Track", artist: "Artist 3", album: "OfflineLP", duration: 240, savedAt: now - 2 * 86400 * 1000 },
+      ],
+      playlists: [
+        {
+          id: "pl_1",
+          name: "Roadtrip",
+          banner: "",
+          cover: "",
+          tracks: [
+            { id: "yt:legacy", title: "Classic Legacy", artist: "Old Artist", album: "1999", duration: 215 },
+            { id: "yt:fresh", title: "Brand New", artist: "Fresh Artist", album: "2026", duration: 192, addedAt: now - 3600 * 1000 },
+          ],
+        },
+      ],
+      library: {},
+      discovery: { tracks: [] },
+      home: {},
+    };
+    const RealDate = Date;
+    const FakeDate = function (...args) {
+      return args.length ? new RealDate(...args) : new RealDate(now);
+    };
+    FakeDate.now = () => now;
+    const sandbox = {
+      state,
+      Date: FakeDate,
+      isNativeApp: () => nativeMode,
+      asArray: (v) => Array.isArray(v) ? v : [],
+      current: () => null,
+      isSaved: () => false,
+      hasOfflineLyrics: () => false,
+      hasOfflineTimedLyrics: () => false,
+      explicitBadgeHTML: () => "",
+      artUrl: () => "/cover-default.jpg",
+      playlistArt: () => "/cover-default.jpg",
+      safeImageUrl: (v, d = "") => v || d,
+      escapeHTML,
+      escapeAttr: escapeHTML,
+      fmt: (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`,
+      LIBRARY_COVER_ART: { liked: "/cover-default.jpg", downloads: "/cover-default.jpg" },
+      trackStats: (arr) => `${arr.length} songs`,
+      emptyLib: () => `<div class="empty">Empty</div>`,
+      healPlaylistCoversClient: () => {},
+      isCountryTrendPlId: () => false,
+      loadYtLiked: () => {},
+      loadYtPlaylists: () => {},
+      tastePlaylistSection: () => "",
+      section: () => "",
+      plRecs: { key: "", tracks: [], loading: false },
+    };
+    const libCode = between(webSource, "  function renderLibrary() {", "\n    const f = state.libFilter ||");
+    runInNewContext(`${utilsCode}\n${sortCode}\n${libCode}\n  }\n`, sandbox);
+    return sandbox;
+  };
+
+  const web = mkSandbox(false);
+
+  // Relative Date added formatting (Spotify-style "... ago")
+  assert.equal(web.formatRelativeAdded(null, now), "—");
+  assert.equal(web.formatRelativeAdded(undefined, now), "—");
+  assert.equal(web.formatRelativeAdded(now - 500, now), "1 second ago");
+  assert.equal(web.formatRelativeAdded(now - 19000, now), "19 seconds ago");
+  assert.equal(web.formatRelativeAdded(now - 60000, now), "1 minute ago");
+  assert.equal(web.formatRelativeAdded(now - 5 * 60000, now), "5 minutes ago");
+  assert.equal(web.formatRelativeAdded(now - 3600000, now), "1 hour ago");
+  assert.equal(web.formatRelativeAdded(now - 4 * 3600000, now), "4 hours ago");
+  assert.equal(web.formatRelativeAdded(now - 86400000, now), "1 day ago");
+  assert.equal(web.formatRelativeAdded(now - 2 * 86400000, now), "2 days ago");
+  assert.equal(web.formatRelativeAdded(now - 62 * 86400000, now), "2 months ago");
+  const expectedOldDate = new Date(now - 400 * 86400000).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  assert.equal(web.formatRelativeAdded(now - 400 * 86400000, now), expectedOldDate);
+
+  // Adaptive ticker intervals keep live counting across seconds, minutes, hours, and days
+  assert.ok(web.msUntilNextAddedTick(now - 500, now) <= 1000);
+  assert.ok(web.msUntilNextAddedTick(now - 5 * 60000, now) <= 15000);
+  assert.equal(web.msUntilNextAddedTick(now - 3 * 3600000, now), 60000);
+  assert.equal(web.msUntilNextAddedTick(now - 400 * 86400000, now), Infinity);
+
+  // 4-way sorting checks
+  const testArr = web.state.playlists[0].tracks;
+  web.state.prefs.trackSort = "newest";
+  assert.deepEqual(web.sortSongsList(testArr, { newestFirstStorage: false }).map((t) => t.id), ["yt:fresh", "yt:legacy"]);
+  web.state.prefs.trackSort = "oldest";
+  assert.deepEqual(web.sortSongsList(testArr, { newestFirstStorage: false }).map((t) => t.id), ["yt:legacy", "yt:fresh"]);
+  web.state.prefs.trackSort = "alpha";
+  assert.deepEqual(web.sortSongsList(testArr).map((t) => t.id), ["yt:fresh", "yt:legacy"]);
+  web.state.prefs.trackSort = "alphaDesc";
+  assert.deepEqual(web.sortSongsList(testArr).map((t) => t.id), ["yt:legacy", "yt:fresh"]);
+
+  // Web Custom Playlist render: table header + menu, NO #, NO #libSortTrackBtn, NO .row-add-btn
+  web.state.prefs.trackSort = "newest";
+  const plHtml = web.renderLibrary();
+  assert.ok(plHtml.includes('class="lib-table-head"'));
+  assert.ok(!plHtml.includes(">#<"));
+  assert.ok(!plHtml.includes("libSortTrackBtn"));
+  assert.ok(!plHtml.includes("row-add-btn"));
+  assert.ok(plHtml.includes('id="libTableMenuBtn"'));
+  assert.ok(plHtml.includes("data-lib-table-sort=\"alphaDesc\""));
+  assert.ok(plHtml.includes("Descending"));
+  assert.ok(plHtml.includes("1 hour ago"));
+  assert.ok(plHtml.includes(">—<"));
+
+  // Web Liked Songs & Downloads render
+  web.state.activePlaylist = "liked";
+  const likedHtml = web.renderLibrary();
+  assert.ok(likedHtml.includes('class="lib-table-head"'));
+  assert.ok(!likedHtml.includes("libSortTrackBtn"));
+  assert.ok(!likedHtml.includes("row-add-btn"));
+  assert.ok(likedHtml.includes("1 second ago"));
+
+  web.state.activePlaylist = "downloads";
+  const dlHtml = web.renderLibrary();
+  assert.ok(dlHtml.includes('class="lib-table-head"'));
+  assert.ok(!dlHtml.includes("row-add-btn"));
+  assert.ok(dlHtml.includes("2 days ago"));
+  assert.ok(dlHtml.includes("data-del-dl=\"yt:dl1\""));
+
+  // Column toggles omit hidden columns in both header & rows
+  web.state.prefs.libColumns = { album: false, dateAdded: false, duration: false };
+  const compactHtml = web.renderLibrary();
+  assert.ok(!compactHtml.includes("lib-th-album"));
+  assert.ok(!compactHtml.includes("lib-cell-album"));
+  assert.ok(!compactHtml.includes("lib-th-date"));
+  assert.ok(!compactHtml.includes("lib-cell-date"));
+  assert.ok(!compactHtml.includes("lib-cell-dur"));
+  assert.ok(compactHtml.includes('id="libTableMenuBtn"'));
+
+  // Native guard keeps #libSortTrackBtn + .row-add-btn and omits table header when native
+  const nativePreview = mkSandbox(true);
+  nativePreview.state.activePlaylist = 0;
+  const nativeHtml = nativePreview.renderLibrary();
+  assert.ok(nativeHtml.includes("libSortTrackBtn"));
+  assert.ok(nativeHtml.includes("row-add-btn"));
+  assert.ok(!nativeHtml.includes("lib-table-head"));
+
+  // Web CSS hides .track-row .more-btn until hover/focus; native styles do not
+  const webCss = load("public/styles.css");
+  assert.ok(webCss.includes('html:not([data-native="1"]) .track-row .more-btn'));
+  assert.ok(webCss.includes('html:not([data-native="1"]) .track-row:hover .more-btn'));
+
+  // Native Android and iOS bundles do not include the Web-only library table code or CSS
+  for (const nativePath of [
+    "native-shell/android/public/app.js",
+    "native-shell/ios/public/app.js",
+    "native-shell/android/public/styles.css",
+    "native-shell/ios/public/styles.css",
+  ]) {
+    const content = load(nativePath);
+    assert.ok(!content.includes("lib-table-wrap"), nativePath);
+    assert.ok(!content.includes('html:not([data-native="1"]) .track-row .more-btn'), nativePath);
+  }
+});
+
+test("Web sidebar places Library button under Explore without altering native dock nav", () => {
+  const webHtml = load("public/index.html");
+  const expIdx = webHtml.indexOf('data-view="discovery"');
+  const libIdx = webHtml.indexOf('data-view="library"');
+  const libEnd = webHtml.indexOf("</button>", libIdx);
+  const block = webHtml.slice(expIdx, libEnd + 9);
+  assert.ok(expIdx > -1 && libIdx > expIdx, "Library button should appear directly after Explore button");
+  assert.ok(block.includes("library_music"), "Sidebar Library button should use library_music icon");
+  assert.ok(block.includes(">Library<"), "Sidebar Library button should label Library");
+
+  for (const nativeHtmlPath of ["native-shell/android/public/index.html", "native-shell/ios/public/index.html"]) {
+    const nativeHtml = load(nativeHtmlPath);
+    assert.ok(!nativeHtml.includes('id="sideNav"'), `${nativeHtmlPath} should not contain Web sidebar`);
+    assert.ok(nativeHtml.includes('id="dockNav"'), `${nativeHtmlPath} should retain native dock nav`);
+  }
+});
+
+test("Followed artist song clicks stay playback-only across Web, Android, and iOS bundles", () => {
+  for (const appPath of [
+    "public/app.js",
+    "native-shell/android/public/app.js",
+    "native-shell/ios/public/app.js",
+  ]) {
+    const src = load(appPath);
+    const handlerStart = src.indexOf('viewEl.querySelectorAll("[data-del-hist]")');
+    const handlerEnd = src.indexOf('viewEl.querySelectorAll("[data-set-theme]")', handlerStart);
+    const chunk = src.slice(handlerStart, handlerEnd);
+    assert.ok(handlerStart > -1 && handlerEnd > handlerStart, `${appPath}: should locate followed artist click block`);
+    assert.ok(chunk.includes('.lib-row.artist[data-artist], [data-open-followed-artist][data-artist]'), `${appPath}: should scope [data-artist] click to artist rows`);
+    assert.ok(chunk.includes('.track-row') && chunk.includes('[data-play]'), `${appPath}: should ignore clicks from track rows/play controls`);
+    assert.ok(!chunk.includes('e.target.closest("[data-artist]")'), `${appPath}: must not use unscoped closest("[data-artist]")`);
+  }
+});
+
+test("Extended player supports instant details overlay, clickable title/artist, and race-free artist navigation across Web, Android, and iOS", () => {
+  for (const htmlPath of [
+    "public/index.html",
+    "native-shell/android/public/index.html",
+    "native-shell/ios/public/index.html",
+  ]) {
+    const html = load(htmlPath);
+    const modalIdx = html.indexOf('id="nativePlayerModal"');
+    const cardIdx = html.indexOf('id="npCard"', modalIdx);
+    const ytIdx = html.indexOf('id="ytWrap"', modalIdx);
+    const detailIdx = html.indexOf('id="npDetailOverlay"', modalIdx);
+    const overlaysComment = html.indexOf("<!-- In-Player Animated Overlays -->", modalIdx) > -1
+      ? html.indexOf("<!-- In-Player Animated Overlays -->", modalIdx)
+      : html.indexOf("<!-- Sub Overlays Inside Native Player Modal -->", modalIdx);
+    assert.ok(html.includes('<button type="button" id="npTrackTitle" class="np-track-title"'), `${htmlPath}: npTrackTitle should be a semantic button`);
+    assert.ok(detailIdx > cardIdx && detailIdx < ytIdx, `${htmlPath}: npDetailOverlay should exist inside nativePlayerModal`);
+    // npDetailOverlay must sit after npCard closes (not scrolled inside npCard)
+    assert.ok(overlaysComment > cardIdx && detailIdx > overlaysComment, `${htmlPath}: sub-overlays must sit outside scrollable npCard`);
+  }
+
+  for (const appPath of [
+    "public/app.js",
+    "native-shell/android/public/app.js",
+    "native-shell/ios/public/app.js",
+  ]) {
+    const src = load(appPath);
+    assert.ok(src.includes("closeNativePlayer({ skipHistoryBack: true })"), `${appPath}: artist navigation must clear nativePlayer state without async history.back()`);
+    assert.ok(src.includes("closeNativePlayer({ fromPopstate: true })"), `${appPath}: popstate must pass fromPopstate: true`);
+    assert.ok(src.includes("_npHideTimer"), `${appPath}: sub-overlay transitions must cancel stale hide timers`);
+    assert.ok(src.includes("buildBaseTrackDetail(t)"), `${appPath}: track details should render synchronously before async enrichment`);
+    assert.ok(src.includes("simPromise"), `${appPath}: track metadata fetches should include similar-artists request`);
+    assert.ok(
+      src.includes("Promise.allSettled([\n      songPromise,\n      wikiPromise,\n      relPromise,\n      simPromise,\n    ])") || src.includes("Promise.allSettled([songPromise, wikiPromise, relPromise, simPromise])"),
+      `${appPath}: track metadata fetches must run concurrently`
+    );
+    assert.ok(src.includes('$("npTrackTitle").onclick'), `${appPath}: clicking song title should open song details`);
+  }
+});
+
+test("Native Android and iOS bundles apply GPU/CPU optimizations without removing features or animations", () => {
+  for (const cssPath of [
+    "native-shell/android/public/styles.css",
+    "native-shell/ios/public/styles.css",
+  ]) {
+    const css = load(cssPath);
+    assert.ok(css.includes("body.native-player-open .hero-scene *"), `${cssPath}: should pause occluded hero scene animations`);
+    assert.ok(css.includes("body.native-player-open .player .marquee-track"), `${cssPath}: should pause occluded player bar marquee while expanded`);
+    assert.ok(css.includes("html[data-battery-saver=\"1\"] .marquee-track::after"), `${cssPath}: battery saver should hide duplicate marquee text`);
+    assert.ok(css.includes("contain: layout style;"), `${cssPath}: dense list rows should isolate layout/style`);
+    // Blanket tactile press rule must not keep resting will-change/translateZ(0) on 40+ controls
+    const tactileStart = css.indexOf("/* ── 9. NATIVE TACTILE PRESS");
+    const tactileEnd = css.indexOf("/* Crisp removal of blurry overlay feel on press */", tactileStart);
+    const tactileBlock = css.slice(tactileStart, tactileEnd);
+    assert.ok(!tactileBlock.includes("will-change: transform"), `${cssPath}: resting controls must not pin idle GPU layers via will-change: transform`);
+    assert.ok(!tactileBlock.includes("transform: translateZ(0)"), `${cssPath}: resting controls must not pin idle GPU layers via translateZ(0)`);
+    // All keyframes and animations remain preserved
+    assert.ok(css.includes("@keyframes heartPop"), `${cssPath}: should preserve heartPop animation`);
+    assert.ok(css.includes("@keyframes songTitleMarquee"), `${cssPath}: should preserve songTitleMarquee animation`);
+  }
+
+  for (const appPath of [
+    "native-shell/android/public/app.js",
+    "native-shell/ios/public/app.js",
+  ]) {
+    const src = load(appPath);
+    assert.ok(src.includes("updateProgress._last"), `${appPath}: updateProgress should dirty-check DOM/style mutations`);
+    assert.ok(src.includes("sparkResizeTimer"), `${appPath}: startSparks should debounce resize with passive listener`);
+    assert.ok(src.includes("function renderSavedOffline()") || src.includes("startSparks"), `${appPath}: preserve spark particles feature`);
+  }
+});
+
+test("Web-only row '+' hover reveal, Shuffle & Add to your Library hero buttons, and fixed snapshot isolation across Web, Android, and iOS", () => {
+  const webCss = load("public/styles.css");
+  assert.ok(webCss.includes('html:not([data-native="1"]) .track-row .row-add-btn'));
+  assert.ok(webCss.includes('html:not([data-native="1"]) .track-row:hover .row-add-btn'));
+  assert.ok(webCss.includes('.lib-hero .lib-hero-actions .filled-btn'));
+
+  for (const cssPath of [
+    "native-shell/android/public/styles.css",
+    "native-shell/ios/public/styles.css",
+  ]) {
+    const nativeCss = load(cssPath);
+    assert.ok(!nativeCss.includes('.track-row .row-add-btn'), `${cssPath}: native styles must keep .row-add-btn always visible`);
+    assert.ok(nativeCss.includes('.lib-hero .lib-hero-actions .filled-btn'), `${cssPath}: should align hero action buttons cleanly`);
+  }
+
+  for (const target of [
+    { path: "public/app.js", isNative: false },
+    { path: "native-shell/android/public/app.js", isNative: true },
+    { path: "native-shell/ios/public/app.js", isNative: true },
+  ]) {
+    const src = load(target.path);
+    const utilsCode = !target.isNative
+      ? between(src, "  function normalizeLibColumns(raw) {", "\n  function escapeHTML(")
+      : "";
+    const sortCode = !target.isNative
+      ? between(src, "  function sortSongsList(arr, opt = {}) {", "\n  function openLibSortModal(")
+      : between(src, "  function sortSongsList(arr) {", "\n  function openLibSortModal(");
+    const libHelpersAndRender = between(src, "  function cloneFixedPlaylistTrack(t, addedAt) {", "\n    const f = state.libFilter ||");
+
+    const sourceTracks = [
+      { id: "yt:t1", title: "Track One", artist: "Artist A", album: "Alb A", duration: 190, artwork: "https://img.test/a.jpg", streamUrl: "https://ephemeral.test/1.mp3", _playingViaAudio: true, _nativeYtFallbackTried: true },
+      { id: "yt:t2", title: "Track Two", artist: "Artist B", album: "Alb B", duration: 210, artwork: "https://img.test/b.jpg" },
+    ];
+    let savedStorage = null;
+    let navRendered = 0;
+    let reRendered = 0;
+    let syncedNativePrefs = 0;
+    let playedCall = null;
+    const toasts = [];
+    const storageMap = new Map();
+
+    const state = {
+      view: "library",
+      activePlaylist: "catalog",
+      playing: false,
+      shuffle: false,
+      prefs: {
+        trackSort: "newest",
+        libSort: "recents",
+        libColumns: { album: true, dateAdded: true, duration: true },
+      },
+      liked: [{ ...sourceTracks[0], addedAt: 1_750_000_000_000 }],
+      downloads: [{ ...sourceTracks[1], savedAt: 1_750_000_000_000 }],
+      playlists: [],
+      discovery: { week: "2026-W46", tracks: sourceTracks.map((x) => ({ ...x })) },
+      catalogPlaylist: {
+        shelfId: "shelf:top-pop",
+        title: "Top Pop Hits",
+        artist: "Muchi",
+        artwork: "https://img.test/cat.jpg",
+        tracks: sourceTracks,
+        loading: false,
+      },
+      ytLiked: { tracks: sourceTracks.map((x) => ({ ...x })), loading: false },
+      ytOpen: { id: "PL_YT_123", title: "My YT Mix", artwork: "https://img.test/yt.jpg", tracks: sourceTracks.map((x) => ({ ...x })), loading: false },
+    };
+
+    const sandbox = {
+      state,
+      Date,
+      Math,
+      IS_NATIVE: target.isNative,
+      isNativeApp: () => target.isNative,
+      asArray: (v) => Array.isArray(v) ? v : [],
+      current: () => state.liked[0],
+      isSaved: () => false,
+      hasOfflineLyrics: () => false,
+      hasOfflineTimedLyrics: () => false,
+      hasOfflineSyncedLyrics: () => false,
+      explicitBadgeHTML: () => "",
+      artUrl: (t) => (t && t.artwork) || "/cover-default.jpg",
+      playlistArt: (p) => (p && p.cover) || ((p && p.tracks && p.tracks[0] && p.tracks[0].artwork) || "/cover-default.jpg"),
+      safeImageUrl: (v, d = "") => v || d,
+      escapeHTML,
+      escapeAttr: escapeHTML,
+      fmt: (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`,
+      LIBRARY_COVER_ART: { liked: "/cover-default.jpg", downloads: "/cover-default.jpg" },
+      trackStats: (arr) => `${arr.length} songs`,
+      emptyLib: () => `<div class="empty">Empty</div>`,
+      healPlaylistCoversClient: () => {},
+      isCountryTrendPlId: () => false,
+      loadYtLiked: () => {},
+      loadYtPlaylists: () => {},
+      tastePlaylistSection: () => "",
+      section: () => "",
+      plRecs: { key: "", tracks: [], loading: false },
+      libTrackHTML: (t) => `<div class="track-row" data-id="${t.id}"></div>`,
+      renderLibTableShell: (rows) => `<div class="list">${rows}</div>`,
+      nativePlaylistBarHTML: () => `<div class="native-pl-bar"><span>Title</span><span class="material-symbols-outlined">schedule</span></div>`,
+      trackKey: (t) => t && t.id,
+      clearDeletedPlaylistTombstone: () => {},
+      savePlaylists: () => { savedStorage = JSON.stringify(state.playlists); return true; },
+      renderPlaylistsNav: () => { navRendered++; },
+      toast: (m) => { toasts.push(m); },
+      render: () => { reRendered++; },
+      rememberScroll: () => {},
+      navPush: () => {},
+      paintNav: () => {},
+      syncNativeQueuePrefs: () => { syncedNativePrefs++; },
+      playFromList: (list, idx) => { playedCall = { list, idx }; },
+      renderChrome: () => {},
+      savePlayerSession: () => {},
+      isSameSongClient: (a, b) => Boolean(a && b && a.id === b.id),
+      load: (k, d) => (storageMap.has(k) ? storageMap.get(k) : d),
+      save: (k, v) => { storageMap.set(k, v); },
+      dedupeFollowingList: (v) => v || [],
+      normalizeLibColumns: (v) => v || { album: true, dateAdded: true, duration: true },
+      LIBRARY_KEYS: [],
+    };
+
+    const hydrateCode = between(src, "  function hydrateLibrary() {", "\n  hydrateLibrary();");
+    runInNewContext(`${utilsCode}\n${sortCode}\n${libHelpersAndRender}\n  }\n${hydrateCode}`, sandbox);
+
+    // 1. All 7 playlist views include Shuffle near Play; external playlists include icon-only Add to your Library
+    for (const [viewKey, playId, shuffleId, saveId] of [
+      ["discovery", "playDiscovery", "shuffleDiscovery", "saveDiscoveryToLib"],
+      ["catalog", "playCatalog", "shuffleCatalog", "saveCatalogToLib"],
+      ["yt-liked", "playYtLiked", "shuffleYtLiked", "saveYtLikedToLib"],
+      ["yt-pl:PL_YT_123", "playYtPl", "shuffleYtPl", "saveYtPlToLib"],
+      ["liked", "playLiked", "shuffleLiked", null],
+      ["downloads", "playDownloads", "shuffleDownloads", null],
+    ]) {
+      state.activePlaylist = viewKey;
+      const html = sandbox.renderLibrary();
+      assert.ok(html.includes(`id="${playId}"`), `${target.path} (${viewKey}): missing #${playId}`);
+      assert.ok(html.includes(`id="${shuffleId}"`), `${target.path} (${viewKey}): missing #${shuffleId}`);
+      if (saveId) {
+        assert.ok(html.includes(`id="${saveId}"`), `${target.path} (${viewKey}): missing #${saveId}`);
+        assert.ok(html.includes('aria-label="Add to your Library"') && html.includes(">library_add<"), `${target.path} (${viewKey}): save button must be icon-only library_add`);
+        assert.equal(html.includes("> Add to your Library<"), false, `${target.path} (${viewKey}): visible 'Add to your Library' word label should be removed`);
+      }
+    }
+
+    // 2. Saving catalog playlist creates a separate fixed deep-cloned copy with editable name/cover/banner
+    state.activePlaylist = "catalog";
+    const newIdx = sandbox.saveExternalPlaylistToLibrary({
+      sourceKey: sandbox.externalPlaylistSourceKey("catalog", state.catalogPlaylist),
+      name: state.catalogPlaylist.title,
+      cover: state.catalogPlaylist.artwork,
+      tracks: state.catalogPlaylist.tracks,
+    });
+    assert.equal(newIdx, 0, `${target.path}: copied playlist should be created at index 0`);
+    assert.equal(state.playlists.length, 1);
+    assert.ok(navRendered >= 1 && reRendered >= 1);
+    assert.ok(toasts.some((t) => t.includes("Top Pop Hits")));
+
+    const copied = state.playlists[0];
+    assert.equal(copied.fixedSnapshot, true);
+    assert.equal(copied.savedFromKey, "catalog:shelf:shelf:top-pop");
+    assert.equal(copied.name, "Top Pop Hits");
+    assert.equal(copied.cover, "https://img.test/cat.jpg");
+    assert.equal(copied.banner, "");
+    assert.equal(copied.tracks.length, 2);
+    assert.equal(copied.tracks[0].streamUrl, undefined, "Ephemeral streamUrl must be stripped in fixed copy");
+    assert.equal(copied.tracks[0]._playingViaAudio, undefined);
+
+    // Mutate source catalog playlist afterwards -> copied playlist must remain fixed and unaffected
+    state.catalogPlaylist.title = "Updated Source Title";
+    state.catalogPlaylist.tracks[0].title = "Mutated Source Song";
+    state.catalogPlaylist.tracks.push({ id: "yt:t3", title: "Extra Added Later", artist: "X" });
+    assert.equal(copied.name, "Top Pop Hits");
+    assert.equal(copied.tracks.length, 2);
+    assert.equal(copied.tracks[0].title, "Track One");
+
+    // Mutate copied playlist look (rename + photo + banner) -> source playlist remains untouched
+    copied.name = "My Custom Copy";
+    copied.cover = "data:image/png;base64,CUSTOM_COVER";
+    copied.banner = "data:image/png;base64,CUSTOM_BANNER";
+    assert.equal(state.catalogPlaylist.artwork, "https://img.test/cat.jpg");
+    assert.equal(state.catalogPlaylist.title, "Updated Source Title");
+
+    // Source playlist view reflects icon-only saved state while copy exists; custom playlist removes inline pickPlCover/pickPlBanner and turns Edit look into a pencil icon button
+    const catAfterSaveHtml = sandbox.renderLibrary();
+    assert.ok(catAfterSaveHtml.includes('id="saveCatalogToLib"') && catAfterSaveHtml.includes("library_add_check") && catAfterSaveHtml.includes('aria-label="In Your Library"'));
+    assert.equal(catAfterSaveHtml.includes("In Your Library</button>"), false, `${target.path}: visible 'In Your Library' word label should be removed`);
+
+    state.activePlaylist = 0;
+    const customCopyHtml = sandbox.renderLibrary();
+    assert.ok(customCopyHtml.includes('id="playPl"'));
+    assert.ok(customCopyHtml.includes('id="shufflePl"'));
+    assert.ok(customCopyHtml.includes('id="editPlLook"') && customCopyHtml.includes('aria-label="Edit look"') && customCopyHtml.includes(">edit<"));
+    assert.equal(customCopyHtml.includes(">Edit look<"), false, `${target.path}: #editPlLook should be pencil icon-only`);
+    assert.equal(customCopyHtml.includes('id="pickPlCover"'), false, `${target.path}: #pickPlCover inline cover button should be removed`);
+    assert.equal(customCopyHtml.includes('id="pickPlBanner"'), false, `${target.path}: #pickPlBanner inline banner button should be removed`);
+    assert.equal(customCopyHtml.includes("Change banner"), false);
+    assert.equal(customCopyHtml.includes("Add banner"), false);
+
+    // hydrateLibrary preserves fixedSnapshot & savedFromKey across reload
+    storageMap.set("aura.playlists", JSON.parse(savedStorage));
+    state.playlists = [];
+    sandbox.hydrateLibrary();
+    assert.equal(state.playlists.length, 1);
+    assert.equal(state.playlists[0].fixedSnapshot, true);
+    assert.equal(state.playlists[0].savedFromKey, "catalog:shelf:shelf:top-pop");
+
+    // Deleting saved copy resets source playlist icon button back to unsaved library_add state
+    state.playlists.splice(0, 1);
+    state.activePlaylist = "catalog";
+    const resetCatalogHtml = sandbox.renderLibrary();
+    assert.ok(resetCatalogHtml.includes('aria-label="Add to your Library"') && resetCatalogHtml.includes(">library_add<"));
+
+    // 3. shufflePlayList activates state.shuffle, avoids repeating current track, and syncs native prefs when native
+    sandbox.shufflePlayList(sourceTracks);
+    assert.equal(state.shuffle, true);
+    assert.ok(playedCall && playedCall.idx > 0 && playedCall.list[playedCall.idx].id !== "yt:t1", `${target.path}: shufflePlayList should avoid repeating current track[0] when >1 track exists`);
+    sandbox.Math = Object.assign(Object.create(Math), { random: () => 0 });
+    playedCall = null;
+    sandbox.shufflePlayList(sourceTracks);
+    assert.ok(playedCall && playedCall.idx === 1, `${target.path}: shufflePlayList should deterministically advance off collided current index 0`);
+    if (target.isNative) {
+      assert.ok(syncedNativePrefs >= 1, `${target.path}: shufflePlayList must syncNativeQueuePrefs on native`);
+    }
+  }
+});
+
+test("Web external playlist header (Title/Album/clock), Homepage inline Discovery, Web Explore tools/playlists, and Native playlist/folder bars", () => {
+  const webApp = load("public/app.js");
+  const webCss = load("public/styles.css");
+
+  // 1. Web external playlists render Title, Album, and schedule clock icon without touching Your Library's 4-column interactive menu
+  const utilsCode = between(webApp, "  function normalizeLibColumns(raw) {", "\n  function escapeHTML(");
+  const sortCode = between(webApp, "  function sortSongsList(arr, opt = {}) {", "\n  function openLibSortModal(");
+  const libHelpersAndRender = between(webApp, "  function cloneFixedPlaylistTrack(t, addedAt) {", "\n    const f = state.libFilter ||");
+  const sampleTracks = [
+    { id: "yt:ext1", title: "Midnight Drive", artist: "Nova", album: "Neon City", duration: 205, artwork: "https://img.test/e1.jpg" },
+    { id: "yt:ext2", title: "Sunset Echo", artist: "Aria", album: "Golden Hour", duration: 185, artwork: "https://img.test/e2.jpg" },
+  ];
+  const webState = {
+    view: "library",
+    activePlaylist: "catalog",
+    prefs: { trackSort: "newest", libSort: "recents", libColumns: { album: true, dateAdded: true, duration: true } },
+    liked: [{ ...sampleTracks[0], addedAt: Date.now() - 5000 }],
+    downloads: [{ ...sampleTracks[1], savedAt: Date.now() - 86400000 }],
+    playlists: [{ id: "pl_1", name: "Synth Favorites", tracks: [{ ...sampleTracks[0], addedAt: Date.now() - 3600000 }], cover: "" }],
+    discovery: { week: "2026-W47", tracks: sampleTracks.map((x) => ({ ...x })) },
+    catalogPlaylist: { shelfId: "shelf:chill", title: "Chill Picks", artist: "Muchi", artwork: "", tracks: sampleTracks, loading: false },
+    ytLiked: { tracks: sampleTracks.map((x) => ({ ...x })), loading: false },
+    ytOpen: { id: "PL_TEST", title: "YT Mix", artwork: "", tracks: sampleTracks.map((x) => ({ ...x })), loading: false },
+  };
+  const webSandbox = {
+    state: webState,
+    Date,
+    IS_NATIVE: false,
+    isNativeApp: () => false,
+    asArray: (v) => Array.isArray(v) ? v : [],
+    current: () => null,
+    isSaved: () => false,
+    hasOfflineLyrics: () => false,
+    hasOfflineTimedLyrics: () => false,
+    explicitBadgeHTML: () => "",
+    artUrl: (t) => (t && t.artwork) || "/cover-default.jpg",
+    playlistArt: () => "/cover-default.jpg",
+    safeImageUrl: (v, d = "") => v || d,
+    escapeHTML,
+    escapeAttr: escapeHTML,
+    fmt: (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`,
+    LIBRARY_COVER_ART: { liked: "/cover-default.jpg", downloads: "/cover-default.jpg" },
+    trackStats: (arr) => `${arr.length} songs`,
+    emptyLib: () => `<div class="empty">Empty</div>`,
+    healPlaylistCoversClient: () => {},
+    isCountryTrendPlId: () => false,
+    tastePlaylistSection: () => "",
+    section: () => "",
+    plRecs: { key: "", tracks: [], loading: false },
+  };
+  runInNewContext(`${utilsCode}\n${sortCode}\n${libHelpersAndRender}\n  }`, webSandbox);
+
+  for (const extKey of ["catalog", "discovery", "yt-liked", "yt-pl:PL_TEST"]) {
+    webState.activePlaylist = extKey;
+    const html = webSandbox.renderLibrary();
+    assert.ok(html.includes('data-ext-table="1"'), `Web external playlist "${extKey}" should render .is-ext-table shell`);
+    assert.ok(html.includes('>Title<') && html.includes('>Album<') && html.includes('>schedule<'), `Web external playlist "${extKey}" should show Title, Album, and schedule clock icon`);
+    assert.ok(!html.includes('id="libTableMenuBtn"'), `Web external playlist "${extKey}" should not show Library's Date added menu`);
+  }
+  assert.ok(webCss.includes("html:not([data-native=\"1\"]) .lib-table-wrap.is-ext-table"));
+
+  // 2. Web Homepage Discovery stays inline on Home + Web Explore provides exploration tools, taste/playlist playlists, and More music
+  assert.ok(webApp.includes("function homeDiscoveryPanelHTML()"));
+  assert.ok(webApp.includes('id="homeDiscoveryPanel"'));
+  assert.ok(webApp.includes("function renderExplore()"));
+  assert.ok(webApp.includes("function buildExploreSeedPlaylists(seedCtx)"));
+  assert.ok(webApp.includes("function exploreSeedContext()"));
+  assert.ok(webApp.includes('explore: renderExplore'));
+  assert.ok(webApp.includes('b.dataset.view === "discovery"'));
+  assert.ok(webApp.includes('openExploreView()'));
+  assert.ok(webCss.includes("html:not([data-native=\"1\"]) .explore-tools-card"));
+  assert.ok(webCss.includes("html:not([data-native=\"1\"]) .home-discovery-panel"));
+
+  // 3. Native Android & iOS render Title + schedule clock bar on every playlist and Library folder without Web-only markers
+  for (const nativeTarget of [
+    { appPath: "native-shell/android/public/app.js", cssPath: "native-shell/android/public/styles.css" },
+    { appPath: "native-shell/ios/public/app.js", cssPath: "native-shell/ios/public/styles.css" },
+  ]) {
+    const nApp = load(nativeTarget.appPath);
+    const nCss = load(nativeTarget.cssPath);
+    assert.ok(!nApp.includes("function renderExplore("), `${nativeTarget.appPath}: Web Explore must not leak into native`);
+    assert.ok(!nApp.includes("function homeDiscoveryPanelHTML("), `${nativeTarget.appPath}: Web Home Discovery panel must not leak into native`);
+    assert.ok(nCss.includes(".native-pl-bar {") && nCss.includes(".native-pl-bar-time"), `${nativeTarget.cssPath}: missing native-pl-bar styles`);
+
+    const nSort = between(nApp, "  function sortSongsList(arr) {", "\n  function openLibSortModal(");
+    const nTrackAndBar = between(nApp, "  function libTrackHTML(t, i, opt = {}) {", "\n  function escapeHTML(");
+    const nRenderLib = between(nApp, "  function cloneFixedPlaylistTrack(t, addedAt) {", "\n    const f = state.libFilter ||");
+    const nState = {
+      view: "library",
+      activePlaylist: "catalog",
+      prefs: { trackSort: "newest", libSort: "recents" },
+      liked: [{ ...sampleTracks[0], addedAt: 1000 }],
+      downloads: [{ ...sampleTracks[1], savedAt: 1000 }],
+      playlists: [{ id: "pl_n", name: "Native Custom", tracks: [{ ...sampleTracks[0], addedAt: 1000 }], cover: "" }],
+      discovery: { week: "2026-W47", tracks: sampleTracks.map((x) => ({ ...x })) },
+      catalogPlaylist: { shelfId: "shelf:pop", title: "Pop Now", artist: "Muchi", artwork: "", tracks: sampleTracks, loading: false },
+      ytLiked: { tracks: sampleTracks.map((x) => ({ ...x })), loading: false },
+      ytOpen: { id: "PL_YT", title: "Native YT", artwork: "", tracks: sampleTracks.map((x) => ({ ...x })), loading: false },
+    };
+    const nSandbox = {
+      state: nState,
+      Date,
+      IS_NATIVE: true,
+      isNativeApp: () => true,
+      asArray: (v) => Array.isArray(v) ? v : [],
+      current: () => null,
+      isSaved: () => false,
+      hasOfflineSyncedLyrics: () => false,
+      explicitBadgeHTML: () => "",
+      artUrl: () => "/cover-default.jpg",
+      playlistArt: () => "/cover-default.jpg",
+      safeImageUrl: (v, d = "") => v || d,
+      escapeHTML,
+      escapeAttr: escapeHTML,
+      fmt: (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`,
+      trackStats: (arr) => `${arr.length} songs`,
+      emptyLib: () => `<div class="empty">Empty</div>`,
+      healPlaylistCoversClient: () => {},
+      isCountryTrendPlId: () => false,
+      plRecs: { key: "", tracks: [], loading: false },
+      trackKey: (t) => t && t.id,
+      save: () => {},
+    };
+    runInNewContext(`${nSort}\n${nTrackAndBar}\n${nRenderLib}\n  }`, nSandbox);
+
+    for (const plKey of ["discovery", "catalog", "yt-liked", "yt-pl:PL_YT", "liked", "downloads", 0]) {
+      nState.activePlaylist = plKey;
+      const html = nSandbox.renderLibrary();
+      assert.ok(html.includes('class="native-pl-bar"'), `${nativeTarget.appPath} (${String(plKey)}): missing .native-pl-bar`);
+      assert.ok(html.includes('>Title<') && html.includes('>schedule<'), `${nativeTarget.appPath} (${String(plKey)}): missing Title + schedule clock icon`);
+      assert.ok(html.includes('class="npl-dur"'), `${nativeTarget.appPath} (${String(plKey)}): missing track duration`);
+      assert.ok(!html.includes('lib-table-wrap'), `${nativeTarget.appPath} (${String(plKey)}): must not include Web lib-table-wrap`);
+    }
+  }
+});
+
+test("Web right-rail album art does not open lyrics and renders hover-revealed Lyrics preview between cover card and Queue", () => {
+  const webApp = load("public/app.js");
+  const webCss = load("public/styles.css");
+
+  const railCode = between(
+    webApp,
+    "  function activateContextRailForPlayback() {",
+    "\n  function openDiscoveryView()"
+  );
+  const track = { id: "yt:rail1", title: "Necklace", artist: "YAZ", source: "yt" };
+  const state = {
+    view: "home",
+    queue: [track, { id: "yt:rail2", title: "Next Song", artist: "Other", source: "yt" }],
+    index: 0,
+    playing: true,
+    contextRailPlaybackActivated: true,
+    contextRailHidden: false,
+    contextRailHiddenTrackKey: "",
+    lyrics: {
+      key: "yt:rail1",
+      lyrics: "I got my feelings hurt\nDoing this last time and\nI'm here again\nExtra fourth line",
+      synced: [
+        { t: 0, text: "I got my feelings hurt" },
+        { t: 3, text: "Doing this last time and" },
+        { t: 6, text: "I'm here again" },
+        { t: 9, text: "Extra fourth line" },
+      ],
+      _status: "ready",
+      _source: "network",
+      _synthesized: false,
+    },
+  };
+  const makeRailEl = (id) => ({
+    id,
+    innerHTML: "",
+    dataset: {},
+    classes: new Set(),
+    classList: {
+      _s: new Set(),
+      toggle(c, f) {
+        if (f === undefined) {
+          if (this._s.has(c)) this._s.delete(c); else this._s.add(c);
+        } else if (f) this._s.add(c);
+        else this._s.delete(c);
+      },
+      add(c) { this._s.add(c); },
+      remove(c) { this._s.delete(c); },
+      contains(c) { return this._s.has(c); },
+    },
+  });
+  const railEl = makeRailEl("contextRail");
+  const scrollEl = makeRailEl("contextRailScroll");
+  const bodyEl = makeRailEl("railLyricsBody");
+  const elements = {
+    contextRail: railEl,
+    contextRailScroll: scrollEl,
+    railLyricsBody: bodyEl,
+  };
+  const sandbox = {
+    state,
+    isNativeApp: () => false,
+    $: (id) => elements[id] || null,
+    current: () => state.queue[state.index] || null,
+    document: { body: makeRailEl("body") },
+    lyricsKey: (t) => t && t.id,
+    lyricsStateInfo: (L) => ({
+      id: (L && L._status) || "ready",
+      hasContent: Boolean(L && (L.lyrics || (L.synced && L.synced.length))),
+      timed: Boolean(L && L.synced && L.synced.length && !L._synthesized),
+    }),
+    position: () => 0.1,
+    escapeHTML,
+    escapeAttr: escapeHTML,
+    artUrl: () => "/cover-default.jpg",
+    artistName: (t) => (t && t.artist) || "",
+    sourceBadge: () => '<span class="badge">YT</span>',
+    explicitBadgeHTML: (t) => (t && t.isExplicit === true ? '<span class="explicit-badge" title="Explicit" aria-label="Explicit">E</span>' : ""),
+    buildMarqueeTitleHTML: (title, isExplicit) => `<span class="title-static-text">${escapeHTML(String(title || "Untitled"))}</span>${isExplicit ? '<span class="explicit-badge" title="Explicit" aria-label="Explicit">E</span>' : ""}`,
+    loadLyrics: () => {},
+  };
+  runInNewContext(railCode, sandbox);
+  sandbox.renderRightRail();
+
+  const html = scrollEl.innerHTML;
+  // Cover art must be non-interactive div without data-rail-action="open" or .rail-art-overlay
+  assert.ok(html.includes('<div class="rail-now-art">'), "Right-rail cover art should be non-button <div>");
+  assert.ok(!html.includes('class="rail-now-art" data-rail-action="open"'), "Clicking right-rail cover art must not open lyrics/Now Playing");
+  assert.ok(!html.includes('rail-art-overlay'), "Right-rail cover art overlay must be removed");
+
+  // Lyrics preview section must appear strictly between .rail-now-card and .rail-queue-section
+  const nowIdx = html.indexOf('class="rail-now-card"');
+  const lyrIdx = html.indexOf('class="rail-lyrics-card"');
+  const queueIdx = html.indexOf('class="rail-queue-section"');
+  assert.ok(nowIdx > -1 && lyrIdx > nowIdx && queueIdx > lyrIdx, "Lyrics preview card must sit between cover card and Queue");
+  assert.ok(html.includes('<h3>Lyrics preview</h3>'), "Lyrics preview card should show 'Lyrics preview' heading");
+  assert.ok(html.includes('<button type="button" class="rail-lyrics-more" data-rail-action="show-lyrics">Show more</button>'), "Lyrics preview card should include Show more action button");
+
+  // Preview body renders first 3 lyric lines without overflowing into line 4
+  assert.ok(bodyEl.innerHTML.includes("I got my feelings hurt"));
+  assert.ok(bodyEl.innerHTML.includes("Doing this last time and"));
+  assert.ok(bodyEl.innerHTML.includes("I&#39;m here again") || bodyEl.innerHTML.includes("I'm here again"));
+  assert.ok(!bodyEl.innerHTML.includes("Extra fourth line"));
+
+  // Click wiring handles data-rail-action="show-lyrics" to open full lyrics
+  assert.ok(webApp.includes('else if (type === "show-lyrics" && current())'), "contextRail click listener should handle Show more lyrics action");
+
+  // CSS rules keep Show more hidden by default and reveal only on card hover / focus
+  assert.ok(webCss.includes("html:not([data-native=\"1\"]) .rail-lyrics-card {"));
+  assert.ok(webCss.includes("html:not([data-native=\"1\"]) .rail-lyrics-more {"));
+  assert.ok(webCss.includes("html:not([data-native=\"1\"]) .rail-lyrics-card:hover .rail-lyrics-more"));
+
+  // Native bundles stay isolated
+  for (const nPath of [
+    "native-shell/android/public/app.js",
+    "native-shell/ios/public/app.js",
+    "native-shell/android/public/styles.css",
+    "native-shell/ios/public/styles.css",
+  ]) {
+    const nativeContent = load(nPath);
+    assert.ok(!nativeContent.includes("rail-lyrics-card"), `${nPath} must not include Web right-rail Lyrics preview`);
+  }
+});
+
+test("Web and Native playing indicator (.row-eq) matches currently playing song across YouTube playlists, Search, Liked, and Playlists and live-updates on play/pause/next", () => {
+  const webCss = load("public/styles.css");
+  assert.ok(webCss.includes('html:not([data-native="1"]) .row-eq {'));
+  assert.ok(webCss.includes('html[data-theme="light"]:not([data-native="1"]) .row-eq {'));
+
+  for (const cssPath of [
+    "native-shell/android/public/styles.css",
+    "native-shell/ios/public/styles.css",
+  ]) {
+    const nCss = load(cssPath);
+    assert.ok(nCss.includes(".row-eq {") && nCss.includes("@keyframes muchiEq"), `${cssPath}: missing native .row-eq CSS`);
+  }
+
+  for (const target of [
+    { path: "public/app.js", isNative: false },
+    { path: "native-shell/android/public/app.js", isNative: true },
+    { path: "native-shell/ios/public/app.js", isNative: true },
+  ]) {
+    const src = load(target.path);
+    const matchCode = between(src, "  function canonicalSongTitleClient(rawTitle, rawArtist = \"\") {", "\n  function recordSessionPlayed(");
+    const rowCode = !target.isNative
+      ? between(src, "  function rowHTML(t, i, extra = \"\") {", "\n  function escapeHTML(")
+      : between(src, "  function rowHTML(t, i, extra = \"\") {", "\n  function nativePlaylistBarHTML(");
+
+    function makeFakeRowTree(htmlChunk) {
+      // Parse minimal .track-row DOM nodes for unit-testing syncPlayingTrackRows
+      const rowBlocks = htmlChunk.split(/(?=<div class="track-row )/).filter((b) => b.includes('class="track-row '));
+      const nodes = rowBlocks.map((block) => {
+        const classMatch = block.match(/class="([^"]*track-row[^"]*)"/);
+        const clsSet = new Set((classMatch ? classMatch[1] : "").split(/\s+/).filter(Boolean));
+        const attrs = {};
+        for (const m of block.matchAll(/\b(data-(?:play|rec-play|vid|tid|source|title|artist))="([^"]*)"/g)) {
+          attrs[m[1]] = m[2]
+            .replace(/&amp;/g, "&")
+            .replace(/&lt;/g, "<")
+            .replace(/&gt;/g, ">")
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;/g, "'");
+        }
+        const initialHasEq = block.includes('class="row-eq"');
+        const eqNode = initialHasEq ? { classList: { contains: (c) => c === "row-eq" }, remove() { titleEl.firstElementChild = null; } } : null;
+        const titleEl = {
+          firstElementChild: eqNode,
+          insertBefore(node) {
+            node.remove = () => { if (titleEl.firstElementChild === node) titleEl.firstElementChild = null; };
+            titleEl.firstElementChild = node;
+          },
+        };
+        if (eqNode) {
+          eqNode.remove = () => { if (titleEl.firstElementChild === eqNode) titleEl.firstElementChild = null; };
+        }
+        const metaEl = {
+          getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        };
+        return {
+          classList: {
+            contains: (c) => clsSet.has(c),
+            toggle: (c, f) => {
+              if (f === undefined) {
+                if (clsSet.has(c)) clsSet.delete(c); else clsSet.add(c);
+              } else if (f) clsSet.add(c);
+              else clsSet.delete(c);
+            },
+          },
+          hasAttribute: (k) => !block.includes("lib-track-main") && (k in attrs),
+          getAttribute: (k) => (k in attrs ? attrs[k] : null),
+          querySelector: (sel) => {
+            if (sel === ".t-title") return titleEl;
+            if (sel.includes("data-play")) return Object.keys(attrs).length ? metaEl : null;
+            return null;
+          },
+          _hasEq: () => Boolean(titleEl.firstElementChild && titleEl.firstElementChild.classList.contains("row-eq")),
+        };
+      });
+      return {
+        nodes,
+        querySelectorAll: (sel) => (sel === ".track-row" ? nodes : []),
+      };
+    }
+
+    const currentSongApple = {
+      id: "apple:1499378108",
+      trackId: "1499378108",
+      videoId: "4NRXx6U8ABQ",
+      source: "apple",
+      title: "Blinding Lights",
+      artist: "The Weeknd",
+      duration: 200,
+    };
+    const nextSong = {
+      id: "deezer:908604",
+      trackId: "908604",
+      videoId: "XXYlFuWEuKI",
+      source: "deezer",
+      title: "Save Your Tears",
+      artist: "The Weeknd",
+      duration: 215,
+    };
+    const stateObj = {
+      playing: true,
+      activePlaylist: "yt-pl:PL_USER",
+      view: "library",
+      libFilter: "all",
+      prefs: { libColumns: { album: true, dateAdded: true, duration: true } },
+      queue: [currentSongApple, nextSong],
+      index: 0,
+    };
+    const fakeView = { querySelectorAll: () => [] };
+    const sandbox = {
+      state: stateObj,
+      IS_NATIVE: target.isNative,
+      isNativeApp: () => target.isNative,
+      current: () => stateObj.queue[stateObj.index] || null,
+      artUrl: () => "/cover-default.jpg",
+      explicitBadgeHTML: () => "",
+      escapeHTML,
+      escapeAttr: escapeHTML,
+      fmt: (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`,
+      isSaved: () => false,
+      hasOfflineLyrics: () => false,
+      hasOfflineTimedLyrics: () => false,
+      hasOfflineSyncedLyrics: () => false,
+      viewEl: fakeView,
+      document: {
+        getElementById: () => fakeView,
+        createElement: () => ({
+          className: "",
+          attributes: {},
+          classList: { contains: (c) => c === "row-eq" },
+          setAttribute(k, v) { this.attributes[k] = v; },
+          innerHTML: "",
+        }),
+      },
+    };
+    runInNewContext(`${matchCode}\n${rowCode}`, sandbox);
+
+    // 1. Cross-source matching (YouTube playlist, YouTube Liked, Search, Vevo channel, Artist-Title format) + non-collisions
+    const ytPlTrack = { id: "yt:4NRXx6U8ABQ", source: "youtube", title: "Blinding Lights (Official Audio)", artist: "TheWeekndVEVO", duration: 202 };
+    const ytLikedTrack = { id: "ytlike:4NRXx6U8ABQ", source: "youtube", title: "The Weeknd - Blinding Lights (Lyrics)", artist: "7clouds", duration: 202 };
+    const crossTitleYt = { id: "yt:DIFFERENTVID", source: "youtube", title: "The Weeknd - Blinding Lights (Lyrics)", artist: "ChillLyrics", duration: 201 };
+    const remixTrack = { id: "yt:REMIXVID", source: "youtube", title: "Blinding Lights (Major Lazer Remix)", artist: "The Weeknd", duration: 220 };
+    const otherArtistTrack = { id: "apple:999", source: "apple", title: "Blinding Lights", artist: "Other Artist", duration: 195 };
+
+    assert.equal(sandbox.isTrackMatchingCurrent(ytPlTrack, currentSongApple), true, `${target.path}: yt playlist track by videoId/Vevo should match playing iTunes song`);
+    assert.equal(sandbox.isTrackMatchingCurrent(ytLikedTrack, currentSongApple), true, `${target.path}: ytlike track should match playing iTunes song`);
+    assert.equal(sandbox.isTrackMatchingCurrent(crossTitleYt, currentSongApple), true, `${target.path}: cross-formatted 'Artist - Title' YouTube track should match playing song`);
+    assert.equal(sandbox.isTrackMatchingCurrent(remixTrack, currentSongApple), false, `${target.path}: Remix must NOT collide with original song`);
+    assert.equal(sandbox.isTrackMatchingCurrent(otherArtistTrack, currentSongApple), false, `${target.path}: Different artist with same title must NOT match`);
+
+    // 2. Render both rowHTML (Search) and libTrackHTML (Playlist/YouTube Playlist)
+    const renderedHtml = [
+      sandbox.rowHTML(ytPlTrack, 0),
+      sandbox.rowHTML(remixTrack, 1),
+      sandbox.libTrackHTML(ytLikedTrack, 0, target.isNative ? {} : { tableMode: true, external: true }),
+      sandbox.libTrackHTML(nextSong, 1, target.isNative ? {} : { tableMode: true, external: true }),
+    ].join("\n");
+    const tree = makeFakeRowTree(renderedHtml);
+    assert.equal(tree.nodes.length, 4, `${target.path}: expected 4 parsed track rows`);
+    assert.equal(tree.nodes[0].classList.contains("active"), true);
+    assert.equal(tree.nodes[0]._hasEq(), true);
+    assert.equal(tree.nodes[1].classList.contains("active"), false);
+    assert.equal(tree.nodes[1]._hasEq(), false);
+    assert.equal(tree.nodes[2].classList.contains("active"), true);
+    assert.equal(tree.nodes[2]._hasEq(), true);
+    assert.equal(tree.nodes[3].classList.contains("active"), false);
+    assert.equal(tree.nodes[3]._hasEq(), false);
+
+    // 3. Pause removes .row-eq cleanly while keeping .active on current track
+    stateObj.playing = false;
+    sandbox.syncPlayingTrackRows(tree);
+    assert.equal(tree.nodes[0].classList.contains("active"), true);
+    assert.equal(tree.nodes[0]._hasEq(), false);
+    assert.equal(tree.nodes[2].classList.contains("active"), true);
+    assert.equal(tree.nodes[2]._hasEq(), false);
+
+    // 4. Resume + Skip to nextSong moves .active + .row-eq to Save Your Tears
+    stateObj.playing = true;
+    stateObj.index = 1;
+    sandbox.syncPlayingTrackRows(tree);
+    assert.equal(tree.nodes[0].classList.contains("active"), false);
+    assert.equal(tree.nodes[0]._hasEq(), false);
+    assert.equal(tree.nodes[2].classList.contains("active"), false);
+    assert.equal(tree.nodes[2]._hasEq(), false);
+    assert.equal(tree.nodes[3].classList.contains("active"), true);
+    assert.equal(tree.nodes[3]._hasEq(), true);
+  }
+});
+
+test("Player bar, native full player, lyrics header, and right rail render the explicit badge beside both short and scrolling song titles", () => {
+  const targets = [
+    { appPath: "public/app.js", cssPath: "public/styles.css", isNative: false },
+    { appPath: "native-shell/android/public/app.js", cssPath: "native-shell/android/public/styles.css", isNative: true },
+    { appPath: "native-shell/ios/public/app.js", cssPath: "native-shell/ios/public/styles.css", isNative: true },
+  ];
+  const makeTitleEl = (id = "trackTitle") => {
+    const classes = new Set();
+    const props = {};
+    return {
+      id,
+      dataset: {},
+      innerHTML: "",
+      textContent: "",
+      style: {
+        setProperty(k, v) { props[k] = v; },
+        removeProperty(k) { delete props[k]; },
+        getPropertyValue(k) { return props[k] || ""; },
+      },
+      classList: {
+        toggle(c, f) { if (f === undefined ? !classes.has(c) : f) classes.add(c); else classes.delete(c); },
+        contains(c) { return classes.has(c); },
+      },
+    };
+  };
+
+  for (const target of targets) {
+    const src = load(target.appPath);
+    const css = load(target.cssPath);
+    const slimStart = src.indexOf("function slimPlayerQueue(q)");
+    const slimEnd = src.indexOf("let _lastSaveSessionAt", slimStart);
+    const slimCode = src.slice(slimStart, slimEnd);
+    const badgeStart = src.indexOf("function explicitBadgeHTML(t)");
+    const badgeEnd = src.indexOf("function rowHTML(", badgeStart);
+    const badgeCode = src.slice(badgeStart, badgeEnd);
+    const marqueeStart = src.indexOf("function buildMarqueeTitleHTML(");
+    const marqueeEnd = src.indexOf("let npIsSeeking", marqueeStart);
+    const marqueeCode = src.slice(marqueeStart, marqueeEnd);
+
+    const sandbox = {
+      isNativeApp: () => target.isNative,
+      escapeHTML,
+      escapeAttr: escapeHTML,
+    };
+    runInNewContext(`${slimCode}\n${badgeCode}\n${marqueeCode}`, sandbox);
+
+    // 1. Short explicit title shows static span + explicit badge right beside it
+    const footerTitle = makeTitleEl("trackTitle");
+    sandbox.syncMarqueeTitleEl(footerTitle, "Starboy", true, true);
+    assert.equal(footerTitle.classList.contains("is-marquee"), false, `${target.appPath}: short title should not marquee`);
+    assert.equal(footerTitle.classList.contains("has-explicit-badge"), true);
+    assert.ok(footerTitle.innerHTML.includes('<span class="title-static-text">Starboy</span><span class="explicit-badge"'), `${target.appPath}: footer short explicit title must render badge beside text`);
+
+    const fullTitle = makeTitleEl("npTrackTitle");
+    sandbox.syncMarqueeTitleEl(fullTitle, "Not Like Us", true, true);
+    assert.equal(fullTitle.classList.contains("is-marquee"), false);
+    assert.ok(fullTitle.innerHTML.includes('<span class="title-static-text">Not Like Us</span><span class="explicit-badge"'), `${target.appPath}: full player short explicit title must render badge beside text`);
+
+    // 2. Long explicit title enables marquee inside .title-marquee-clip while keeping .explicit-badge pinned outside
+    const longName = "All Too Well (10 Minute Explicit Version) From Vault";
+    sandbox.syncMarqueeTitleEl(footerTitle, longName, true, true);
+    assert.equal(footerTitle.classList.contains("is-marquee"), true);
+    assert.ok(footerTitle.innerHTML.includes('<span class="title-marquee-clip"><span class="marquee-track"'), `${target.appPath}: long title should wrap marquee-track inside .title-marquee-clip`);
+    assert.ok(footerTitle.innerHTML.endsWith('</span></span><span class="explicit-badge" title="Explicit" aria-label="Explicit">E</span>'), `${target.appPath}: explicit badge must remain outside marquee clip`);
+
+    sandbox.syncMarqueeTitleEl(fullTitle, longName, true, true);
+    assert.equal(fullTitle.classList.contains("is-marquee"), true);
+    assert.ok(fullTitle.innerHTML.endsWith('</span></span><span class="explicit-badge" title="Explicit" aria-label="Explicit">E</span>'), `${target.appPath}: full player long explicit badge must remain outside marquee clip`);
+
+    // 3. Switching to non-explicit or idle clears the explicit badge cleanly
+    sandbox.syncMarqueeTitleEl(footerTitle, "Clean Song", true, false);
+    assert.equal(footerTitle.classList.contains("has-explicit-badge"), false);
+    assert.ok(!footerTitle.innerHTML.includes("explicit-badge"));
+
+    sandbox.syncMarqueeTitleEl(footerTitle, "Nothing playing", false, true);
+    assert.equal(footerTitle.classList.contains("has-explicit-badge"), false);
+    assert.equal(footerTitle.textContent, "Nothing playing");
+
+    // 4. slimPlayerQueue retains isExplicit across save/restore
+    const slimmed = sandbox.slimPlayerQueue([
+      { id: "dz:1", title: "Starboy", isExplicit: true },
+      { id: "dz:2", title: "Clean", isExplicit: false },
+    ]);
+    assert.equal(slimmed[0].isExplicit, true, `${target.appPath}: slimPlayerQueue must preserve isExplicit: true`);
+    assert.equal(slimmed[1].isExplicit, false, `${target.appPath}: slimPlayerQueue must preserve isExplicit: false`);
+
+    // 5. renderNow passes isExplicit flag into marquee title builder
+    assert.ok(src.includes("buildMarqueeTitleHTML(t.title, nowIsExp, nowIsLong)"), `${target.appPath}: renderNow must pass explicit flag`);
+
+    // 6. CSS keeps .explicit-badge inline-flex (overriding .meta span) and supports #npTrackTitle marquee
+    assert.ok(css.includes(".player .meta #trackTitle .explicit-badge"), `${target.cssPath}: player #trackTitle must style .explicit-badge`);
+    assert.ok(css.includes("#npTrackTitle .explicit-badge"), `${target.cssPath}: full player #npTrackTitle must style .explicit-badge`);
+    assert.ok(css.includes("#npTrackTitle.is-marquee .marquee-track"), `${target.cssPath}: full player #npTrackTitle must support marquee`);
+    assert.ok(css.includes(".title-marquee-clip"), `${target.cssPath}: marquee clip container must exist`);
+  }
+
+  // Web right rail also displays explicit badge beside current song name
+  const webSrc = load("public/app.js");
+  assert.ok(webSrc.includes('buildMarqueeTitleHTML(cur.title || "Untitled", cur.isExplicit === true, false)'), "public/app.js: right rail current track must render explicit badge");
+});
+
+test("Web-only: Library notes removed, Right rail artist opens profile, Lyrics hides Right rail, Resizers cap width, and Show Artwork drawer works without affecting Native", () => {
+  const webSrc = load("public/app.js");
+  const webCss = load("public/styles.css");
+
+  // 1. Removed library notes on Web only (guarded with isNativeApp())
+  assert.ok(webSrc.includes('isNativeApp() ? `<p class="lib-note">Your hearts on this phone</p>` : ""'), "Web Liked Songs must omit 'Your hearts on this phone'");
+  assert.ok(webSrc.includes('isNativeApp() ? `<p class="lib-note">Saved on this device; lyrics may be line-synced or plain text</p>` : ""'), "Web Downloads must omit 'Saved on this device; lyrics may be line-synced or plain text'");
+
+  // 2. Right rail artist name opens artist profile instead of Lyrics
+  assert.ok(webSrc.includes('data-rail-action="open-artist"'), "Right rail artist button must dispatch open-artist");
+  assert.ok(webSrc.includes('if (type === "open-artist" && current()) openArtistFromTrack(current())'), "Right rail open-artist must call openArtistFromTrack");
+
+  // 3. Evaluate renderNow, isCollabSongForArtist, and syncContextRailVisibility behavior in VM
+  const utilIdx = webSrc.indexOf("const _nowArtworkDataCache = new Map();");
+  const renderNowEndIdx = webSrc.indexOf("  function saveState()", utilIdx);
+  const nowSlice = webSrc.slice(utilIdx, renderNowEndIdx >= 0 ? renderNowEndIdx : webSrc.indexOf("  function render(", utilIdx));
+
+  const syncVisStart = webSrc.indexOf("function syncContextRailVisibility()");
+  const syncVisEnd = webSrc.indexOf("function hideContextRail()", syncVisStart);
+  const syncVisCode = webSrc.slice(syncVisStart, syncVisEnd);
+
+  let artistOpened = null;
+  const bodyClasses = new Set();
+  const railClasses = new Set();
+  const sandbox = {
+    isNativeApp: () => false,
+    current: () => ({
+      id: "dz:100",
+      title: "Blinding Lights",
+      artist: "The Weeknd",
+      album: "After Hours",
+      year: 2020,
+      source: "deezer",
+      isExplicit: true,
+    }),
+    artUrl: () => "/cover.jpg",
+    highResArtUrl: () => "/cover-hd.jpg",
+    isSaved: () => false,
+    hasOfflineLyrics: () => false,
+    hasOfflineTimedLyrics: () => false,
+    downloadButtonState: () => ({ state: "idle", label: "", percent: 0, title: "Download", icon: "download" }),
+    isFollowing: () => false,
+    DOWNLOAD_ACTIVE_STATUSES: new Set(["downloading", "queued"]),
+    artistName: (t) => t.artist,
+    escapeHTML,
+    escapeAttr: escapeHTML,
+    marqueeDurationForTitle: () => "10s",
+    buildMarqueeTitleHTML: (t) => `<span>${t}</span>`,
+    explicitBadgeHTML: (t) => (t && t.isExplicit ? `<span class="explicit-badge">E</span>` : ""),
+    lyricsKey: (t) => t.id,
+    hasLyricsPayload: () => false,
+    hasTimedLyricsPayload: () => false,
+    lyricsBodyHTML: () => "<div class='ly-empty'>Lyrics</div>",
+    dzFold: (s) => String(s || "").toLowerCase().trim(),
+    viewEl: null,
+    state: { view: "now", nowArtworkOpen: false, showVideo: false, lyrics: null, contextRailPlaybackActivated: true, contextRailHidden: false },
+    $: (id) => (id === "contextRail" ? { classList: { toggle: (c, f) => (f ? railClasses.add(c) : railClasses.delete(c)) } } : null),
+    document: {
+      body: {
+        offsetWidth: 1440,
+        classList: {
+          add: (c) => bodyClasses.add(c),
+          remove: (c) => bodyClasses.delete(c),
+          toggle: (c, f) => (f ? bodyClasses.add(c) : bodyClasses.delete(c)),
+          contains: (c) => bodyClasses.has(c),
+        },
+      },
+    },
+    window: { innerWidth: 1440 },
+    openArtistFromTrack: (t) => { artistOpened = t; },
+    setTimeout,
+    clearTimeout,
+  };
+  runInNewContext(`${nowSlice}\n${syncVisCode}`, sandbox);
+
+  // Web renderNow hides nowDlBtn, nowFollowBtn, nowVideoBtn and shows icon-only #nowArtworkBtn + #nowArtworkDrawer
+  const nowHtml = sandbox.renderNow();
+  assert.equal(nowHtml.includes('id="nowDlBtn"'), false, "Web renderNow must not render #nowDlBtn");
+  assert.equal(nowHtml.includes('id="nowFollowBtn"'), false, "Web renderNow must not render #nowFollowBtn");
+  assert.equal(nowHtml.includes('id="nowVideoBtn"'), false, "Web renderNow must not render #nowVideoBtn");
+  assert.ok(nowHtml.includes('id="nowArtworkBtn"'), "Web renderNow must render #nowArtworkBtn");
+  assert.ok(!nowHtml.includes(">Show artwork<"), "Web #nowArtworkBtn must be an icon-only button without visible 'Show artwork' text");
+  assert.ok(nowHtml.includes('data-tooltip="Show artwork"'), "Web #nowArtworkBtn must have hover tooltip 'Show artwork'");
+  assert.ok(nowHtml.includes('id="nowArtworkDrawer"'), "Web renderNow must render #nowArtworkDrawer");
+
+  // Collab detection distinguishes solo tracks from collabs/features
+  assert.equal(sandbox.isCollabSongForArtist({ title: "Starboy (feat. Daft Punk)", artist: "The Weeknd" }, "The Weeknd"), true);
+  assert.equal(sandbox.isCollabSongForArtist({ title: "One Of The Girls", artist: "The Weeknd, JENNIE & Lily Rose Depp" }, "The Weeknd"), true);
+  assert.equal(sandbox.isCollabSongForArtist({ title: "Save Your Tears", artist: "The Weeknd" }, "The Weeknd"), false);
+
+  // Opening lyrics hides right rail; leaving lyrics restores right rail and closes artwork drawer + pops sidebar
+  sandbox.state.view = "now";
+  sandbox.state.nowArtworkOpen = true;
+  sandbox.syncContextRailVisibility();
+  assert.equal(bodyClasses.has("lyrics-rail-hidden"), true, "Lyrics view must apply body.lyrics-rail-hidden");
+
+  bodyClasses.add("now-artwork-open");
+  sandbox.state.view = "home";
+  sandbox.syncContextRailVisibility();
+  assert.equal(bodyClasses.has("lyrics-rail-hidden"), false, "Closing Lyrics must remove body.lyrics-rail-hidden so right rail reappears");
+  assert.equal(sandbox.state.nowArtworkOpen, false, "Leaving Lyrics must close nowArtworkOpen");
+  assert.equal(bodyClasses.has("sidebar-pop-in"), true, "Leaving Lyrics while artwork was open must trigger sidebar-pop-in animation");
+
+  // 4. Desktop resizer caps left (190..320) and right (260..380) rail widths
+  const resizerStart = webSrc.indexOf("function initDesktopRailResize()");
+  const resizerEnd = webSrc.indexOf("function bindGlobalEvents()", resizerStart);
+  const resizerSnippet = webSrc.slice(resizerStart, resizerEnd >= 0 ? resizerEnd : resizerStart + 4500);
+  assert.ok(resizerSnippet.includes("const MIN_SIDEBAR = 190;") && resizerSnippet.includes("const MAX_SIDEBAR = 320;"), "Desktop sidebar width must be capped at 320px");
+  assert.ok(resizerSnippet.includes("const MIN_RIGHT = 260;") && resizerSnippet.includes("const MAX_RIGHT = 380;"), "Desktop right rail width must be capped at 380px");
+
+  // 5. CSS rules enforce animations and Web-only scoping
+  assert.ok(webCss.includes("@keyframes sidebarPopFromLeft"), "styles.css must define @keyframes sidebarPopFromLeft");
+  assert.ok(webCss.includes("@keyframes nowArtworkSlipUp"), "styles.css must define @keyframes nowArtworkSlipUp");
+  assert.ok(webCss.includes("html:not([data-native=\"1\"]) body.lyrics-rail-hidden #app"), "styles.css must collapse desktop right column when lyrics opens");
+  assert.ok(webCss.includes("html:not([data-native=\"1\"]) body.now-artwork-open #app"), "styles.css must collapse desktop sidebar column when artwork opens");
+});
+
+test("Short & punctuated song titles ('Us.' by Gracie Abrams, '22') reject wrong songs across Web, Android, iOS, and backend handleYtStream", async () => {
+  // 1. Validate isCandidateTitleAcceptable & isCandidateArtistAcceptable across Web, Android, and iOS
+  for (const appPath of rendererPaths) {
+    const src = load(appPath);
+    const fnSlice = between(src, "  function isUnwantedRemixCandidateTitle(", "  try {");
+    const sandbox = {};
+    runInNewContext(fnSlice, sandbox);
+    assert.equal(sandbox.isCandidateTitleAcceptable("Gracie Abrams - us. (feat. Taylor Swift) [Official Lyric Video]", "Us."), true, `${appPath}: must accept Us. lyric video`);
+    assert.equal(sandbox.isCandidateTitleAcceptable("us. (feat. Taylor Swift)", "Us."), true, `${appPath}: must accept us. (feat. Taylor Swift)`);
+    assert.equal(sandbox.isCandidateTitleAcceptable("Gracie Abrams - Close To You (Official Audio)", "Us."), false, `${appPath}: must reject Close To You when wanting Us.`);
+    assert.equal(sandbox.isCandidateTitleAcceptable("Gracie Abrams - I Love You, I'm Sorry", "Us."), false, `${appPath}: must reject I Love You, I'm Sorry when wanting Us.`);
+    assert.equal(sandbox.isCandidateTitleAcceptable("Taylor Swift - 22 (Taylor's Version)", "22"), true, `${appPath}: must accept 2-char numeric title 22`);
+    assert.equal(sandbox.isCandidateTitleAcceptable("Taylor Swift - Red (Taylor's Version)", "22"), false, `${appPath}: must reject wrong track for 22`);
+    assert.equal(
+      sandbox.isCandidateArtistAcceptable({ title: "us. (feat. Taylor Swift)", artist: "Gracie Abrams" }, "Us.", "Gracie Abrams"),
+      true,
+      `${appPath}: must accept Gracie Abrams + Taylor Swift collab`
+    );
+    assert.ok(src.includes("titleAndArtistMatchedRows.length"), `${appPath}: resolveYouTubePlay must prioritize titleAndArtistMatchedRows`);
+  }
+
+  // 2. Functional test on handleYtStream: reject "Close To You" (even from same artist) and resolve "us. (feat. Taylor Swift)"
+  const { handleYtStream } = await import("../src/aggregate.js");
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (u, init = {}) => {
+      const urlStr = String(u);
+      if (urlStr.includes("youtubei/v1/player")) {
+        let vid = "closeToYouVid";
+        try {
+          vid = JSON.parse(String(init.body || "{}")).videoId || vid;
+        } catch {}
+        const isUs = vid === "usGracieVid99";
+        return new Response(
+          JSON.stringify({
+            playabilityStatus: { status: "OK" },
+            streamingData: {
+              adaptiveFormats: [
+                {
+                  itag: 140,
+                  mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+                  bitrate: 128000,
+                  url: `https://rr1---sn-e2e.googlevideo.com/videoplayback?id=${vid}&mime=audio%2Fmp4&dur=242`,
+                },
+              ],
+            },
+            videoDetails: {
+              videoId: vid,
+              title: isUs ? "us. (feat. Taylor Swift)" : "Close To You",
+              author: "Gracie Abrams - Topic",
+              shortDescription: isUs ? "Provided to YouTube by Universal Music Group. us. · Gracie Abrams · Taylor Swift" : "Close To You · Gracie Abrams",
+              lengthSeconds: "242",
+              durationSeconds: "242",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("{}", { status: 500 });
+    };
+    const res = await handleYtStream(
+      new URL("https://muchi.invalid/api/yt/stream?v=closeToYouVid&candidates=usGracieVid99&title=Us.&artist=Gracie%20Abrams&refresh=1")
+    );
+    const data = await res.json();
+    assert.equal(data.videoId, "usGracieVid99", "Backend handleYtStream must reject same-artist wrong title Close To You and resolve Us.");
+    assert.ok(String(data.directUrl || "").includes("id=usGracieVid99"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 3. Java & Swift on-device guards enforce word-set matching for short words & penalize 0-title hits
+  const javaSrc = load("android/app/src/main/java/app/muchi/music/MuchiAudioService.java");
+  const swiftSrc = load("ios/App/App/MuchiAudioPlugin.swift");
+  const provSrc = load("src/providers.js");
+  const streamSrc = load("src/stream.js");
+  assert.ok(javaSrc.includes("if (w.length() <= 3 ? gotWords.contains(w)"), "Android isVideoMetadataAcceptableStatic must handle <=3 char title words");
+  assert.ok(swiftSrc.includes("w.count <= 3 ? gotWords.contains(w)"), "iOS isVideoMetadataAcceptable must handle <=3 char title words");
+  assert.ok(provSrc.includes("titleMatches === 0 && words.length >= 2"), "src/providers.js must heavily penalize 0-title-word hits");
+  assert.ok(streamSrc.includes("coreTitleWords"), "src/stream.js handleDownload must validate candidate title words");
+});
+
+test("Similar Artists returns genre-accurate artists with portrait images and no hardcoded cross-genre fallback", async () => {
+  const { handleSimilarArtists } = await import("../src/aggregate.js");
+  const idxSrc = load("src/index.js");
+  assert.ok(idxSrc.includes('p === "/api/similar-artists"'), "src/index.js must route /api/similar-artists");
+
+  // 1. Functional test with offline/mocked Deezer so curated graph + clean shape are verified
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (u) => {
+      const s = String(u);
+      if (s.includes("api.deezer.com/search/artist")) {
+        return new Response(
+          JSON.stringify({ data: [{ id: 901, name: "Gracie Abrams", picture_big: "https://cdn-images.dzcdn.net/images/artist/gracie.jpg" }] }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (s.includes("api.deezer.com/artist/901/related")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: 902, name: "Phoebe Bridgers", picture_medium: "https://cdn-images.dzcdn.net/images/artist/phoebe.jpg" },
+              { id: 903, name: "Clairo", picture_medium: "https://cdn-images.dzcdn.net/images/artist/clairo.jpg" },
+              { id: 904, name: "Olivia Rodrigo", picture_medium: "https://cdn-images.dzcdn.net/images/artist/olivia.jpg" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("{}", { status: 404 });
+    };
+    const res = await handleSimilarArtists(
+      new URL("https://muchi.invalid/api/similar-artists?artist=Gracie%20Abrams&title=Us.&genre=Pop&limit=4")
+    );
+    const body = await res.json();
+    assert.equal(body.artist, "Gracie Abrams");
+    assert.ok(String(body.artistPhoto || "").includes("gracie.jpg"));
+    assert.ok(Array.isArray(body.artists) && body.artists.length >= 3);
+    assert.ok(body.artists.some((a) => a.name === "Phoebe Bridgers" && String(a.artwork).includes("phoebe.jpg")));
+    assert.ok(!body.artists.some((a) => /karan aujla/i.test(a.name)), "Similar artists for Gracie Abrams must never contain unrelated Punjabi fallback");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 2. Verify Web, Android, and iOS renderers removed hardcoded ["Sabrina Carpenter", "Arijit Singh", "The Weeknd", "Karan Aujla"] and render .np-artist-avatar portraits
+  for (const appPath of rendererPaths) {
+    const src = load(appPath);
+    assert.ok(!src.includes('["Sabrina Carpenter", "Arijit Singh", "The Weeknd", "Karan Aujla"]'), `${appPath}: must remove hardcoded cross-genre default similar artists`);
+    assert.ok(src.includes("function inferClientGenreSimilarArtists("), `${appPath}: must include inferClientGenreSimilarArtists`);
+    assert.ok(src.includes("/api/similar-artists?artist="), `${appPath}: fetchTrackDetailClient must query /api/similar-artists`);
+    assert.ok(src.includes('class="np-artist-avatar"'), `${appPath}: renderTrackDetailHTML must render np-artist-avatar portraits`);
+    assert.ok(src.includes('class="np-artist-avatar-fallback"'), `${appPath}: renderTrackDetailHTML must provide clean monogram fallback`);
+  }
+  for (const cssPath of ["public/styles.css", "native-shell/android/public/styles.css", "native-shell/ios/public/styles.css"]) {
+    const css = load(cssPath);
+    assert.ok(css.includes(".np-artist-avatar"), `${cssPath}: must style .np-artist-avatar`);
+    assert.ok(css.includes(".np-artist-avatar-fallback"), `${cssPath}: must style .np-artist-avatar-fallback`);
+  }
+});
+
+test("Web-only volume UI revamp (#volMuteBtn, contained slider, desktop >=1024 visibility) and Native disk-cache canonical replay", () => {
+  const indexHtml = load("public/index.html");
+  const webCss = load("public/styles.css");
+  const webJs = load("public/app.js");
+  assert.ok(indexHtml.includes('id="volMuteBtn"'), "public/index.html must include #volMuteBtn");
+  assert.ok(indexHtml.includes('class="vol-slider-wrap"'), "public/index.html must wrap #volume in .vol-slider-wrap");
+  assert.ok(webCss.includes("html:not([data-native=\"1\"]) .player .extras .vol"), "Web volume styling must be scoped away from native");
+  assert.ok(webCss.includes("html[data-theme=\"light\"]:not([data-native=\"1\"]) .player .extras .vol #volume"), "Web light theme must style #volume cleanly");
+  assert.ok(webJs.includes("function syncVolumeUi(") && webJs.includes('$("volMuteBtn").addEventListener("click"'), "Web app.js must wire syncVolumeUi & #volMuteBtn mute toggle");
+
+  // Native disk-cache canonical song key + non-competing Cloudflare edge download (kept off Web player)
+  const javaSrc = load("android/app/src/main/java/app/muchi/music/MuchiAudioService.java");
+  const swiftSrc = load("ios/App/App/MuchiAudioPlugin.swift");
+  assert.ok(javaSrc.includes("private static String audioCacheCanonicalSongKey(String title, String artist)"));
+  assert.ok(javaSrc.includes("CLOUDFLARE_BACKEND_BASE + \"/api/download?allowPreview=0\""));
+  assert.ok(swiftSrc.includes("private static func audioCacheCanonicalSongKey(_ title: String, _ artist: String) -> String"));
+  assert.ok(swiftSrc.includes("cloudflareBackendBase)/api/download"));
+});
+
+test("release notification click opens song details metadata without opening artist profile or triggering popups", () => {
+  for (const path of rendererPaths) {
+    const source = load(path);
+    const fnCode = between(source, "  function openReleaseNotification(id) {", "\n  function notificationDrawerHTML()");
+    assert.ok(!fnCode.includes("openArtistProfile"), `${path}: openReleaseNotification must not jump directly to artist profile`);
+    assert.ok(fnCode.includes("openTrackDetail(track)"), `${path}: openReleaseNotification must call openTrackDetail(track)`);
+
+    let markedId = "";
+    let openedTrack = null;
+    const sandbox = {
+      state: { showNotifications: true, showProfile: false },
+      notificationEntries: () => [{
+        id: "rel-1",
+        trackId: "trk-99",
+        artist: "Gracie Abrams",
+        title: "Risk",
+        album: "The Secret of Us",
+        releaseDate: "2026-10-12",
+        artwork: "/art.jpg",
+        source: "catalog",
+      }],
+      markNotificationRead: (id) => { markedId = id; },
+      syncNotificationSurface: () => {},
+      safeImageUrl: (u, d = "") => u || d,
+      openTrackDetail: (track) => { openedTrack = track; },
+    };
+    runInNewContext(`${fnCode}; openReleaseNotification("rel-1");`, sandbox);
+    assert.equal(markedId, "rel-1", path);
+    assert.equal(sandbox.state.showNotifications, false, path);
+    assert.ok(openedTrack && openedTrack.title === "Risk" && openedTrack.artist === "Gracie Abrams", path);
+    assert.equal(openedTrack.album, "The Secret of Us", path);
+    assert.ok(/(Oct|October) 1[12], 2026/.test(openedTrack.releaseDate), `${path}: expected formatted releaseDate, got ${openedTrack.releaseDate}`);
+    assert.equal(openedTrack.year, "2026", path);
+
+    // Zero sudden new-release permission prompts or toast wording promising popups
+    assert.ok(!source.includes('id="requestNotifyPermissionBtn"'), `${path}: must not show OS notification permission prompt button`);
+    assert.ok(!source.includes("Notification.requestPermission"), `${path}: must not request browser Notification permission for releases`);
+  }
+});
+
+test("Settings moves About and developer credit into dedicated About sub-page while preserving Native Updates", () => {
+  for (const path of rendererPaths) {
+    const source = load(path);
+    const settingsBlock = between(source, "  function renderSettings() {", "\n  async function measureCache()");
+    assert.ok(settingsBlock.includes('id="openAbout"'), `${path}: main Settings must provide #openAbout entry`);
+    assert.ok(!settingsBlock.includes('class="dev-credit"'), `${path}: main Settings must not inline .dev-credit`);
+    assert.ok(!settingsBlock.includes('id="updateBtn"'), `${path}: main Settings must not inline Updates`);
+
+    const aboutBlock = between(source, "  function renderAboutPage() {", "\n  function renderSettings()");
+    assert.ok(aboutBlock.includes('class="dev-credit"'), `${path}: renderAboutPage must include .dev-credit`);
+    assert.ok(aboutBlock.includes('id="ghRelease"') && aboutBlock.includes('id="openPrivacyBtn"'), `${path}: renderAboutPage must include Help & Legal`);
+    assert.ok(aboutBlock.includes('id="updateBtn"') && aboutBlock.includes('id="reloadApp"'), `${path}: renderAboutPage must preserve Updates`);
+    if (path === "public/app.js") {
+      assert.ok(aboutBlock.includes("isNativeApp()"), "Web renderAboutPage must gate native Updates block via isNativeApp()");
+    }
+  }
+});
+
+test("Web notification drawer stays inside main column and Native liquid transitions use origin-anchored compositor animations", () => {
+  const webCss = load("public/styles.css");
+  assert.ok(!/html:not\(\[data-native="1"\]\)[^{}]*\.notification-drawer\s*\{[^}]*right:\s*26px/.test(webCss), "Web desktop/tablet drawer must not use right: 26px fixed offset into right rail");
+  assert.ok(webCss.includes("html:not([data-native=\"1\"]) .main {\n    position: relative;\n    z-index: 4;"), "Web main column must layer cleanly over right rail backdrop");
+  assert.ok(webCss.includes("html:not([data-native=\"1\"]) .notification-drawer {\n    position: absolute;\n    top: calc(100% + 10px);\n    right: 0;"), "Web drawer must anchor inside .home-bar-profile-wrap");
+
+  for (const nativeCssPath of ["native-shell/android/public/styles.css", "native-shell/ios/public/styles.css"]) {
+    const css = load(nativeCssPath);
+    const startIdx = css.indexOf(".notification-drawer.notification-drawer-liquid {");
+    const endIdx = css.indexOf("/* Native Home has brand", startIdx);
+    const liquidSection = css.slice(startIdx, endIdx);
+    assert.ok(liquidSection.includes("var(--notification-liquid-origin-x"), `${nativeCssPath}: liquid animations must use measured transform-origin`);
+    assert.ok(!/^\s*filter:\s*blur\(/m.test(liquidSection), `${nativeCssPath}: native liquid animations must avoid expensive filter: blur()`);
+  }
+
+  for (const path of rendererPaths) {
+    const source = load(path);
+    const metricsFn = between(source, "  function setNotificationLiquidMetrics(button, drawer) {", "\n  function applyNotificationLiquidState(");
+    assert.ok(metricsFn.includes('button.id === "profileBtn" && button.querySelector("img")'), `${path}: must anchor profile animation to avatar image`);
+    assert.ok(metricsFn.includes("--notification-liquid-origin-x") && metricsFn.includes("--notification-liquid-origin-y"), `${path}: must set pixel transform-origin vars`);
+    const openFn = between(source, "  function beginNotificationLiquidOpen(drawer, button) {", "\n  function beginNotificationLiquidClose(");
+    assert.ok(openFn.includes("liquidAnimToken") && openFn.includes("void drawer.offsetWidth"), `${path}: must use cancellation token & forced reflow before double-rAF`);
+  }
+});
+
+test("security headers are present without duplicates across Worker, Express, and static _headers", async () => {
+  const { default: worker } = await import("../src/index.js");
+  const { handleItunesSearch, handleDeezerProxy, handleRadioClick, normalizeUpstreamProxyPath } = await import("../src/aggregate.js");
+
+  // 1. Cloudflare _headers rules: each security header appears exactly once under /* only
+  const headersCfg = load("public/_headers");
+  const requiredHeaders = [
+    "X-Content-Type-Options",
+    "Referrer-Policy",
+    "Strict-Transport-Security",
+    "Content-Security-Policy",
+  ];
+  const catchAllStart = headersCfg.indexOf("\n/*\n");
+  assert.ok(catchAllStart > 0, "public/_headers must contain a /* catch-all stanza");
+  const beforeCatchAll = headersCfg.slice(0, catchAllStart);
+  const afterCatchAll = headersCfg.slice(catchAllStart);
+  for (const h of requiredHeaders) {
+    assert.equal(beforeCatchAll.includes(h), false, `public/_headers must not repeat ${h} outside /*`);
+    const matches = afterCatchAll.match(new RegExp(`^\\s*${h}:`, "gm")) || [];
+    assert.equal(matches.length, 1, `public/_headers must define ${h} exactly once under /*`);
+  }
+
+  // 2. Worker routes emit single non-empty security headers and preserve strict sandbox CSP on SVG/images
+  const workerPaths = ["/privacy.html", "/terms.html", "/api/health", "/api/app-icon", "/api/manifest.json", "/api/missing-route"];
+  for (const p of workerPaths) {
+    const res = await worker.fetch(new Request(`http://127.0.0.1:3000${p}`), {}, { waitUntil() {}, passThroughOnException() {} });
+    for (const h of requiredHeaders) {
+      const val = res.headers.get(h);
+      assert.ok(val && val.length > 0, `Worker ${p} missing header ${h}`);
+      assert.ok(!val.includes(`${val},`), `Worker ${p} duplicated header ${h}`);
+    }
+    if (p === "/api/app-icon") {
+      assert.equal(res.headers.get("Content-Security-Policy"), "default-src 'none'; sandbox");
+    }
+  }
+
+  // 3. Express server adapter emits all 4 headers cleanly on HTTP and API routes
+  await withServer({ MUCHI_SESSION_SECRET: random() }, null, async (base) => {
+    for (const route of ["/", "/privacy.html", "/terms.html", "/api/health", "/api/app-icon", "/api/manifest.json"]) {
+      const res = await fetch(`${base}${route}`);
+      for (const h of requiredHeaders) {
+        const val = res.headers.get(h);
+        assert.ok(val && val.length > 0, `Express ${route} missing header ${h}`);
+      }
+      if (route === "/api/app-icon") {
+        assert.equal(res.headers.get("Content-Security-Policy"), "default-src 'none'; sandbox");
+      }
+    }
+  });
+
+  // 4. Upstream proxy path traversal / host smuggling payloads are rejected with 400
+  assert.equal(normalizeUpstreamProxyPath("/search/../users", ["/search", "/lookup"]), null);
+  assert.equal(normalizeUpstreamProxyPath("//evil.example/search", ["/search", "/lookup"]), null);
+  assert.equal(normalizeUpstreamProxyPath("/search\\@evil.example", ["/search", "/lookup"]), null);
+  assert.equal(normalizeUpstreamProxyPath("/lookup?id=123&entity=album", ["/search", "/lookup"]), "/lookup?id=123&entity=album");
+
+  for (const bad of ["/search/../admin", "//evil.example/search", "/%2e%2e/admin"]) {
+    const itRes = await handleItunesSearch(new URL(`https://muchi.invalid/api/itunes/proxy?path=${encodeURIComponent(bad)}`));
+    assert.equal(itRes.status, 400, `handleItunesSearch must reject ${bad}`);
+    const dzRes = await handleDeezerProxy(new URL(`https://muchi.invalid/api/deezer/proxy?path=${encodeURIComponent(bad)}`));
+    assert.equal(dzRes.status, 400, `handleDeezerProxy must reject ${bad}`);
+  }
+  const badRadio = await handleRadioClick(new URL("https://muchi.invalid/api/radio/click/.."));
+  assert.equal(badRadio.status, 400);
+
+  // 5. License, Privacy Policy, and Terms of Service parity
+  assert.ok(load("LICENSE").includes("MUCHI REFERENCE LICENSE"));
+  const { PRIVACY_HTML, TERMS_HTML } = await import("../src/legal.js");
+  assert.equal(load("public/privacy.html").trim(), PRIVACY_HTML.trim());
+  assert.equal(load("public/terms.html").trim(), TERMS_HTML.trim());
+});
+
+test("1.10.3: legal GitHub support links, strict CSP, version sync, and Web/Native NPE safety", async () => {
+  const GITHUB_SUPPORT_URL = "https://github.com/Kaibshshdheueejw/Muchi";
+  const legalSurfaceFiles = [
+    "public/privacy.html",
+    "public/terms.html",
+    "src/legal.js",
+    "public/app.js",
+    "native-shell/android/public/app.js",
+    "native-shell/ios/public/app.js",
+  ];
+
+  for (const rel of legalSurfaceFiles) {
+    const content = load(rel);
+    assert.equal(/twiarimascord@gmail\.com/i.test(content), false, `${rel} must not expose Gmail address`);
+    assert.equal(/mailto:/i.test(content), false, `${rel} must not contain mailto: links`);
+    assert.ok(content.includes(GITHUB_SUPPORT_URL), `${rel} must reference ${GITHUB_SUPPORT_URL}`);
+  }
+
+  // Strict CSP check across Cloudflare _headers, Express server.js, and Worker src/util.js
+  const headersRaw = load("public/_headers");
+  const serverRaw = load("server.js");
+  const utilRaw = load("src/util.js");
+  const cspValues = [
+    (headersRaw.match(/Content-Security-Policy:\s*([^\r\n]+)/) || [])[1],
+    (serverRaw.match(/"Content-Security-Policy",\s*"([^"]+)"/) || [])[1],
+    (utilRaw.match(/["']Content-Security-Policy["']:\s*\n?\s*"([^"]+)"/) || [])[1],
+  ];
+  for (const [idx, csp] of cspValues.entries()) {
+    assert.ok(csp, `CSP header #${idx} must exist`);
+    assert.equal(/script-src[^;]*'unsafe-inline'/.test(csp), false, `CSP #${idx} script-src must not allow unsafe-inline`);
+    assert.equal(/style-src(?!-attr)[^;]*'unsafe-inline'/.test(csp), false, `CSP #${idx} style-src must not allow unsafe-inline`);
+    assert.equal(/frame-ancestors\s+\*/.test(csp), false, `CSP #${idx} frame-ancestors must not allow wildcard *`);
+    assert.equal(/connect-src[^;]*\bwss:/.test(csp), false, `CSP #${idx} connect-src must not allow arbitrary wss:`);
+  }
+
+  // Zero inline <style>, inline <script>, or on*= HTML event attributes across all Web & Native HTML/templates
+  const htmlFiles = [
+    "public/index.html",
+    "public/privacy.html",
+    "public/terms.html",
+    "native-shell/android/public/index.html",
+    "native-shell/ios/public/index.html",
+  ];
+  for (const rel of htmlFiles) {
+    const html = load(rel);
+    assert.equal(/<style[\s>]/i.test(html), false, `${rel} must not contain inline <style> tags`);
+    assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false, `${rel} must not contain inline <script> blocks`);
+    assert.equal(/\son[a-z]+\s*=/i.test(html), false, `${rel} must not contain inline on*= event attributes`);
+  }
+  const { PRIVACY_HTML, TERMS_HTML } = await import("../src/legal.js");
+  for (const [name, doc] of [["PRIVACY_HTML", PRIVACY_HTML], ["TERMS_HTML", TERMS_HTML]]) {
+    assert.equal(/<style[\s>]/i.test(doc), false, `${name} must not contain inline <style>`);
+    assert.equal(/\son[a-z]+\s*=/i.test(doc), false, `${name} must not contain inline on*= attributes`);
+  }
+  for (const jsRel of rendererPaths) {
+    const js = load(jsRel);
+    assert.equal(/\bonerror\s*=\s*"/i.test(js), false, `${jsRel} templates must use data-err instead of inline onerror=`);
+  }
+
+  // Version 1.10.3 & What's New parity
+  const pkg = JSON.parse(load("package.json"));
+  const lock = JSON.parse(load("package-lock.json"));
+  const gradle = load("android/app/build.gradle");
+  const pbxproj = load("ios/App/App.xcodeproj/project.pbxproj");
+  assert.equal(pkg.version, "1.10.3");
+  assert.equal(lock.version, "1.10.3");
+  assert.equal(lock.packages[""].version, "1.10.3");
+  assert.ok(/versionCode\s+56\b/.test(gradle), "Android versionCode must be 56");
+  assert.ok(/versionName\s+"1\.10\.3"/.test(gradle), "Android versionName must be 1.10.3");
+  assert.equal((pbxproj.match(/CURRENT_PROJECT_VERSION = 49;/g) || []).length, 2, "iOS CURRENT_PROJECT_VERSION must be 49 in Debug and Release");
+  assert.equal((pbxproj.match(/MARKETING_VERSION = 1\.10\.3;/g) || []).length, 2, "iOS MARKETING_VERSION must be 1.10.3 in Debug and Release");
+
+  for (const jsRel of rendererPaths) {
+    const js = load(jsRel);
+    assert.ok(js.includes('const APP_VERSION = "1.10.3";'), `${jsRel} must define APP_VERSION 1.10.3`);
+    assert.ok(/const WHATS_NEW = \[\s*\{\s*ver:\s*"1\.10\.3"/.test(js), `${jsRel} must list 1.10.3 first in WHATS_NEW`);
+    const openWn = between(js, "function openWhatsNew()", "function legalDocumentBody");
+    assert.ok(openWn.includes("if (!modal || !card) return;"), `${jsRel} openWhatsNew must guard missing DOM nodes`);
+    assert.ok(openWn.includes("if (cancelBtn)"), `${jsRel} openWhatsNew must guard cancelBtn`);
+  }
+
+  // Android & iOS NPE / null-safety static checks
+  const androidService = load("android/app/src/main/java/app/muchi/music/MuchiAudioService.java");
+  const androidDownload = load("android/app/src/main/java/app/muchi/music/MuchiDownloadPlugin.java");
+  const iosPlugin = load("ios/App/App/MuchiAudioPlugin.swift");
+  assert.ok(androidService.includes("if (player == null || streamUrl == null || streamUrl.trim().isEmpty())"), "MuchiAudioService must guard null player/streamUrl");
+  assert.ok(androidDownload.includes("private static String nonNullStr("), "MuchiDownloadPlugin must define nonNullStr null-safe helper");
+  assert.equal(/\b(?:cur|nextTrack|curTrack|curTime)!/.test(iosPlugin), false, "MuchiAudioPlugin.swift must not force-unwrap optionals");
+
+  // README screenshot paths check & workspace clean check
+  const readme = load("README.md");
+  assert.ok(readme.includes(".github/screenshots/muchi-web-dark.png"));
+  assert.ok(readme.includes(".github/screenshots/muchi-native-dark.png"));
+  assert.equal(existsSync(join(root, ".github/screenshots/muchi-web-dark.png")), true);
+  assert.equal(existsSync(join(root, ".github/screenshots/muchi-native-dark.png")), true);
+  assert.equal(existsSync(join(root, "docs")), false, "docs/ junk folder must remain removed");
+
+  // Malformed/null backend payload fuzzing (ensures zero uncaught TypeError/500s)
+  const worker = (await import("../src/index.js")).default;
+  const ctx = { waitUntil() {}, passThroughOnException() {} };
+  const fuzzRequests = [
+    new Request("http://127.0.0.1:3000/api/search", { method: "GET" }),
+    new Request("http://127.0.0.1:3000/api/lyrics", { method: "GET" }),
+    new Request("http://127.0.0.1:3000/api/artist", { method: "GET" }),
+    new Request("http://127.0.0.1:3000/api/playlist", { method: "POST", headers: { "Content-Type": "application/json" }, body: "null" }),
+    new Request("http://127.0.0.1:3000/api/playlist", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{bad-json" }),
+    new Request("http://127.0.0.1:3000/api/radio/click/%20", { method: "POST" }),
+  ];
+  for (const req of fuzzRequests) {
+    const res = await worker.fetch(req, {}, ctx);
+    assert.ok(res.status >= 200 && res.status < 500, `Expected non-500 status for ${req.url}, got ${res.status}`);
   }
 });

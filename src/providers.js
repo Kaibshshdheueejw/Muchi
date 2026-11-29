@@ -242,8 +242,17 @@ export async function searchYouTube(query, gl, fast) {
   }
   if (!out.length) throw new Error(errors.join(" | ") || "YouTube search failed");
   const qn = String(query || "").toLowerCase().trim();
-  const cleanQn = qn.replace(/\b(?:official\s+audio|official\s+video|official\s+music\s+video|official|audio|video|lyrics?)\b/gi, "").replace(/\s+/g, " ").trim() || qn;
-  const words = cleanQn.split(/\s+/).filter((w) => w.length > 1 && !/^(feat|ft|with|and|the)$/.test(w));
+  const cleanQnRaw = qn
+    .replace(/\b(?:official\s+audio|official\s+video|official\s+music\s+video|official|audio|video|lyrics?)\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim() || qn;
+  const cleanQn = cleanQnRaw
+    .replace(/[^a-z0-9\u00C0-\u024F\u0400-\u04FF\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]+/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim() || cleanQnRaw;
+  const rawWords = cleanQn.split(/\s+/).filter((w) => w.length >= 1 && !/^(feat|ft|with|and|the)$/.test(w));
+  const multiWords = rawWords.filter((w) => w.length >= 2);
+  const words = multiWords.length ? multiWords : rawWords;
   const wantCover = /\b(cover|karaoke|instrumental|tribute|remix|bootleg|flip|mashup|sped\s*up|slowed|reverb|nightcore|live|lofi|lo-fi)\b/i.test(qn);
   const cjkRuns = cleanQn.match(/[\u3040-\u30ff\u3400-\u9fff]{2,}/g) || [];
   const cjkBigrams = [];
@@ -253,22 +262,40 @@ export async function searchYouTube(query, gl, fast) {
     }
   }
   const origIdx = new Map(out.map((t, i) => [t, i]));
+  const normSearchText = (str) => String(str || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u00C0-\u024F\u0400-\u04FF\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]+/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const score = (t) => {
-    const title = String(t.title || "").toLowerCase();
-    const artist = String(t.artist || "").toLowerCase();
+    const titleRaw = String(t.title || "").toLowerCase();
+    const artistRaw = String(t.artist || "").toLowerCase();
+    const title = normSearchText(titleRaw);
+    const artist = normSearchText(artistRaw);
+    const strippedTitle = normSearchText(
+      titleRaw
+        .replace(/\s*[\[(][^)\]]*[)\]]/g, " ")
+        .replace(/\b(?:feat\.?|ft\.?|featuring|with|official|audio|video|lyrics?)\b.*$/i, " ")
+    );
     if (!cleanQn) return 0;
     let s = Math.max(0, 24 - (origIdx.get(t) || 0));
-    if (title === cleanQn) s += 160;
-    else if (`${title} ${artist}` === cleanQn) s += 180;
+    if (title === cleanQn || strippedTitle === cleanQn) s += 160;
+    else if (`${title} ${artist}` === cleanQn || `${strippedTitle} ${artist}` === cleanQn) s += 180;
     else if (`${title} ${artist}`.includes(cleanQn)) s += 110;
+    const titleWordSet = new Set(title.split(/\s+/).filter(Boolean));
+    const artistWordSet = new Set(artist.split(/\s+/).filter(Boolean));
     let titleMatches = 0;
     let artistMatches = 0;
     for (const w of words) {
-      const wb = /^[a-z0-9]{1,3}$/i.test(w) ? new RegExp(`\\b${w}\\b`, "i") : null;
-      const inTitle = wb ? wb.test(title) : title.includes(w);
-      const inArtist = wb ? wb.test(artist) : artist.includes(w);
+      const inTitle = w.length <= 3
+        ? titleWordSet.has(w)
+        : (titleWordSet.has(w) || new RegExp(`(?:^|\\s)${escRe(w)}(?:$|\\s)`).test(title) || title.includes(w));
+      const inArtist = w.length <= 3
+        ? artistWordSet.has(w)
+        : (artistWordSet.has(w) || new RegExp(`(?:^|\\s)${escRe(w)}(?:$|\\s)`).test(artist) || artist.includes(w));
       if (inTitle) {
-        s += 16;
+        s += 22;
         titleMatches++;
       }
       if (inArtist) {
@@ -279,15 +306,17 @@ export async function searchYouTube(query, gl, fast) {
     if (titleMatches > 0 && artistMatches > 0) {
       s += 45; // Both song title and artist channel match the query
       if (t._fromWeb) s += 12; // Prefer WEB official audio/video IDs playable by both Web IFrame and Native ANDROID_VR
+    } else if (titleMatches === 0 && words.length >= 2 && title !== cleanQn) {
+      s -= 160; // Different song from same artist or unrelated title
     } else if (artistMatches === 0 && words.length >= 2 && titleMatches < words.length && title !== cleanQn) {
       s -= 140; // Unrelated artist / cover / re-upload that does not match the queried artist words
     }
-    if (!wantCover && /\b(remix|bootleg|flip|mashup|cover|karaoke|instrumental|tribute|8d|sped\s*up|slowed|reverb|nightcore|parody|reaction|lullaby|8-bit|bardcore|medieval|symphony|orchestra|lofi|lo-fi|chill\s+fruits)\b/i.test(`${title} ${artist}`)) {
+    if (!wantCover && /\b(remix|bootleg|flip|mashup|cover|karaoke|instrumental|tribute|8d|sped\s*up|slowed|reverb|nightcore|parody|reaction|lullaby|8-bit|bardcore|medieval|symphony|orchestra|lofi|lo-fi|chill\s+fruits)\b/i.test(`${titleRaw} ${artistRaw}`)) {
       s -= 120;
     }
     for (const bg of cjkBigrams) {
-      if (title.includes(bg)) s += 14;
-      if (artist.includes(bg)) s += 14;
+      if (titleRaw.includes(bg)) s += 14;
+      if (artistRaw.includes(bg)) s += 14;
     }
     return s;
   };

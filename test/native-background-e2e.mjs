@@ -172,10 +172,10 @@ const nativeErrorBlock = nativeErrorAt >= 0 ? appJs.slice(nativeErrorAt, nativeE
 const nativeRefreshAt = nativeErrorBlock.indexOf("!cur._nativeRefreshTried");
 const nativeResolvedAt = nativeErrorBlock.indexOf("!cur._nativeFallbackTried");
 const nativeIdentifierAt = nativeErrorBlock.indexOf("!cur._nativeOnDeviceTried");
-const nativeWebAt = nativeErrorBlock.indexOf("!cur._nativeYtFallbackTried");
+const nativeWebAt = nativeErrorBlock.indexOf("state.showVideo && !document.hidden && !cur._nativeYtFallbackTried");
 const nativeExhaustedAt = nativeErrorBlock.indexOf("cur._nativeFallbackExhausted = true");
 assertE2E(
-  "Native fallback is bounded and ordered local -> resolved stream -> one native identifier -> report failure",
+  "Native fallback is bounded and ordered local -> resolved stream -> one native identifier -> report failure (no background WebView/YouTube fallback)",
   nativeFallbackAt >= 0 &&
     nativePlayAt > nativeFallbackAt &&
     nativeErrorAt > nativePlayAt &&
@@ -184,6 +184,8 @@ assertE2E(
     nativeIdentifierAt > nativeResolvedAt &&
     nativeWebAt > nativeIdentifierAt &&
     nativeExhaustedAt > nativeWebAt &&
+    appJs.includes('throw new Error("Native audio sink required")') &&
+    appJs.includes('throw new Error("Native audio unavailable")') &&
     appJs.includes("attempts >= NATIVE_MAX_ATTEMPTS") &&
     appJs.includes("t._nativeFallbackExhausted = false") &&
     appJs.includes("nativeRouteForUrl(url)") &&
@@ -382,6 +384,7 @@ assertE2E(
 function createNativeOSHarness(platform) {
   const controlsListeners = [];
   const progressListeners = [];
+  const stateListeners = [];
   const calls = [];
   let evalBridgeFn = null;
 
@@ -405,6 +408,12 @@ function createNativeOSHarness(platform) {
     preloadedMap: new Map(),
     queuedNextTrack: null,
     nextTrackSequence: 0,
+    nativeQueue: [],
+    nativeQueueIndex: 0,
+    shuffleEnabled: false,
+    repeatMode: "off",
+    queueSequence: 0,
+    queueStateVersion: 0,
     mediaSessionState: "NONE",
     dspApplied: false,
   };
@@ -425,6 +434,12 @@ function createNativeOSHarness(platform) {
     preloadedStreams: new Map(),
     queuedNextTrack: null,
     nextTrackSequence: 0,
+    nativeQueue: [],
+    nativeQueueIndex: 0,
+    shuffleEnabled: false,
+    repeatMode: "off",
+    queueSequence: 0,
+    queueStateVersion: 0,
     nowPlayingInfo: {},
   };
 
@@ -441,6 +456,7 @@ function createNativeOSHarness(platform) {
     addListener(event, cb) {
       if (event === "muchiControls" || event === "controls") controlsListeners.push(cb);
       if (event === "muchiProgress" || event === "progress") progressListeners.push(cb);
+      if (event === "muchiState") stateListeners.push(cb);
       return Promise.resolve({ remove: () => {} });
     },
 
@@ -569,6 +585,83 @@ function createNativeOSHarness(platform) {
     async setVolume(opts) { calls.push({ method: "setVolume", ...opts }); },
     async setRate(opts) { calls.push({ method: "setRate", ...opts }); },
     async setAudioPrefs(opts) { calls.push({ method: "setAudioPrefs", ...opts }); },
+
+    async setQueue(opts) {
+      calls.push({ method: "setQueue", ...opts });
+      const st = platform === "android" ? androidState : iosState;
+      const seq = Number(opts && opts.sequence) || 0;
+      if (seq > 0 && seq < st.queueSequence) return;
+      if (seq > 0) st.queueSequence = seq;
+      st.nativeQueue = Array.isArray(opts && opts.tracks) ? opts.tracks.map((t) => ({ ...t })) : [];
+      st.nativeQueueIndex = Math.max(0, Number(opts && opts.index) || 0);
+      if (opts && typeof opts.shuffle === "boolean") st.shuffleEnabled = opts.shuffle;
+      if (opts && opts.repeat) st.repeatMode = String(opts.repeat);
+      st.queueStateVersion += 1;
+    },
+
+    async updateQueuePrefs(opts) {
+      calls.push({ method: "updateQueuePrefs", ...opts });
+      const st = platform === "android" ? androidState : iosState;
+      if (opts && typeof opts.shuffle === "boolean") st.shuffleEnabled = opts.shuffle;
+      if (opts && opts.repeat) st.repeatMode = String(opts.repeat);
+      st.queueStateVersion += 1;
+    },
+
+    async getPlaybackSnapshot() {
+      calls.push({ method: "getPlaybackSnapshot" });
+      const st = platform === "android" ? androidState : iosState;
+      const playing = platform === "android" ? st.exoPlaying : st.avPlayerPlaying;
+      const active = platform === "android" ? (st.foregroundStarted || st.exoPlaying || Boolean(st.currentTitle)) : (st.avPlayerPlaying || Boolean(st.currentTitle));
+      const posMs = platform === "android" ? st.positionMs : Math.round(st.positionSec * 1000);
+      const durMs = platform === "android" ? st.durationMs : Math.round(st.durationSec * 1000);
+      const curTrack = st.nativeQueue[st.nativeQueueIndex] || (st.currentTitle ? {
+        videoId: st.currentVideoId,
+        title: st.currentTitle,
+        artist: st.currentArtist,
+        durationMs: durMs,
+      } : null);
+      return {
+        active,
+        playing,
+        index: st.nativeQueue.length ? st.nativeQueueIndex : -1,
+        positionMs: posMs,
+        durationMs: durMs,
+        shuffle: st.shuffleEnabled,
+        repeat: st.repeatMode,
+        version: st.queueStateVersion,
+        currentTrack: curTrack,
+        queue: st.nativeQueue,
+      };
+    },
+
+    async triggerNativeAutoAdvanceWithState(nextIdx, nextTrackOverride = null) {
+      const st = platform === "android" ? androidState : iosState;
+      if (nextTrackOverride && nextIdx >= st.nativeQueue.length) {
+        st.nativeQueue.push({ ...nextTrackOverride });
+      }
+      st.nativeQueueIndex = nextIdx;
+      const nt = st.nativeQueue[nextIdx];
+      if (nt) {
+        st.currentVideoId = nt.videoId || "";
+        st.currentTitle = nt.title || "Muchi";
+        st.currentArtist = nt.artist || "";
+        if (platform === "android") {
+          st.positionMs = 0;
+          st.durationMs = Number(nt.durationMs) || 213000;
+          st.exoPlaying = true;
+          st.foregroundStarted = true;
+        } else {
+          st.positionSec = 0;
+          st.durationSec = (Number(nt.durationMs) || 213000) / 1000;
+          st.avPlayerPlaying = true;
+        }
+      }
+      st.queueStateVersion += 1;
+      const snap = await MuchiAudioPluginBridge.getPlaybackSnapshot();
+      stateListeners.forEach((cb) => cb(snap));
+      controlsListeners.forEach((cb) => cb({ action: "auto-advance", message: "auto-advance", position: 0 }));
+      return snap;
+    },
 
     // Native OS Lock-Screen / Notification Transport Actions
     triggerLockScreenPause() {
@@ -848,7 +941,7 @@ async function runFullPlatformE2E(platform) {
 
   const instrumentedAppJs = appJs.replace(
     "  loadHome();\n  loadTasteRecommendations();",
-    "  window.__muchiE2E = { state, playCurrent, syncNativeNextTrack, togglePlay, next, prev, keepBackgroundPlay, unlockSound, getNpState: () => ({ npActive, npPlaying, npDur, npPos, wantPlay }), setNpPos: (p, d) => { npPos = p; if (d) npDur = d; } };\n"
+    "  window.__muchiE2E = { state, playCurrent, syncNativeNextTrack, syncNativeQueue, syncNativeQueuePrefs, hydrateFromNativeSnapshot, applyNativeStateSnapshot, serializeTrackForNative, trackFromNativeSnapshot, togglePlay, next, prev, keepBackgroundPlay, unlockSound, getNpState: () => ({ npActive, npPlaying, npDur, npPos, wantPlay }), setNpPos: (p, d) => { npPos = p; if (d) npDur = d; } };\n"
   );
 
   const sandbox = {
@@ -1306,6 +1399,59 @@ async function runFullPlatformE2E(platform) {
       api.getNpState().npActive === true &&
       api.state.playing === true &&
       api.getNpState().npPos === 251
+  );
+
+  // ── STEP 7: Full Native Queue Synchronization, Auto-Advance State Sync & Swipe-Close Hydration ──
+  api.state.queue = queue.map((t) => ({ ...t }));
+  api.state.index = 0;
+  api.state.shuffle = true;
+  api.state.repeat = "all";
+  calls.length = 0;
+  api.syncNativeQueue();
+  api.syncNativeQueuePrefs();
+  await new Promise((r) => setTimeout(r, 20));
+  const setQueueCall = calls.find((c) => c.method === "setQueue");
+  const updatePrefsCall = calls.find((c) => c.method === "updateQueuePrefs");
+
+  // Trigger native-owned auto-advance to Track 2 while JS play() calls stay 0
+  calls.length = 0;
+  await MuchiAudioPluginBridge.triggerNativeAutoAdvanceWithState(1);
+  await new Promise((r) => setTimeout(r, 30));
+  const redundantJsPlays = calls.filter((c) => c.method === "play").length;
+  const hydratedAfterAutoAdvance =
+    api.state.index === 1 &&
+    api.state.queue[1] &&
+    api.state.queue[1].videoId === "kJQP7kiw5Fk" &&
+    api.state.playing === true &&
+    redundantJsPlays === 0;
+
+  // Simulate app re-open after swipe-close while native service kept playing at 47s of Track 2
+  const stRef = platform === "android" ? androidState : iosState;
+  if (platform === "android") stRef.positionMs = 47000;
+  else stRef.positionSec = 47;
+  api.state.queue = [];
+  api.state.index = 0;
+  api.state.playing = false;
+  api.state.shuffle = false;
+  api.state.repeat = "off";
+  const restoredOk = await api.hydrateFromNativeSnapshot();
+
+  assertE2E(
+    `${label} Step 7 (Native Queue & Swipe-Close Reattach): setQueue/updateQueuePrefs syncs, native auto-advance hydrates without duplicate NP.play, and getPlaybackSnapshot restores playing track after swipe-close`,
+    Boolean(setQueueCall) &&
+      Array.isArray(setQueueCall.tracks) &&
+      setQueueCall.tracks.length === 3 &&
+      Boolean(updatePrefsCall) &&
+      updatePrefsCall.shuffle === true &&
+      updatePrefsCall.repeat === "all" &&
+      hydratedAfterAutoAdvance &&
+      restoredOk === true &&
+      api.state.queue.length === 3 &&
+      api.state.index === 1 &&
+      api.state.shuffle === true &&
+      api.state.repeat === "all" &&
+      api.state.playing === true &&
+      api.getNpState().npPos === 47
   );
 }
 

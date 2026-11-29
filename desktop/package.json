@@ -1,0 +1,23 @@
+{
+  "name": "muchi-desktop",
+  "version": "1.10.3",
+  "private": true,
+  "description": "Muchi Windows Desktop Player",
+  "type": "module",
+  "main": "main.cjs",
+  "author": "Kaibshshdheueejw",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "scripts": {
+    "start": "electron .",
+    "icon": "node scripts/make-ico.mjs",
+    "icon:check": "node scripts/make-ico.mjs --check",
+    "dist:win": "node scripts/make-ico.mjs && electron-builder --config electron-builder.yml --win nsis --x64 --publish never"
+  },
+  "dependencies": {
+    "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^25.1.8"
+  }
+}

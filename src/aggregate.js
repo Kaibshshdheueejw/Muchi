@@ -1481,12 +1481,78 @@ export async function handleYtStream(url) {
   const wantIsRemix = /\b(remix|re-mix|bootleg|flip|mashup|cover|sped\s*up|slowed|reverb|nightcore|8d|edit|remake|karaoke|instrumental|live|acoustic|lullaby|8-bit|orchestra|symphony|piano)\b/i.test(`${wantTitle} ${artist.toLowerCase()}`);
   const UNWANTED_REMIX_VIDEO_RE = /\b(remix|re-mix|bootleg|flip|mashup|cover|sped\s*up|slowed|reverb|nightcore|8d|bass\s*boosted|karaoke|instrumental|tribute|parody|reaction|ringtone|lullaby|8-bit|bardcore|medieval|symphony|orchestra)\b/i;
 
+  const tokenizeTitleWords = (rawStr) => {
+    const clean = String(rawStr || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean) return [];
+    const rawWords = clean.split(" ").filter(Boolean);
+    const nonStop = rawWords.filter((w) => !/^(the|and|for|with|from)$/.test(w));
+    return nonStop.length ? nonStop : rawWords;
+  };
+
+  const isStreamTitleAcceptable = (gotTitle, expectedRaw = title) => {
+    const gotRaw = String(gotTitle || "").trim();
+    if (!gotRaw) return true;
+    const expected = String(expectedRaw || "").trim();
+    if (!expected) return true;
+
+    const coreExp = expected
+      .replace(/\s*[\[(][^)\]]*[)\]]/g, " ")
+      .replace(/\b(?:feat\.?|ft\.?|featuring|with|official|audio|video|lyrics?|remastered|version)\b.*$/i, " ")
+      .trim() || expected;
+    let wantToks = tokenizeTitleWords(coreExp);
+    if (!wantToks.length) wantToks = tokenizeTitleWords(expected);
+    if (!wantToks.length) return true;
+
+    const gotFullNorm = gotRaw
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const gotStrippedNorm = gotRaw
+      .replace(/\s*[\[(][^)\]]*[)\]]/g, " ")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const gotWordSet = new Set([
+      ...gotFullNorm.split(" ").filter(Boolean),
+      ...gotStrippedNorm.split(" ").filter(Boolean),
+    ]);
+    if (!gotWordSet.size) return true;
+
+    const wantJoined = wantToks.join("");
+    const gotJoined = gotFullNorm.replace(/\s+/g, "");
+    if (wantJoined.length >= 2 && gotJoined === wantJoined) return true;
+
+    if (wantToks.length <= 2) {
+      return wantToks.every((tok) => gotWordSet.has(tok) || (wantToks.length === 2 && tok.length >= 5 && gotFullNorm.includes(tok)));
+    }
+    let matched = 0;
+    for (const tok of wantToks) {
+      if (gotWordSet.has(tok) || (tok.length >= 5 && gotFullNorm.includes(tok))) matched++;
+    }
+    return matched >= Math.max(2, Math.ceil(wantToks.length * 0.5));
+  };
+
   const isStreamMetadataAcceptable = (s) => {
     if (!s || !s.videoTitle) return true;
     const gotT = String(s.videoTitle || "").toLowerCase();
     const gotA = String(s.videoAuthor || "").toLowerCase();
     const gotD = String(s.videoShortDesc || "").toLowerCase();
     if (title && !wantIsRemix && UNWANTED_REMIX_VIDEO_RE.test(`${gotT} ${gotA}`)) {
+      return false;
+    }
+    if (title && !isStreamTitleAcceptable(s.videoTitle, title)) {
       return false;
     }
     // Reject conflicting ISRC explicitly stated in candidate description (never match wrong recording/remix)
@@ -1617,7 +1683,7 @@ export async function handleYtStream(url) {
     try {
       const fastRaces = [resolveForVideoId(id)];
       for (const candId of rawCandidates.slice(0, 2)) {
-        const p = new Promise((res, rej) => setTimeout(() => resolveForVideoId(candId).then(res, rej), 120));
+        const p = new Promise((res, rej) => setTimeout(() => resolveForVideoId(candId).then(res, rej), 380));
         p.catch(() => {});
         fastRaces.push(p);
       }
@@ -1674,7 +1740,7 @@ export async function handleYtStream(url) {
             // Never trust ISRC search alone: every candidate must pass artist and title verification
             const itemTitleLower = String(item.title || "").toLowerCase();
             const itemArtistLower = String(item.artist || "").toLowerCase();
-            const titleMatches = wantCore && (itemTitleLower.includes(wantCore) || (wantTitle && itemTitleLower.includes(wantTitle)));
+            const titleMatches = !title || isStreamTitleAcceptable(item.title, title);
             const artistMatches = artistTokens.length === 0 || artistTokens.some((tok) => itemArtistLower.includes(tok) || itemTitleLower.includes(tok));
             if (titleMatches && artistMatches) {
               candidateIds.unshift(vid);
@@ -1704,6 +1770,11 @@ export async function handleYtStream(url) {
           if (dur > 0 && dur < 45) continue;
           const itemText = `${item.title || ""} ${item.artist || ""}`;
           if (title && !wantIsRemix && UNWANTED_REMIX_VIDEO_RE.test(itemText)) continue;
+          if (title && !isStreamTitleAcceptable(item.title, title)) continue;
+          const itemTitleLower = String(item.title || "").toLowerCase();
+          const itemArtistLower = String(item.artist || "").toLowerCase();
+          const artistMatches = artistTokens.length === 0 || artistTokens.some((tok) => itemArtistLower.includes(tok) || itemTitleLower.includes(tok));
+          if (!artistMatches) continue;
           candidateIds.push(vid);
           if (candidateIds.length >= 5) break;
         }
@@ -1987,7 +2058,10 @@ export async function handleRadio(url) {
 }
 
 export async function handleRadioClick(url) {
-  const id = url.pathname.split("/").pop();
+  const id = String(url.pathname.split("/").pop() || "").trim();
+  if (!/^[a-zA-Z0-9_-]{2,80}$/.test(id)) {
+    return json(400, { ok: false, error: "Invalid station ID" });
+  }
   radioBrowser(`/json/url/${encodeURIComponent(id)}`).catch(() => {});
   return json(200, { ok: true });
 }
@@ -2113,6 +2187,22 @@ const ARTIST_VIBE_GRAPH = {
   "fujii kaze": { genre: "jpop", mood: "chill", tempo: "mid", energy: 0.6, style: "vocal", peers: ["Vaundy", "imase", "Kenshi Yonezu", "Official HIGE DANdism", "King Gnu", "SIRUP"] },
   "burna boy": { genre: "afrobeats", mood: "upbeat", tempo: "mid", energy: 0.76, style: "rhythmic", peers: ["Wizkid", "Rema", "Asake", "Davido", "Omah Lay", "Tems", "Ayra Starr", "Fireboy DML"] },
   "tame impala": { genre: "indie", mood: "latenight", tempo: "mid", energy: 0.66, style: "electronic", peers: ["MGMT", "Mac DeMarco", "Arctic Monkeys", "Empire of the Sun", "Gorillaz", "Beach House", "Foster the People", "Daft Punk"] },
+  "gracie abrams": { genre: "indie", mood: "sad", tempo: "mid", energy: 0.54, style: "vocal", peers: ["Olivia Rodrigo", "Taylor Swift", "Phoebe Bridgers", "Maisie Peters", "Sabrina Carpenter", "Clairo", "Conan Gray", "Lorde"] },
+  "olivia rodrigo": { genre: "pop", mood: "feelgood", tempo: "upbeat", energy: 0.74, style: "vocal", peers: ["Sabrina Carpenter", "Gracie Abrams", "Chappell Roan", "Taylor Swift", "Billie Eilish", "Conan Gray", "Maisie Peters"] },
+  "chappell roan": { genre: "pop", mood: "party", tempo: "upbeat", energy: 0.80, style: "vocal", peers: ["Sabrina Carpenter", "Olivia Rodrigo", "Charli xcx", "Rina Sawayama", "Lorde", "Boygenius", "Troye Sivan"] },
+  "phoebe bridgers": { genre: "indie", mood: "sad", tempo: "slow", energy: 0.42, style: "acoustic", peers: ["Gracie Abrams", "Julien Baker", "Lucy Dacus", "Boygenius", "Clairo", "Lana Del Rey", "Mitski", "Noah Kahan"] },
+  "clairo": { genre: "indie", mood: "chill", tempo: "mid", energy: 0.48, style: "acoustic", peers: ["Beabadoobee", "Phoebe Bridgers", "Gracie Abrams", "Faye Webster", "Laufey", "Men I Trust", "Arlo Parks"] },
+  "conan gray": { genre: "pop", mood: "sad", tempo: "mid", energy: 0.58, style: "vocal", peers: ["Olivia Rodrigo", "Gracie Abrams", "Troye Sivan", "Alec Benjamin", "Taylor Swift", "Tate McRae", "Sabrina Carpenter"] },
+  "tate mcrae": { genre: "pop", mood: "upbeat", tempo: "upbeat", energy: 0.78, style: "vocal", peers: ["Sabrina Carpenter", "Olivia Rodrigo", "Dua Lipa", "Ariana Grande", "Madison Beer", "Charli xcx", "Gracie Abrams"] },
+  "laufey": { genre: "indie", mood: "chill", tempo: "slow", energy: 0.44, style: "acoustic", peers: ["Beabadoobee", "Clairo", "Norah Jones", "Mitski", "Bruno Major", "Greta Van Fleet", "Faye Webster"] },
+  "noah kahan": { genre: "country", mood: "sad", tempo: "mid", energy: 0.58, style: "acoustic", peers: ["Zach Bryan", "Hozier", "Phoebe Bridgers", "Gracie Abrams", "The Lumineers", "Mt. Joy", "Mumford & Sons"] },
+  "hozier": { genre: "indie", mood: "romantic", tempo: "mid", energy: 0.60, style: "acoustic", peers: ["Noah Kahan", "Florence + The Machine", "Lana Del Rey", "Vance Joy", "Fleetwood Mac", "Birdy"] },
+  "charli xcx": { genre: "dance", mood: "party", tempo: "upbeat", energy: 0.86, style: "electronic", peers: ["Chappell Roan", "Dua Lipa", "Troye Sivan", "Caroline Polachek", "Lorde", "Rina Sawayama", "Shygirl"] },
+  "beabadoobee": { genre: "indie", mood: "chill", tempo: "mid", energy: 0.56, style: "band", peers: ["Clairo", "Laufey", "Phoebe Bridgers", "Mitski", "Faye Webster", "Wallows", "The Sundays"] },
+  "cigarettes after sex": { genre: "indie", mood: "latenight", tempo: "slow", energy: 0.40, style: "band", peers: ["Beach House", "The Neighbourhood", "Lana Del Rey", "Arctic Monkeys", "Billie Eilish", "Mazzy Star"] },
+  "doja cat": { genre: "pop", mood: "party", tempo: "upbeat", energy: 0.80, style: "rhythmic", peers: ["SZA", "Ariana Grande", "Nicki Minaj", "Megan Thee Stallion", "Tate McRae", "The Weeknd"] },
+  "bad bunny": { genre: "reggaeton", mood: "party", tempo: "upbeat", energy: 0.82, style: "rhythmic", peers: ["Feid", "Rauw Alejandro", "J Balvin", "Karol G", "Myke Towers", "Quevedo", "Maluma"] },
+  "karol g": { genre: "reggaeton", mood: "party", tempo: "upbeat", energy: 0.82, style: "rhythmic", peers: ["Shakira", "Bad Bunny", "Feid", "Becky G", "Rosalía", "Rauw Alejandro", "Anitta"] },
 };
 
 const GENRE_ADJACENCY = {
@@ -3335,32 +3425,51 @@ export async function handleRelated(url) {
   }
 }
 
+export function normalizeUpstreamProxyPath(rawPath, allowedPrefixes) {
+  const raw = String(rawPath || "").trim();
+  if (!raw) return null;
+  if (/[\x00-\x1f\x7f\\]/.test(raw)) return null;
+  const candidate = raw.startsWith("/") ? raw : `/${raw}`;
+  if (candidate.startsWith("//") || candidate.startsWith("/\\")) return null;
+  let parsed;
+  try {
+    parsed = new URL(`https://proxy.invalid${candidate}`);
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== "https://proxy.invalid") return null;
+  const pathname = parsed.pathname || "/";
+  if (/(?:^|\/)\.\.(?:\/|$)/.test(raw) || /(?:%2e%2e|%2f\.\.|\\\.\.)/i.test(raw)) return null;
+  const allowed = allowedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+  if (!allowed) return null;
+  return `${pathname}${parsed.search}`;
+}
+
 export async function handleItunesSearch(url) {
   const path = url.searchParams.get("path") || "";
   const q = (url.searchParams.get("q") || url.searchParams.get("term") || url.searchParams.get("query") || "").trim();
   const gl = regionCode(url.searchParams.get("gl") || url.searchParams.get("country"));
 
+  const safePath = path ? normalizeUpstreamProxyPath(path, ["/search", "/lookup"]) : "";
+  if (path && !safePath) {
+    return json(400, { error: "Disallowed iTunes path" });
+  }
+
   let pathEntity = "";
   let pathTerm = "";
-  if (path) {
+  if (safePath) {
     try {
-      const cleanPath = path.startsWith("/") ? path : `/${path}`;
-      const parsedU = new URL(`https://itunes.apple.com${cleanPath}`);
+      const parsedU = new URL(`https://itunes.apple.com${safePath}`);
       pathEntity = (parsedU.searchParams.get("entity") || "").trim();
       pathTerm = (parsedU.searchParams.get("term") || parsedU.searchParams.get("q") || "").trim();
     } catch {}
   }
 
   // Mode 1: Proxy raw iTunes path for /lookup or non-song entities (e.g. album, musicArtist)
-  const isSongSearchPath = path && path.replace(/^\/+/, "").startsWith("search") && (!pathEntity || pathEntity === "song" || pathEntity === "musicTrack");
-  if (path && !isSongSearchPath) {
+  const isSongSearchPath = safePath && safePath.startsWith("/search") && (!pathEntity || pathEntity === "song" || pathEntity === "musicTrack");
+  if (safePath && !isSongSearchPath) {
     try {
-      const cleanPath = path.startsWith("/") ? path : `/${path}`;
-      const allowed = ["/search", "/lookup"];
-      if (!allowed.some((prefix) => cleanPath.startsWith(prefix))) {
-        return json(400, { error: "Disallowed iTunes path" });
-      }
-      const targetUrl = `https://itunes.apple.com${cleanPath}`;
+      const targetUrl = `https://itunes.apple.com${safePath}`;
       const ctrl = new AbortController();
       const tm = setTimeout(() => ctrl.abort(), 12000);
       try {
@@ -3411,7 +3520,10 @@ export async function handleDeezerProxy(url) {
   const q = (url.searchParams.get("q") || url.searchParams.get("term") || url.searchParams.get("query") || "").trim();
   const gl = regionCode(url.searchParams.get("gl") || url.searchParams.get("country"));
 
-  const cleanPath = path ? (path.startsWith("/") ? path : `/${path}`) : "";
+  const cleanPath = path ? normalizeUpstreamProxyPath(path, ["/search", "/artist", "/album", "/track", "/chart", "/genre"]) : "";
+  if (path && !cleanPath) {
+    return json(400, { error: "Disallowed Deezer path" });
+  }
   let pathQuery = "";
   if (cleanPath) {
     try {
@@ -3426,10 +3538,6 @@ export async function handleDeezerProxy(url) {
 
   // Mode 1: Proxy raw Deezer path for non-track-search paths (e.g. /artist/..., /album/..., /search/artist, /search/album)
   if (cleanPath && (!isSearchPath || isArtistSearch || isAlbumSearch)) {
-    const allowed = ["/search", "/artist", "/album", "/track", "/chart", "/genre"];
-    if (!allowed.some((prefix) => cleanPath.startsWith(prefix))) {
-      return json(400, { error: "Disallowed Deezer path" });
-    }
     try {
       const data = await dzFetch(cleanPath, 8000);
       const hasRows = data && Array.isArray(data.data) && data.data.length > 0;
@@ -3495,4 +3603,121 @@ export async function handleLyrics(url) {
   const data = await lyricsFor(title, artist, dur);
   return json(200, data);
 }
+
+/**
+ * GET /api/similar-artists?artist=...&title=...&genre=...&limit=6
+ * Returns genuinely similar artists paired with verified artist portraits.
+ */
+export async function handleSimilarArtists(url) {
+  const rawArtist = String(url.searchParams.get("artist") || url.searchParams.get("q") || "").trim();
+  const title = String(url.searchParams.get("title") || "").trim();
+  const genre = String(url.searchParams.get("genre") || "").trim();
+  const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 6, 2), 10);
+  if (!rawArtist) {
+    return json(200, { artist: "", artistPhoto: "", artists: [] });
+  }
+
+  const cleanArtist = rawArtist
+    .replace(/\s*[\[(]?\s*(?:feat\.?|ft\.?|featuring)\s+.*$/i, "")
+    .split(/\s*(?:,|&|\/|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)[0]
+    .trim() || rawArtist;
+  const cacheKey = `simart:v1:${canonFold(cleanArtist)}:${canonFold(genre)}:${limit}`;
+
+  const resolveArtistPortrait = async (name) => {
+    const cleanName = String(name || "").trim();
+    if (!cleanName) return "";
+    return cached(`artpic:v1:${canonFold(cleanName)}`, 6 * 3600 * 1000, async () => {
+      try {
+        const dz = await raceTimeout(deezerArtist(cleanName).catch(() => null), 2200, null);
+        if (dz && dz.artwork) return dz.artwork;
+      } catch {}
+      try {
+        const wRes = await raceTimeout(
+          fetchJSON(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(cleanName)}`, 2200).catch(() => null),
+          2300,
+          null
+        );
+        if (wRes && wRes.thumbnail && wRes.thumbnail.source && !/may refer to:/i.test(wRes.extract || "")) {
+          return String(wRes.thumbnail.source);
+        }
+      } catch {}
+      try {
+        const it = await raceTimeout(itunesSearch(cleanName, { includeExtra: false, country: "US", limit: 3 }).catch(() => null), 2000, null);
+        const hit = it && Array.isArray(it.songs) && it.songs[0];
+        if (hit && hit.artwork) return String(hit.artwork);
+      } catch {}
+      return "";
+    });
+  };
+
+  try {
+    const payload = await cached(cacheKey, 6 * 3600 * 1000, async () => {
+      const seedFold = canonFold(cleanArtist);
+      let artistPhoto = "";
+      const collected = [];
+      const seen = new Set([seedFold]);
+      const pushCandidate = (name, artwork = "", id = "", source = "deezer") => {
+        const n = String(name || "").trim();
+        const f = canonFold(n);
+        if (!n || !f || seen.has(f)) return;
+        seen.add(f);
+        collected.push({ name: n, artwork: String(artwork || ""), id: String(id || ""), source });
+      };
+
+      // 1. Live Deezer artist + related-artists graph
+      const dzMain = await raceTimeout(deezerArtist(cleanArtist).catch(() => null), 2600, null);
+      if (dzMain) {
+        if (dzMain.artwork) artistPhoto = dzMain.artwork;
+        if (dzMain.id) {
+          const rel = await raceTimeout(deezerRelatedArtists(dzMain.id, 10).catch(() => []), 2600, []);
+          for (const r of rel || []) {
+            if (r && r.name) pushCandidate(r.name, r.artwork || "", r.id || "", "deezer");
+          }
+        }
+      }
+
+      // 2. Curated vibe-graph peers & same-culture/same-genre fallback (never unrelated cross-genre artists)
+      const directGraphKey = canonPrimaryArtist(cleanArtist);
+      const graphDirect = ARTIST_VIBE_GRAPH[directGraphKey] || null;
+      if (graphDirect && Array.isArray(graphDirect.peers)) {
+        for (const pName of graphDirect.peers) {
+          pushCandidate(pName, "", "", "graph");
+        }
+      }
+
+      if (collected.length < limit) {
+        const vibe = inferServerVibeProfile({ artist: cleanArtist, title, genre });
+        for (const pName of vibe.peerArtists || []) {
+          pushCandidate(pName, "", "", "vibe");
+        }
+      }
+
+      if (!artistPhoto) {
+        artistPhoto = await resolveArtistPortrait(cleanArtist);
+      }
+
+      const slice = collected.slice(0, limit);
+      const enriched = await Promise.all(
+        slice.map(async (item) => {
+          if (item.artwork) return item;
+          const pic = await resolveArtistPortrait(item.name);
+          return { ...item, artwork: pic || "" };
+        })
+      );
+
+      return {
+        artist: cleanArtist,
+        artistPhoto,
+        artists: enriched,
+      };
+    });
+
+    const resp = json(200, payload);
+    resp.headers.set("Cache-Control", "public, max-age=1800, s-maxage=3600");
+    return resp;
+  } catch (e) {
+    return json(200, { artist: cleanArtist, artistPhoto: "", artists: [], error: String((e && e.message) || e) });
+  }
+}
+
 

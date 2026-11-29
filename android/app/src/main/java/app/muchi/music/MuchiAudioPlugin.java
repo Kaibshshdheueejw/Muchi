@@ -83,7 +83,6 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
                 pc.resolve();
             } else if (playTimedOut) {
                 playTimedOut = false;
-                try { service.stopAll(); } catch (Exception ignored) {}
             }
         }
 
@@ -105,23 +104,18 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
     @Override
     protected void handleOnDestroy() {
         activeInstances.remove(this);
-        main.removeCallbacks(bindTimeout);
         if (bindTimeout != null) main.removeCallbacks(bindTimeout);
         if (pendingPlay != null) {
             PluginCall pc = pendingPlay;
             pendingPlay = null;
             try { pc.resolve(); } catch (Exception ignored) {}
         }
-        boolean activityFinishing = getActivity() != null && getActivity().isFinishing();
         if (activeInstances.isEmpty()) {
             MuchiAudioService.setStaticListener(null);
         }
         if (service != null && activeInstances.isEmpty()) {
             try {
                 service.setListener(null);
-                if (activityFinishing) {
-                    service.stopAll();
-                }
             } catch (Exception ignored) {}
         }
         if (bound) {
@@ -129,11 +123,6 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
                 getContext().unbindService(conn);
             } catch (Exception ignored) {}
             bound = false;
-        }
-        if (activityFinishing) {
-            try {
-                getContext().stopService(new Intent(getContext(), MuchiAudioService.class));
-            } catch (Exception ignored) {}
         }
         service = null;
         pending.clear();
@@ -396,6 +385,82 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
     }
 
     @PluginMethod
+    public void setQueue(PluginCall call) {
+        org.json.JSONArray tracks = call.getArray("tracks");
+        String queueJson = tracks != null ? tracks.toString() : "[]";
+        int index = call.getInt("index", 0);
+        Boolean shuffle = call.getBoolean("shuffle", false);
+        String repeat = call.getString("repeat", "off");
+        long sequence = Math.max(0L, readLong(call, "sequence", 0L));
+        Intent i = new Intent(getContext(), MuchiAudioService.class);
+        i.setAction(MuchiAudioService.ACTION_SET_QUEUE);
+        i.putExtra(MuchiAudioService.EXTRA_QUEUE_JSON, queueJson);
+        i.putExtra(MuchiAudioService.EXTRA_QUEUE_INDEX, index);
+        i.putExtra(MuchiAudioService.EXTRA_SHUFFLE, shuffle != null && shuffle);
+        i.putExtra(MuchiAudioService.EXTRA_REPEAT, repeat != null ? repeat : "off");
+        i.putExtra(MuchiAudioService.EXTRA_NEXT_SEQUENCE, sequence);
+        if (service != null) {
+            try {
+                service.setQueueIntent(i);
+                call.resolve();
+                return;
+            } catch (Exception ignored) {}
+        }
+        ensureService(() -> {
+            if (service != null) service.setQueueIntent(i);
+        });
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void updateQueuePrefs(PluginCall call) {
+        Boolean shuffle = call.getBoolean("shuffle", false);
+        String repeat = call.getString("repeat", "off");
+        Intent i = new Intent(getContext(), MuchiAudioService.class);
+        i.setAction(MuchiAudioService.ACTION_UPDATE_QUEUE_PREFS);
+        if (call.hasOption("shuffle")) {
+            i.putExtra(MuchiAudioService.EXTRA_SHUFFLE, shuffle != null && shuffle);
+        }
+        if (call.hasOption("repeat")) {
+            i.putExtra(MuchiAudioService.EXTRA_REPEAT, repeat != null ? repeat : "off");
+        }
+        ensureService(() -> {
+            if (service != null) service.updateQueuePrefsIntent(i);
+        });
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getPlaybackSnapshot(PluginCall call) {
+        if (service != null) {
+            try {
+                String json = service.getPlaybackSnapshotJson();
+                if (json != null && !json.isEmpty()) {
+                    call.resolve(new JSObject(json));
+                    return;
+                }
+            } catch (Exception ignored) {}
+        }
+        try {
+            String diskJson = MuchiAudioService.readPersistedSnapshotJson(getContext());
+            if (diskJson != null && !diskJson.isEmpty()) {
+                call.resolve(new JSObject(diskJson));
+                return;
+            }
+        } catch (Exception ignored) {}
+        JSObject empty = new JSObject();
+        empty.put("active", false);
+        empty.put("playing", false);
+        empty.put("index", -1);
+        empty.put("positionMs", 0L);
+        empty.put("durationMs", 0L);
+        empty.put("shuffle", false);
+        empty.put("repeat", "off");
+        empty.put("queue", new org.json.JSONArray());
+        call.resolve(empty);
+    }
+
+    @PluginMethod
     public void getStatus(PluginCall call) {
         JSObject ret = new JSObject();
         if (service != null) {
@@ -637,6 +702,43 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
                 final android.webkit.WebView wv = host.getBridge().getWebView();
                 final String js = "try{if(window._onMuchiNativeProgress)window._onMuchiNativeProgress({positionMs:"
                         + positionMs + ",durationMs:" + durationMs + ",playing:" + (playing ? "true" : "false") + "});}catch(e){}";
+                wv.post(() -> {
+                    try {
+                        wv.evaluateJavascript(js, null);
+                    } catch (Exception ignored) {}
+                });
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onStateSync(String stateJson) {
+        if (stateJson == null || stateJson.isEmpty()) return;
+        JSObject data;
+        try {
+            data = new JSObject(stateJson);
+        } catch (Exception ignored) {
+            return;
+        }
+        notifyListeners("muchiState", data);
+        for (MuchiAudioPlugin inst : activeInstances) {
+            if (inst != null && inst != this) {
+                try { inst.notifyListeners("muchiState", data); } catch (Exception ignored) {}
+            }
+        }
+        try {
+            MuchiAudioPlugin host = this;
+            if ((host.getBridge() == null || host.getBridge().getWebView() == null) && !activeInstances.isEmpty()) {
+                for (MuchiAudioPlugin inst : activeInstances) {
+                    if (inst != null && inst.getBridge() != null && inst.getBridge().getWebView() != null) {
+                        host = inst;
+                        break;
+                    }
+                }
+            }
+            if (host.getBridge() != null && host.getBridge().getWebView() != null) {
+                final android.webkit.WebView wv = host.getBridge().getWebView();
+                final String js = "try{if(window._onMuchiNativeState)window._onMuchiNativeState(" + stateJson + ");}catch(e){}";
                 wv.post(() -> {
                     try {
                         wv.evaluateJavascript(js, null);

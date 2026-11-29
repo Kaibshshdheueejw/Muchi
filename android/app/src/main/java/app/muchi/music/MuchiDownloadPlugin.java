@@ -129,19 +129,21 @@ public class MuchiDownloadPlugin extends Plugin {
 
     @PluginMethod
     public void startDownload(PluginCall call) {
-        String id = call.getString("id", UUID.randomUUID().toString());
-        final String url = call.getString("url", "");
-        final String filename = sanitize(call.getString("filename", "track.m4a"));
-        final String title = call.getString("title", "");
-        final String artist = call.getString("artist", "");
-        final String album = call.getString("album", "");
-        final String genre = call.getString("genre", "");
-        final String mime = call.getString("mime", "");
-        final String videoId = call.getString("videoId", "");
-        final String candidates = call.getString("candidates", "");
+        if (call == null) return;
+        String rawId = call.getString("id", UUID.randomUUID().toString());
+        String id = (rawId != null && !rawId.isEmpty()) ? rawId : UUID.randomUUID().toString();
+        final String url = nonNullStr(call.getString("url", ""));
+        final String filename = sanitize(nonNullStr(call.getString("filename", "track.m4a"), "track.m4a"));
+        final String title = nonNullStr(call.getString("title", ""));
+        final String artist = nonNullStr(call.getString("artist", ""));
+        final String album = nonNullStr(call.getString("album", ""));
+        final String genre = nonNullStr(call.getString("genre", ""));
+        final String mime = nonNullStr(call.getString("mime", ""));
+        final String videoId = nonNullStr(call.getString("videoId", ""));
+        final String candidates = nonNullStr(call.getString("candidates", ""));
         final int trackNumber = call.getInt("trackNumber", 0);
         final int year = call.getInt("year", 0);
-        final String albumArtist = call.getString("albumArtist", "");
+        final String albumArtist = nonNullStr(call.getString("albumArtist", ""));
 
         if (url.isEmpty() && videoId.isEmpty() && title.isEmpty()) {
             call.reject("MuchiDownload: missing url");
@@ -588,6 +590,8 @@ public class MuchiDownloadPlugin extends Plugin {
                                          String filename, String title, String artist, String album,
                                          String genre, String mime, int trackNumber, int year, String albumArtist) throws IOException {
         String vid = videoId != null ? videoId.trim() : "";
+        String safeTitle = title != null ? title : "";
+        String safeArtist = artist != null ? artist : "";
         if (vid.isEmpty() && id != null && id.startsWith("yt:")) {
             vid = id.substring(3).trim();
         }
@@ -611,9 +615,9 @@ public class MuchiDownloadPlugin extends Plugin {
                 || targetUrl.contains("/api/download")
                 || targetUrl.contains("/api/stream")
                 || targetUrl.contains("googlevideo.com");
-        if (isYtOrProxy && (!vid.isEmpty() || !title.isEmpty())) {
+        if (isYtOrProxy && (!vid.isEmpty() || !safeTitle.isEmpty())) {
             MuchiAudioService.ResolvedStream rs =
-                    MuchiAudioService.resolveStreamForDownload(vid, candidates, title, artist);
+                    MuchiAudioService.resolveStreamForDownload(vid, candidates, safeTitle, safeArtist);
             if (rs != null && rs.url != null && !rs.url.isEmpty()) {
                 targetUrl = rs.url;
                 if (rs.userAgent != null && !rs.userAgent.isEmpty()) {
@@ -959,5 +963,13 @@ public class MuchiDownloadPlugin extends Plugin {
         String ext = name.contains(".") ? name.substring(name.lastIndexOf('.') + 1).toLowerCase() : "";
         String t = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
         return t == null ? "audio/webm" : t;
+    }
+
+    private static String nonNullStr(String value) {
+        return nonNullStr(value, "");
+    }
+
+    private static String nonNullStr(String value, String fallback) {
+        return value != null ? value : (fallback != null ? fallback : "");
     }
 }

@@ -1,10 +1,9 @@
 # MUCHI — Workers Static Assets header rules.
 #
 # IMPORTANT: Workers applies ALL matching rules to a request (values are
-# appended into one Cache-Control header), and when both are present
-# `no-store` wins over `public`. So the app shell files that the service
-# worker must always revalidate (html/js/css) get an explicit no-store rule,
-# while everything else (images, manifest) gets public caching.
+# appended into one header), and when both are present `no-store` wins over
+# `public`. Security headers live ONLY under the single catch-all `/*` rule so
+# they are emitted exactly once per response without duplicates.
 #
 #   .html/.js/.css (+ /)  -> no-store (the service worker always gets fresh copies)
 #   everything else       -> public, max-age=86400
@@ -23,3 +22,9 @@
 
 /*
   Cache-Control: public, max-age=86400
+  X-Content-Type-Options: nosniff
+  X-XSS-Protection: 1; mode=block
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.usercontent.goog; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https:; font-src 'self' data: https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; style-src-elem 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; script-src 'self' https://www.youtube.com https://www.gstatic.com; script-src-elem 'self' https://www.youtube.com https://www.gstatic.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; worker-src 'self' blob:; form-action 'self';

@@ -235,7 +235,7 @@ async function pipeUrl(request, src, accept, overrideMime) {
               "Accept-Ranges": "bytes",
               "Cache-Control": "no-store",
               "Access-Control-Expose-Headers": "Content-Disposition, Content-Length, Content-Range, Accept-Ranges",
-              ...corsHeaders(),
+              ...corsHeaders(request),
             },
           });
         }
@@ -255,7 +255,7 @@ async function pipeUrl(request, src, accept, overrideMime) {
   const outHeaders = {
     "Content-Type": ct.split(";")[0],
     "Cache-Control": "no-store",
-    ...corsHeaders(),
+    ...corsHeaders(request),
   };
 
   const clientHadRange = Boolean(range);
@@ -463,7 +463,7 @@ async function fetchForDownload(request, src, accept, overrideMime) {
               "Accept-Ranges": "bytes",
               "Cache-Control": "no-store",
               "Access-Control-Expose-Headers": "Content-Disposition, Content-Length, Content-Range, Accept-Ranges",
-              ...corsHeaders(),
+              ...corsHeaders(request),
             };
             if (total > 0) {
               outHeaders["Content-Range"] = `bytes ${start}-${start + bytes.byteLength - 1}/${total}`;
@@ -589,7 +589,7 @@ async function fetchForDownload(request, src, accept, overrideMime) {
       "Accept-Ranges": "bytes",
       "Cache-Control": "no-store",
       "Access-Control-Expose-Headers": "Content-Disposition, Content-Length, Content-Range, Accept-Ranges",
-      ...corsHeaders(),
+      ...corsHeaders(request),
     },
   });
 }
@@ -645,11 +645,24 @@ export async function handleDownload(request, url) {
     if (searchBase && ids.length < 6) {
       try {
         const res = await searchYouTube(`${searchBase} official audio`.trim());
+        const coreTitleWords = String(cleanT || title || "")
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .split(" ")
+          .filter((w) => w && !/^(the|and|for|with|from)$/.test(w));
         for (const h of res || []) {
-          if (h && h.videoId && !ids.includes(h.videoId) && (!h.duration || h.duration >= 45)) {
-            ids.push(h.videoId);
-            if (ids.length >= 6) break;
+          if (!h || !h.videoId || ids.includes(h.videoId) || (h.duration && h.duration < 45)) continue;
+          if (coreTitleWords.length > 0 && h.title) {
+            const hWords = new Set(String(h.title).toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, " ").split(/\s+/).filter(Boolean));
+            const titleOk = coreTitleWords.length <= 2
+              ? coreTitleWords.every((w) => hWords.has(w))
+              : coreTitleWords.some((w) => hWords.has(w));
+            if (!titleOk) continue;
           }
+          ids.push(h.videoId);
+          if (ids.length >= 6) break;
         }
       } catch {}
     }
@@ -841,7 +854,9 @@ export async function handleDownload(request, url) {
 }
 
 /** /api/img?url=… — buffered artwork proxy (server.js:2015). */
-export async function handleImg(url) {
+export async function handleImg(requestOrUrl, maybeUrl) {
+  const request = maybeUrl ? requestOrUrl : null;
+  const url = maybeUrl || requestOrUrl;
   const src = url.searchParams.get("url") || "";
   try {
     await assertPublicUrl(src);
@@ -899,11 +914,11 @@ export async function handleImg(url) {
     return new Response(buf, {
       status: 200,
       headers: {
+        ...corsHeaders(request),
         "Content-Type": ct,
         "Cache-Control": "public, max-age=86400",
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; sandbox",
-        ...corsHeaders(),
       },
     });
   } catch (e) {

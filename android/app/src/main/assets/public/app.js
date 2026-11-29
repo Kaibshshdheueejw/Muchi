@@ -146,7 +146,7 @@
     state.prefs.theme = "dark";
   }
   if (!state.prefs.appearance) state.prefs.appearance = "system";
-  const APP_VERSION = "1.10.2";
+  const APP_VERSION = "1.10.3";
 
   const COUNTRIES = [
     ["IN", "India"], ["US", "United States"], ["GB", "United Kingdom"], ["CA", "Canada"],
@@ -216,13 +216,11 @@
     window.addEventListener("online", () => {
       state.isNetworkOffline = false;
       updateOfflineIndicator();
-      toast("Internet restored");
       if (state.view === "search" || state.view === "settings") render();
     });
     window.addEventListener("offline", () => {
       state.isNetworkOffline = true;
       updateOfflineIndicator();
-      toast("Network offline — switched to downloaded music");
       if (state.view === "search" || state.view === "settings") render();
     });
   }
@@ -236,6 +234,7 @@
       id: t.id, title: t.title, artist: t.artist, artwork: t.artwork, duration: t.duration,
       source: t.source, videoId: t.videoId, trackId: t.trackId, stationId: t.stationId,
       playQuery: t.playQuery, album: t.album,
+      ...(typeof t.isExplicit === "boolean" ? { isExplicit: t.isExplicit } : {}),
     }));
   }
   let _lastSaveSessionAt = 0;
@@ -1096,7 +1095,17 @@
       }
       return true;
     } catch {
-      return false;
+      try {
+        localStorage.removeItem("aura.home");
+        for (const lk of LIBRARY_KEYS) {
+          if (lk !== k) localStorage.removeItem(lk + ".bak");
+        }
+        localStorage.removeItem(k + ".bak");
+        localStorage.setItem(k, json);
+        return true;
+      } catch {
+        return false;
+      }
     }
   }
 
@@ -1308,12 +1317,18 @@
     state.following = dedupeFollowingList(load("aura.following", state.following));
     state.downloads = asArray(load("aura.downloads", state.downloads));
     state.dlQueue = asArray(load("aura.dlQueue", state.dlQueue)).filter((d) => d && d.status === "downloading");
-    const pls = asArray(load("aura.playlists", state.playlists)).map((p) => ({
-      name: (p && p.name) || "Playlist",
-      tracks: asArray(p && p.tracks),
-      cover: (p && p.cover) || "",
-      banner: (p && p.banner) || "",
-    }));
+    const pls = asArray(load("aura.playlists", state.playlists)).map((p) => {
+      const item = {
+        id: (p && p.id) || "",
+        name: (p && p.name) || "Playlist",
+        tracks: asArray(p && p.tracks),
+        cover: (p && p.cover) || "",
+        banner: (p && p.banner) || "",
+      };
+      if (p && p.savedFromKey) item.savedFromKey = String(p.savedFromKey);
+      if (p && p.fixedSnapshot) item.fixedSnapshot = true;
+      return item;
+    });
     state.playlists = pls;
     state.pinnedPlaylists = asArray(load("aura.pinnedPlaylists", []));
     const storedPrefs = load("aura.prefs", null);
@@ -1530,9 +1545,16 @@
             for (const p of state.playlists) {
               if (!p || isDeletedPlaylistTombstone(p)) continue;
               const k = p && (p.id || p.name);
-              if (k && !plMap.has(k)) {
-                plMap.set(k, p);
-                modified = true;
+              if (k) {
+                if (p.id) {
+                  for (const [ek, ep] of plMap.entries()) {
+                    if (ep && ep.id === p.id) plMap.delete(ek);
+                  }
+                }
+                if (!plMap.has(k)) {
+                  plMap.set(k, p);
+                  modified = true;
+                }
               }
             }
             state.playlists = Array.from(plMap.values());
@@ -1678,8 +1700,14 @@
   }
 
   function savePlaylists(opts) {
-    save("aura.playlists", state.playlists);
+    const ok = save("aura.playlists", state.playlists);
+    if (!ok) {
+      toast("Storage full — remove unused downloads or large banners to save changes", true, "error");
+      return false;
+    }
+    save("aura.playlistsLocalAt", Date.now());
     scheduleUserLibraryPush(opts || { replacePlaylists: true });
+    return true;
   }
   if (!state.prefs.hqV) {
     state.prefs.quality = "high";
@@ -2202,6 +2230,7 @@
       if (typeof recordSessionAffinity === "function") recordSessionAffinity(track);
     }
     save("aura.liked", state.liked);
+    save("aura.likedLocalAt", Date.now());
     scheduleUserLibraryPush({ replaceLiked: true });
     if (typeof reRankUpcomingQueue === "function") reRankUpcomingQueue();
     const btn = $("likeBtn");
@@ -2409,6 +2438,14 @@
     return mod ? `${s} ${mod}`.trim() : s;
   }
 
+  function trackRowVideoId(t) {
+    if (!t) return "";
+    if (t.videoId) return String(t.videoId).trim();
+    const idStr = String(t.id || "").trim();
+    const m = idStr.match(/^yt(?:like)?:([A-Za-z0-9_-]{8,20})$/);
+    return m ? m[1] : "";
+  }
+
   function canonicalPrimaryArtistClient(tOrArtist) {
     const raw = typeof tOrArtist === "string"
       ? tOrArtist
@@ -2417,8 +2454,8 @@
     if (!s) return "";
     s = s
       .replace(/\s*-\s*topic\b/gi, "")
-      .replace(/\bvevo\b/gi, "")
-      .replace(/\bofficial\b/gi, "")
+      .replace(/vevo\b/gi, "")
+      .replace(/official(?:\s*(?:channel|music))?\b/gi, "")
       .split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\bfeaturing\b|\bx\b|\bwith\b|\/|;|\band\b)\s*/i)[0]
       .replace(/[^\p{L}\p{N}\s]/gu, " ")
       .replace(/\s+/g, " ")
@@ -2439,19 +2476,89 @@
     if (!a || !b) return false;
     if (a === b) return true;
     if (a.id && b.id && String(a.id) === String(b.id)) return true;
-    if (a.videoId && b.videoId && String(a.videoId) === String(b.videoId)) return true;
-    if (a.trackId && b.trackId && String(a.trackId) === String(b.trackId) && a.source === b.source) return true;
+    const va = trackRowVideoId(a);
+    const vb = trackRowVideoId(b);
+    if (va && vb && va === vb) return true;
+    if (a.trackId && b.trackId && String(a.trackId) === String(b.trackId) && (!a.source || !b.source || a.source === b.source)) return true;
     const ka = canonicalSongKey(a);
     const kb = canonicalSongKey(b);
     if (ka && kb && ka === kb) return true;
     const ta = canonicalSongTitleClient(a.title || "", a.artist || "");
     const tb = canonicalSongTitleClient(b.title || "", b.artist || "");
-    if (ta && tb && ta === tb) {
-      const aa = canonicalPrimaryArtistClient(a);
-      const ab = canonicalPrimaryArtistClient(b);
-      if (!aa || !ab || aa === ab || aa.includes(ab) || ab.includes(aa)) return true;
+    const aa = canonicalPrimaryArtistClient(a);
+    const ab = canonicalPrimaryArtistClient(b);
+    const artistMatches = (x, y) => {
+      if (!x || !y) return true;
+      if (x === y || x.includes(y) || y.includes(x)) return true;
+      const cx = x.replace(/\s+/g, "");
+      const cy = y.replace(/\s+/g, "");
+      return Boolean(cx && cy && (cx === cy || (cx.length >= 3 && cy.length >= 3 && (cx.includes(cy) || cy.includes(cx)))));
+    };
+    if (ta && tb && ta === tb && artistMatches(aa, ab)) return true;
+    if (aa && tb && tb !== ta && ab !== aa) {
+      const tbCross = canonicalSongTitleClient(b.title || "", aa);
+      if (ta && tbCross && tbCross === ta && canonicalSongTitleClient(b.title || "", "").includes(aa)) {
+        return true;
+      }
+    }
+    if (ab && ta && ta !== tb && aa !== ab) {
+      const taCross = canonicalSongTitleClient(a.title || "", ab);
+      if (tb && taCross && taCross === tb && canonicalSongTitleClient(a.title || "", "").includes(ab)) {
+        return true;
+      }
     }
     return false;
+  }
+
+  function rowPlayingEqHTML(isPlaying) {
+    return isPlaying ? `<span class="row-eq" aria-label="Playing"><i></i><i></i><i></i></span>` : "";
+  }
+
+  function isTrackMatchingCurrent(t, cur = current()) {
+    if (!t || !cur) return false;
+    return isSameSongClient(t, cur);
+  }
+
+  function syncPlayingTrackRows(rootEl = null) {
+    if (typeof document === "undefined") return;
+    const root = rootEl || (typeof viewEl !== "undefined" && viewEl) || document.getElementById("view");
+    if (!root || typeof root.querySelectorAll !== "function") return;
+    const cur = typeof current === "function" ? current() : null;
+    const isPlaying = Boolean(state && state.playing && cur);
+    const rows = root.querySelectorAll(".track-row");
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const metaEl = (row.hasAttribute("data-play") || row.hasAttribute("data-rec-play"))
+        ? row
+        : row.querySelector("[data-play], [data-rec-play]");
+      if (!metaEl) continue;
+      const rowTrack = {
+        id: metaEl.getAttribute("data-play") || metaEl.getAttribute("data-rec-play") || "",
+        videoId: metaEl.getAttribute("data-vid") || "",
+        trackId: metaEl.getAttribute("data-tid") || "",
+        source: metaEl.getAttribute("data-source") || "",
+        title: metaEl.getAttribute("data-title") || "",
+        artist: metaEl.getAttribute("data-artist") || "",
+      };
+      const isActive = Boolean(cur && isTrackMatchingCurrent(rowTrack, cur));
+      const wantEq = Boolean(isActive && isPlaying);
+      if (row.classList.contains("active") !== isActive) {
+        row.classList.toggle("active", isActive);
+      }
+      const titleEl = row.querySelector(".t-title");
+      if (!titleEl) continue;
+      const firstChild = titleEl.firstElementChild;
+      const hasEq = Boolean(firstChild && firstChild.classList && firstChild.classList.contains("row-eq"));
+      if (wantEq && !hasEq) {
+        const eq = document.createElement("span");
+        eq.className = "row-eq";
+        eq.setAttribute("aria-label", "Playing");
+        eq.innerHTML = "<i></i><i></i><i></i>";
+        titleEl.insertBefore(eq, titleEl.firstChild);
+      } else if (!wantEq && hasEq) {
+        firstChild.remove();
+      }
+    }
   }
 
   function recordSessionPlayed(t) {
@@ -2601,9 +2708,6 @@
       });
       saveFollowing();
       toast(`Following ${name}`, true, "success");
-      if (state.prefs.notifyFollows && "Notification" in window && Notification.permission === "default") {
-        Notification.requestPermission().catch(() => {});
-      }
     }
     if (typeof reRankUpcomingQueue === "function") reRankUpcomingQueue();
     renderChrome();
@@ -3462,6 +3566,7 @@
     state.index = 0;
     renderQueue();
     syncNativeNextTrack();
+    syncNativeQueue();
     toast("Queued to play next", true, "success");
   }
   function addToQueue(track) {
@@ -3479,6 +3584,7 @@
     state.queue.push(track);
     renderQueue();
     syncNativeNextTrack();
+    syncNativeQueue();
     savePlayerSession(true);
     toast("Added to queue", true, "success");
   }
@@ -3513,6 +3619,7 @@
     state.queue.push(...additions);
     renderQueue();
     syncNativeNextTrack();
+    syncNativeQueue();
     savePlayerSession(true);
     toast(`Queued ${additions.length} Smart Mood Mix songs`, true, "success");
   }
@@ -3523,15 +3630,17 @@
     if (i < state.index) state.index -= 1;
     renderQueue();
     syncNativeNextTrack();
+    syncNativeQueue();
     savePlayerSession(true);
   }
   function clearUpcoming() {
     const cur = current();
-    if (!cur) { state.queue = []; state.index = -1; renderQueue(); syncNativeNextTrack(); savePlayerSession(true); return; }
+    if (!cur) { state.queue = []; state.index = -1; renderQueue(); syncNativeNextTrack(); syncNativeQueue(); savePlayerSession(true); return; }
     state.queue = [cur];
     state.index = 0;
     renderQueue();
     syncNativeNextTrack();
+    syncNativeQueue();
     savePlayerSession(true);
     toast("Upcoming cleared", true, "success");
   }
@@ -3549,6 +3658,8 @@
       if (ni >= 0) state.index = ni;
     }
     renderQueue();
+    syncNativeNextTrack();
+    syncNativeQueue();
     savePlayerSession(true);
   }
 
@@ -3767,9 +3878,6 @@
 
   function webEnsurePermissions() {
     try {
-      if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
-        Notification.requestPermission().catch(() => {});
-      }
       if (typeof navigator !== "undefined" && navigator.storage && navigator.storage.persist) {
         navigator.storage.persist().catch(() => {});
       }
@@ -3785,7 +3893,7 @@
      save. Safe: if the user denies, playback still works — it just falls back
      to the FGS Task Manager as the OS documents. */
   // (v1.5.4) nativeEnsureNotificationPermission removed: the WebView
-  // Notification.requestPermission() prompt does NOT grant the native
+  // Web Notification prompt does NOT grant the native
   // POST_NOTIFICATIONS permission on Android (different API surface) — it
   // only produced a second, useless dialog on top of the real one asked by
   // MuchiAudioPlugin (nativeEnsureNotifyPermission → plugin check/request,
@@ -5483,13 +5591,12 @@
 
   function cardHTML(t) {
     const liked = isLiked(t);
-    const saved = isSaved(t);
     return `
       <div class="card-wrap">
       <div class="card">
         <button type="button" class="card-hit" data-open-detail="${escapeAttr(t.id)}" title="Details">
           <div class="art">
-            <img src="${escapeAttr(artUrl(t))}" alt="" loading="lazy" onerror="handleImgErr(this)"/>
+            <img src="${escapeAttr(artUrl(t))}" alt="" loading="lazy" data-err="img-err"/>
             ${sourceBadge(t.source)}
             ${liked ? `<span class="liked-dot"><span class="material-symbols-outlined filled">favorite</span></span>` : ""}
           </div>
@@ -5500,7 +5607,6 @@
           <span class="material-symbols-outlined filled">play_arrow</span>
         </button>
       </div>
-      ${(t.trackId || t.videoId || t.source === "apple" || t.source === "itunes" || t.source === "deezer") ? `<button type="button" class="card-dl ${saved ? "on" : ""}" data-dl="${escapeAttr(t.id)}" title="${saved ? "Saved offline" : "Save offline"}"><span class="material-symbols-outlined">${saved ? "download_done" : "download"}</span></button>` : ""}
       </div>`;
   }
 
@@ -5511,11 +5617,21 @@
   }
 
   function rowHTML(t, i, extra = "") {
+    const cur = current();
+    const isActiveRow = typeof isTrackMatchingCurrent === "function"
+      ? isTrackMatchingCurrent(t, cur)
+      : Boolean(cur && t && cur.id === t.id);
+    const isPlayingRow = Boolean(state.playing && isActiveRow);
+    const rowEq = typeof rowPlayingEqHTML === "function"
+      ? rowPlayingEqHTML(isPlayingRow)
+      : (isPlayingRow ? `<span class="row-eq" aria-label="Playing"><i></i><i></i><i></i></span>` : "");
+    const vidAttr = escapeAttr(typeof trackRowVideoId === "function" ? trackRowVideoId(t) : String((t && t.videoId) || ""));
+    const tidAttr = escapeAttr(String((t && t.trackId) || ""));
     return `
-      <div class="track-row ${current() && current().id === t.id ? "active" : ""}" data-play="${escapeAttr(t.id)}" data-idx="${i}" data-source="${escapeAttr(t.source || "")}" data-title="${escapeAttr(t.title || "")}" data-artist="${escapeAttr(t.artist || "")}">
-        <img src="${escapeAttr(artUrl(t))}" alt="" loading="lazy" onerror="handleImgErr(this)"/>
+      <div class="track-row ${isActiveRow ? "active" : ""}" data-play="${escapeAttr(t.id)}" data-idx="${i}" data-vid="${vidAttr}" data-tid="${tidAttr}" data-source="${escapeAttr(t.source || "")}" data-title="${escapeAttr(t.title || "")}" data-artist="${escapeAttr(t.artist || "")}">
+        <img src="${escapeAttr(artUrl(t))}" alt="" loading="lazy" data-err="img-err"/>
         <div style="min-width:0;flex:1">
-          <div class="t-title">${escapeHTML(t.title)}${explicitBadgeHTML(t)}</div>
+          <div class="t-title">${rowEq}${escapeHTML(t.title)}${explicitBadgeHTML(t)}</div>
           <div class="t-sub">${escapeHTML(t.artist)}${t.source ? ` · ${t.source === "apple" ? "iTunes" : escapeHTML(t.source)}` : ""}</div>
         </div>
         <div class="t-timer-col">
@@ -5531,16 +5647,27 @@
   function libTrackHTML(t, i, opt = {}) {
     const isDl = Boolean(opt.isDownload || opt.where === "downloads" || state.activePlaylist === "downloads" || (state.view === "library" && state.libFilter === "downloaded") || isSaved(t));
     const hasLyr = isDl && hasOfflineSyncedLyrics(t);
+    const cur = current();
+    const isActiveRow = typeof isTrackMatchingCurrent === "function"
+      ? isTrackMatchingCurrent(t, cur)
+      : Boolean(cur && t && cur.id === t.id);
+    const isPlayingRow = Boolean(state.playing && isActiveRow);
+    const rowEq = typeof rowPlayingEqHTML === "function"
+      ? rowPlayingEqHTML(isPlayingRow)
+      : (isPlayingRow ? `<span class="row-eq" aria-label="Playing"><i></i><i></i><i></i></span>` : "");
+    const vidAttr = escapeAttr(typeof trackRowVideoId === "function" ? trackRowVideoId(t) : String((t && t.videoId) || ""));
+    const tidAttr = escapeAttr(String((t && t.trackId) || ""));
     return `
-      <div class="track-row lib-track ${current() && current().id === t.id ? "active" : ""}">
-        <button type="button" class="lib-track-main" data-play="${escapeAttr(t.id)}" data-idx="${i}" data-source="${escapeAttr(t.source || "")}" data-title="${escapeAttr(t.title || "")}" data-artist="${escapeAttr(t.artist || "")}">
-          <img src="${escapeAttr(artUrl(t))}" alt="" loading="lazy" onerror="handleImgErr(this)"/>
+      <div class="track-row lib-track ${isActiveRow ? "active" : ""}">
+        <button type="button" class="lib-track-main" data-play="${escapeAttr(t.id)}" data-idx="${i}" data-vid="${vidAttr}" data-tid="${tidAttr}" data-source="${escapeAttr(t.source || "")}" data-title="${escapeAttr(t.title || "")}" data-artist="${escapeAttr(t.artist || "")}">
+          <img src="${escapeAttr(artUrl(t))}" alt="" loading="lazy" data-err="img-err"/>
           <div>
-            <div class="t-title">${escapeHTML(t.title)}${explicitBadgeHTML(t)}</div>
+            <div class="t-title">${rowEq}${escapeHTML(t.title)}${explicitBadgeHTML(t)}</div>
             <div class="t-sub">${escapeHTML(t.artist)}${hasLyr ? ` · <span class="dl-lyr-pill" title="Synced lyrics saved for offline access">Synced lyrics</span>` : ""}</div>
           </div>
         </button>
         <div class="lib-track-actions">
+          <span class="npl-dur">${t.source === "radio" ? "LIVE" : fmt(t.duration)}</span>
           <button type="button" class="row-add-btn" data-row-add="${escapeAttr(t.id)}" title="Details, artist, like & options" aria-label="Song options">
             <span class="material-symbols-outlined">add</span>
           </button>
@@ -5553,6 +5680,16 @@
             <span class="material-symbols-outlined">more_vert</span>
           </button>
         </div>
+      </div>`;
+  }
+
+  function nativePlaylistBarHTML() {
+    return `
+      <div class="native-pl-bar" aria-hidden="true">
+        <span class="native-pl-bar-title">Title</span>
+        <span class="native-pl-bar-time" title="Duration">
+          <span class="material-symbols-outlined">schedule</span>
+        </span>
       </div>`;
   }
 
@@ -7478,6 +7615,7 @@
           renderQueue();
           renderChrome();
           syncNativeNextTrack();
+          syncNativeQueue();
           savePlayerSession(true);
           if (state.queueRecs.length < 4) loadQueueRecs(true);
           return true;
@@ -7513,6 +7651,7 @@
       renderQueue();
       renderChrome();
       syncNativeNextTrack();
+      syncNativeQueue();
       savePlayerSession(true);
       return true;
     } catch {
@@ -7532,7 +7671,7 @@
       plRecs = { key: "", tracks: [], loading: false };
       return;
     }
-    const key = `${plIndex}:${p.tracks.map((t) => t.id).slice(0, 10).join("|")}`;
+    const key = `${plIndex}:${p.tracks.length}:${p.tracks.slice(-5).map((t) => t.id || t.title).join("|")}`;
     if (plRecs.key === key) return;
     plRecs = { key, tracks: [], loading: true };
     const ts = p.tracks;
@@ -7547,6 +7686,12 @@
       try {
         const rows = await fetchRelated(seed, ts.map((t) => canonicalSongKey(t)).filter(Boolean).slice(0, 25).join(","));
         raw = raw.concat(rows || []);
+      } catch {}
+    }
+    if (raw.length < 8 && seeds[0]) {
+      try {
+        const local = localRelatedTracks(seeds[0], 25);
+        if (Array.isArray(local) && local.length) raw = raw.concat(local);
       } catch {}
     }
     const out = scoreAndSequenceSpotifyStyle(seeds[0], raw, {
@@ -7616,11 +7761,52 @@
     if (wantIsRemix) return false;
     return /\b(remix|re-mix|bootleg|flip|mashup|cover|sped\s*up|slowed|reverb|nightcore|8d|bass\s*boosted|karaoke|instrumental|tribute|parody|reaction|ringtone|lullaby|8-bit|bardcore|medieval|symphony|orchestra)\b/i.test(got);
   }
+  function isCandidateTitleAcceptable(candTitle, wantTitle) {
+    const fold = (raw) =>
+      String(raw || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+    const wantCore = fold(wantTitle)
+      .replace(/\s*[\[(][^)\]]*[)\]]/g, " ")
+      .replace(/\b(?:feat\.?|ft\.?|featuring|with|official|audio|video|lyrics?|remastered|version)\b.*$/i, " ")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+    if (!wantCore) return true;
+    const gotRaw = fold(candTitle);
+    const gotFullClean = gotRaw.replace(/[^a-z0-9]+/g, " ").trim();
+    if (!gotFullClean) return true;
+    const gotCoreClean = gotRaw
+      .replace(/\s*[\[(][^)\]]*(?:feat\.?|ft\.?|featuring|with|official|audio|video|lyrics?|remaster(?:ed)?|version)[^)\]]*[)\]]/gi, " ")
+      .replace(/\b(?:feat\.?|ft\.?|featuring)\b.*$/i, " ")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+    const gotWords = new Set(`${gotFullClean} ${gotCoreClean}`.split(/\s+/).filter(Boolean));
+    const rawWords = wantCore.split(/\s+/).filter(Boolean);
+    let wantWords = rawWords.filter((w) => !/^(the|and|for|with|from)$/.test(w));
+    if (!wantWords.length) wantWords = rawWords;
+    if (!wantWords.length) return true;
+    let matched = 0;
+    for (const w of wantWords) {
+      if (w.length <= 3 ? gotWords.has(w) : (gotWords.has(w) || gotFullClean.includes(w))) {
+        matched++;
+      }
+    }
+    const required = wantWords.length <= 2 ? wantWords.length : Math.max(2, Math.ceil(wantWords.length * 0.5));
+    return matched >= required;
+  }
   function isCandidateArtistAcceptable(cand, wantTitle, wantArtist) {
     if (!cand) return false;
-    const gotText = `${cand.title || ""} ${cand.artist || ""}`.toLowerCase();
+    const gotText = `${cand.title || ""} ${cand.artist || ""}`
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
     if (isUnwantedRemixCandidateTitle(gotText, `${wantTitle || ""} ${wantArtist || ""}`)) return false;
-    const rawWantArt = String(wantArtist || "").trim().toLowerCase();
+    const rawWantArt = String(wantArtist || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim()
+      .toLowerCase();
     if (!rawWantArt || /^(youtube|unknown|various artists|artist|muchi)$/.test(rawWantArt)) return true;
     const artistParts = rawWantArt
       .replace(/\s*[\[(][^)\]]*[)\]]/g, " ")
@@ -7629,12 +7815,13 @@
       .filter((s) => s.length >= 2);
     if (!artistParts.length) return true;
     const metaClean = gotText.replace(/[^a-z0-9]+/g, " ").trim();
+    const metaWords = new Set(metaClean.split(/\s+/).filter(Boolean));
     const metaNoSpace = metaClean.replace(/\s+/g, "");
     return artistParts.some((part) => {
       const partNoSpace = part.replace(/\s+/g, "");
       if (metaClean.includes(part) || (partNoSpace && metaNoSpace.includes(partNoSpace))) return true;
-      const artToks = part.split(/\s+/).filter((w) => w.length >= 3 && !/^(the|and|band|dj|mc|lil|young)$/.test(w));
-      return artToks.length > 0 && artToks.every((w) => metaClean.includes(w));
+      const artToks = part.split(/\s+/).filter((w) => w.length >= 2 && !/^(the|and|band|dj|mc|lil|young)$/.test(w));
+      return artToks.length > 0 && artToks.every((w) => (w.length <= 3 ? metaWords.has(w) : metaClean.includes(w)));
     });
   }
   try {
@@ -7768,54 +7955,67 @@
     return true;
   }
 
-  function warmTrack(t) {
+  let nativeWarmRequestSeq = 0;
+  function nativePreloadKey(t) {
+    if (!t) return "";
+    return [
+      String(t.videoId || "").trim(),
+      String(t.title || "").trim().toLowerCase(),
+      String(artistName(t) || t.artist || "").trim().toLowerCase(),
+      String(t.isrc || "").trim().toUpperCase(),
+    ].join("|");
+  }
+
+  function warmTrack(t, nativeNextSequence = 0) {
     if (!t || t.source === "radio") return;
     const now = Date.now();
     if (t._warmedAt && now - t._warmedAt < 45000) return;
     t._warmedAt = now;
     t._gaplessWarmAt = now;
-    const NP = nativePlayer();
-    if (IS_NATIVE && NP && typeof NP.preload === "function" && (t.videoId || t.title) && !t._nativePreloaded) {
-      t._nativePreloaded = true;
-      const cands = Array.isArray(t._ytCandidates) ? t._ytCandidates.slice(0, 5).join(",") : "";
-      NP.preload({
-        videoId: String(t.videoId || ""),
-        candidates: cands,
-        title: String(t.title || ""),
-        artist: String(artistName(t) || t.artist || ""),
-        isrc: String(t.isrc || ""),
-      }).catch(() => {});
-    }
+    const warmRequestSeq = ++nativeWarmRequestSeq;
+    t._nativeWarmRequestSeq = warmRequestSeq;
+    const isCurrentWarmRequest = () =>
+      t._nativeWarmRequestSeq === warmRequestSeq &&
+      (!nativeNextSequence || (nativeNextSequence === nativeNextSyncSeq && nativeNextTrackRef === t));
+    const preloadNative = (tr) => {
+      if (!isCurrentWarmRequest()) return;
+      const NP = nativePlayer();
+      if (!IS_NATIVE || !NP || typeof NP.preload !== "function" || !(tr.videoId || tr.title)) return;
+      const preloadKey = nativePreloadKey(tr);
+      if (tr._nativePreloaded && tr._nativePreloadKey === preloadKey) return;
+      tr._nativePreloaded = true;
+      tr._nativePreloadKey = preloadKey;
+      const cands = Array.isArray(tr._ytCandidates) ? tr._ytCandidates.slice(0, 5).join(",") : "";
+      try {
+        Promise.resolve(NP.preload({
+          videoId: String(tr.videoId || ""),
+          candidates: cands,
+          title: String(tr.title || ""),
+          artist: String(artistName(tr) || tr.artist || ""),
+          isrc: String(tr.isrc || ""),
+        })).catch(() => {});
+      } catch {}
+    };
+    preloadNative(t);
     const warmResolved = (tr) => {
-      if (!tr) return;
-      const NP2 = nativePlayer();
-      if (IS_NATIVE && NP2 && typeof NP2.preload === "function") {
-        if ((tr.videoId || tr.title) && !tr._nativePreloaded) {
-          tr._nativePreloaded = true;
-          const cands = Array.isArray(tr._ytCandidates) ? tr._ytCandidates.slice(0, 5).join(",") : "";
-          NP2.preload({
-            videoId: String(tr.videoId || ""),
-            candidates: cands,
-            title: String(tr.title || ""),
-            artist: String(artistName(tr) || tr.artist || ""),
-            isrc: String(tr.isrc || ""),
-          }).catch(() => {});
-        }
-      }
+      if (!tr || !isCurrentWarmRequest()) return;
+      preloadNative(tr);
       if ((tr.videoId || tr.title) && !tr.streamUrl) {
-        getWarmStream(tr.videoId || "", tr.title || "", artistName(tr) || tr.artist || "", tr._ytCandidates || [], 5000, true, tr.isrc || "").then((res) => {
+        Promise.resolve(getWarmStream(tr.videoId || "", tr.title || "", artistName(tr) || tr.artist || "", tr._ytCandidates || [], 5000, true, tr.isrc || "")).then((res) => {
+          if (!isCurrentWarmRequest()) return;
           if (res && res.url && !res.isPreview && (!IS_NATIVE || tr.source === "audius" || (res.source !== "soundcloud" && res.source !== "audius" && !/sndcdn\.com|audius\.co/i.test(res.url)))) {
             tr.streamUrl = res.url.startsWith("/") ? API_BASE + res.url : res.url;
             tr._isPreviewStream = false;
             if (res.videoId && !tr.videoId) tr.videoId = res.videoId;
             if (res.duration && !tr.duration) tr.duration = Number(res.duration);
-            syncNativeNextTrack();
           }
         }).catch(() => {});
       }
     };
     if (!t.videoId && !t.streamUrl && !t.url && t.source !== "audius") {
-      resolveYouTubePlay(t).then(() => warmResolved(t)).catch(() => {});
+      Promise.resolve(resolveYouTubePlay(t)).then(() => {
+        if (isCurrentWarmRequest()) warmResolved(t);
+      }).catch(() => {});
     } else {
       warmResolved(t);
     }
@@ -8079,9 +8279,18 @@
     }
 
     const rawValidRows = (Array.isArray(rows) ? rows : []).filter((x) => x && (x.videoId || x.streamUrl));
+    const titleMatchedRows = rawValidRows.filter((x) => isCandidateTitleAcceptable(x.title, t.title));
+    const titleAndArtistMatchedRows = titleMatchedRows.filter((x) => isCandidateArtistAcceptable(x, t.title, artistName(t) || t.artist));
+    const titleNonRemixRows = titleMatchedRows.filter((x) => !isUnwantedRemixCandidateTitle(`${x.title || ""} ${x.artist || ""}`, t.title));
     const artistMatchedRows = rawValidRows.filter((x) => isCandidateArtistAcceptable(x, t.title, artistName(t) || t.artist));
     const nonRemixRows = rawValidRows.filter((x) => !isUnwantedRemixCandidateTitle(`${x.title || ""} ${x.artist || ""}`, t.title));
-    const validRows = artistMatchedRows.length ? artistMatchedRows : (nonRemixRows.length ? nonRemixRows : rawValidRows);
+    const validRows = titleAndArtistMatchedRows.length
+      ? titleAndArtistMatchedRows
+      : (titleNonRemixRows.length
+          ? titleNonRemixRows
+          : (artistMatchedRows.length
+              ? artistMatchedRows
+              : (nonRemixRows.length ? nonRemixRows : rawValidRows)));
     const blockedSet = t._blockedVideoIds instanceof Set ? t._blockedVideoIds : new Set();
     const candidates = validRows.map((x) => x.videoId).filter((vid) => vid && !blockedSet.has(vid));
     if (candidates.length) {
@@ -8171,6 +8380,11 @@
       t._nativeOnDeviceVid = "";
       t._nativeYtFallbackTried = false;
       t._nativeFallbackTried = false;
+      t._nativeFallbackExhausted = false;
+      t._nativeFallbackInFlight = false;
+      t._nativeAttemptCount = 0;
+      t._nativeLastRoute = "";
+      t._nativeLastUrl = "";
       t._webYtFallbackTried = false;
       if (t._isPreviewStream) {
         t.streamUrl = "";
@@ -8219,6 +8433,7 @@
     while (state.index + 1 < state.queue.length && isSameSongClient(state.queue[state.index + 1], t)) {
       state.queue.splice(state.index + 1, 1);
     }
+    if (IS_NATIVE) syncNativeQueue();
     stopTimer();
 
     // Check Native App Audio Cache synchronously so replaying a cached song in the
@@ -8288,18 +8503,26 @@
         !t.videoId && !t.streamUrl && !t.url &&
         t.source !== "audius" && t.source !== "radio";
       if (needsResolve) {
-        renderBufferState(true);
         if (t.title) {
           getWarmStream(t.videoId || "", t.title || "", artistName(t) || t.artist || "", t._ytCandidates || [], 3000, true, t.isrc || "").catch(() => {});
         }
-        try {
-          await resolveYouTubePlay(t);
-        } catch (resErr) {
-          if (!useNativeAudioPipe || !t.title) throw resErr;
-        } finally {
-          if (gen === playGen) {
-            renderBufferState(false);
-            renderChrome();
+        if (useNativeAudioPipe && t.title) {
+          resolveYouTubePlay(t)
+            .then(() => {
+              if (gen === playGen && current() === t && typeof syncPlayingTrackRows === "function") {
+                syncPlayingTrackRows();
+              }
+            })
+            .catch(() => {});
+        } else {
+          renderBufferState(true);
+          try {
+            await resolveYouTubePlay(t);
+          } finally {
+            if (gen === playGen) {
+              renderBufferState(false);
+              renderChrome();
+            }
           }
         }
       }
@@ -8318,13 +8541,10 @@
           try {
             if (!t.videoId) await resolveYouTubePlay(t);
             if (gen !== playGen) return;
-            if (IS_NATIVE) {
-              // On native mobile (Android/iOS), never fall back to YouTube iframe video player!
-              // Iframe video stops when app is backgrounded or screen locked. Always play through native audio service.
+            if (IS_NATIVE && nativePlayer() && !state.showVideo) {
               const okFallback = await playFallbackAudioForTrack(t);
               if (!okFallback) {
-                t._playingViaAudio = true;
-                await playAudio(t);
+                throw new Error("Native audio unavailable");
               }
             } else if (!state.showVideo) {
               const okFallback = await playFallbackAudioForTrack(t);
@@ -8341,12 +8561,10 @@
             }
           } catch (ytErr) {
             if (gen !== playGen) return;
+            if (IS_NATIVE && nativePlayer() && !state.showVideo) throw ytErr;
             const okFallback = await playFallbackAudioForTrack(t);
             if (!okFallback) {
-              if (IS_NATIVE) {
-                t._playingViaAudio = true;
-                await playAudio(t);
-              } else if (t.videoId) {
+              if (t.videoId) {
                 try {
                   await playYouTube(t, reset);
                 } catch {
@@ -8379,8 +8597,11 @@
           if (remainingUpcoming <= 2 && t.source !== "radio") {
             fillRelatedQueue(t);
           }
-          if (state.index + 1 < state.queue.length) {
+          if (!IS_NATIVE && state.index + 1 < state.queue.length) {
             warmTrack(state.queue[state.index + 1]);
+          }
+          if (state.index + 2 < state.queue.length) {
+            warmTrack(state.queue[state.index + 2]);
           }
           syncNativeNextTrack();
         };
@@ -8400,6 +8621,7 @@
       renderChrome();
       updateProgress();
       syncNativeNextTrack();
+      syncNativeQueue();
     } catch (err) {
       if (err && (err.name === "AbortError" || String(err.message || "").includes("interrupted"))) {
         return;
@@ -8444,6 +8666,7 @@
   // Try to play a YouTube track through the native audio pipeline connected to Cloudflare backend
   async function playYtWithAudio(t, reset) {
     if (!t || (!t.videoId && !t.title)) return false;
+    if (t._nativeFallbackExhausted) return false;
     if (!IS_NATIVE || !nativePlayer()) return false;
     if (state.prefs.ytAudio === false) return false;
     if (state.showVideo) return false;
@@ -8464,12 +8687,21 @@
     if (!resolvedStream) {
       try {
         const syncWarm = getSyncWarmStream(t.videoId || "", t.title || "", artistName(t) || t.artist || "", t.isrc || "");
-        const warmTimeout = (IS_NATIVE && nativePlayer()) ? 450 : 3000;
-        const warm = syncWarm || await getWarmStream(t.videoId || "", t.title || "", artistName(t) || t.artist || "", t._ytCandidates || [], warmTimeout, true, t.isrc || "");
-        if (warm && warm.url && !warm.isPreview && !isOneMinuteCappedStreamUrl(warm.url) && (t.source === "audius" || (warm.source !== "soundcloud" && warm.source !== "audius" && !/sndcdn\.com|audius\.co/i.test(warm.url)))) {
-          resolvedStream = warm.url.startsWith("/") ? API_BASE + warm.url : warm.url;
-          if (warm.videoId && !t.videoId) t.videoId = warm.videoId;
-          if (warm.duration && !dur) dur = Number(warm.duration);
+        if (syncWarm && syncWarm.url && !syncWarm.isPreview && !isOneMinuteCappedStreamUrl(syncWarm.url) && (t.source === "audius" || (syncWarm.source !== "soundcloud" && syncWarm.source !== "audius" && !/sndcdn\.com|audius\.co/i.test(syncWarm.url)))) {
+          resolvedStream = syncWarm.url.startsWith("/") ? API_BASE + syncWarm.url : syncWarm.url;
+          if (syncWarm.videoId && !t.videoId) t.videoId = syncWarm.videoId;
+          if (syncWarm.duration && !dur) dur = Number(syncWarm.duration);
+        } else if (IS_NATIVE && nativePlayer()) {
+          if (!(t._fromNativeAppCache && t.videoId)) {
+            getWarmStream(t.videoId || "", t.title || "", artistName(t) || t.artist || "", t._ytCandidates || [], 3000, true, t.isrc || "").catch(() => {});
+          }
+        } else {
+          const warm = await getWarmStream(t.videoId || "", t.title || "", artistName(t) || t.artist || "", t._ytCandidates || [], 3000, true, t.isrc || "");
+          if (warm && warm.url && !warm.isPreview && !isOneMinuteCappedStreamUrl(warm.url) && (t.source === "audius" || (warm.source !== "soundcloud" && warm.source !== "audius" && !/sndcdn\.com|audius\.co/i.test(warm.url)))) {
+            resolvedStream = warm.url.startsWith("/") ? API_BASE + warm.url : warm.url;
+            if (warm.videoId && !t.videoId) t.videoId = warm.videoId;
+            if (warm.duration && !dur) dur = Number(warm.duration);
+          }
         }
       } catch {}
     }
@@ -8709,6 +8941,9 @@
     if (/^yt:/i.test(url)) {
       t.streamUrl = "";
       throw new Error("Native YouTube stream unavailable on web");
+    }
+    if (IS_NATIVE && nativePlayer() && !state.showVideo && !/^blob:/i.test(url)) {
+      throw new Error("Native audio sink required");
     }
     await playAudioWeb(url);
   }
@@ -9616,20 +9851,18 @@
       if (nextT && (nextT.videoId || nextT.title) && !nextT.streamUrl && !nextT._resolving && (!nextT._gaplessWarmAt || nowWarm - nextT._gaplessWarmAt > 60000) && nextT.source !== "audius" && nextT.source !== "radio") {
         nextT._gaplessWarmAt = nowWarm;
         nextT._resolving = true;
-        const NP = nativePlayer();
-        if (IS_NATIVE && NP && typeof NP.preload === "function" && !nextT._nativePreloaded) {
-          nextT._nativePreloaded = true;
-          const cands = Array.isArray(nextT._ytCandidates) ? nextT._ytCandidates.slice(0, 5).join(",") : "";
-          NP.preload({
-            videoId: String(nextT.videoId || ""),
-            candidates: cands,
-            title: String(nextT.title || ""),
-            artist: String(artistName(nextT) || nextT.artist || ""),
-            isrc: String(nextT.isrc || ""),
-          }).catch(() => {});
-        }
+        const nativeWarmSeqAtStart = nativeNextSyncSeq;
+        const nativeWarmTrackAtStart = nativeNextTrackRef;
+        const stillCurrentNativeNext = () =>
+          nativeWarmSeqAtStart <= 0 ||
+          (nativeWarmSeqAtStart === nativeNextSyncSeq && nativeWarmTrackAtStart === nativeNextTrackRef && nativeWarmTrackAtStart === nextT);
         const warmNextStream = () => {
-          getWarmStream(nextT.videoId || "", nextT.title || "", artistName(nextT) || nextT.artist || "", nextT._ytCandidates || [], 8000, false, nextT.isrc || "").then((res) => {
+          if (!stillCurrentNativeNext()) {
+            nextT._resolving = false;
+            return;
+          }
+          Promise.resolve(getWarmStream(nextT.videoId || "", nextT.title || "", artistName(nextT) || nextT.artist || "", nextT._ytCandidates || [], 8000, false, nextT.isrc || "")).then((res) => {
+            if (!stillCurrentNativeNext()) return;
             if (res && res.url && !res.isPreview) {
               const fullUrl = res.url.startsWith("/") ? API_BASE + res.url : res.url;
               nextT.streamUrl = fullUrl;
@@ -9644,20 +9877,9 @@
           }).catch(() => {}).finally(() => { nextT._resolving = false; });
         };
         if (!nextT.videoId && (nextT.source === "apple" || nextT.source === "deezer" || nextT.source === "itunes")) {
-          resolveYouTubePlay(nextT).then(() => {
-            const NP2 = nativePlayer();
-            if (IS_NATIVE && NP2 && typeof NP2.preload === "function" && nextT.videoId) {
-              const cands2 = Array.isArray(nextT._ytCandidates) ? nextT._ytCandidates.slice(0, 5).join(",") : "";
-              NP2.preload({
-                videoId: String(nextT.videoId),
-                candidates: cands2,
-                title: String(nextT.title || ""),
-                artist: String(artistName(nextT) || nextT.artist || ""),
-                isrc: String(nextT.isrc || ""),
-              }).catch(() => {});
-            }
-            warmNextStream();
-          }).catch(() => { warmNextStream(); });
+          Promise.resolve(resolveYouTubePlay(nextT)).then(() => {
+            if (stillCurrentNativeNext()) warmNextStream(); else nextT._resolving = false;
+          }).catch(() => { if (stillCurrentNativeNext()) warmNextStream(); else nextT._resolving = false; });
         } else {
           warmNextStream();
         }
@@ -9673,24 +9895,50 @@
     // When screen is off and native service owns playback, skip redundant DOM/UI work after preloading next track
     if (document.hidden && npActive) return;
     if (document.hidden) return;
+    const lastUi = updateProgress._last || (updateProgress._last = {});
     const seek = $("seek");
     const activeScrub = Boolean(isSeekingUi);
-    if (!activeScrub && $("curTime")) {
-      $("curTime").textContent = fmt(p);
+    const curStr = fmt(p);
+    const curTrack = current();
+    const durStr = curTrack && curTrack.source === "radio" ? "LIVE" : fmt(d);
+    if (!activeScrub && curStr !== lastUi.curStr) {
+      const curEl = $("curTime");
+      if (curEl) {
+        curEl.textContent = curStr;
+        lastUi.curStr = curStr;
+      }
     }
-    if ($("durTime")) {
-      $("durTime").textContent = current() && current().source === "radio" ? "LIVE" : fmt(d);
+    if (durStr !== lastUi.durStr) {
+      const durEl = $("durTime");
+      if (durEl) {
+        durEl.textContent = durStr;
+        lastUi.durStr = durStr;
+      }
     }
-    if (!npIsSeeking) {
-      const npCur = $("npCurTime");
-      if (npCur) npCur.textContent = fmt(p);
-      const npDur = $("npDurTime");
-      if (npDur) npDur.textContent = current() && current().source === "radio" ? "LIVE" : fmt(d);
-      const npSeek = $("npSeek");
-      if (npSeek) {
-        const npSeekValue = d > 0 ? Math.max(0, Math.min(1000, Math.round((p / d) * 1000))) : 0;
-        npSeek.value = npSeekValue;
-        npSeek.style.setProperty("--seek-pct", `${(npSeekValue / 10).toFixed(1)}%`);
+    const npModalEl = $("nativePlayerModal");
+    if (!npIsSeeking && npModalEl && !npModalEl.hidden) {
+      if (curStr !== lastUi.npCurStr) {
+        const npCur = $("npCurTime");
+        if (npCur) {
+          npCur.textContent = curStr;
+          lastUi.npCurStr = curStr;
+        }
+      }
+      if (durStr !== lastUi.npDurStr) {
+        const npDur = $("npDurTime");
+        if (npDur) {
+          npDur.textContent = durStr;
+          lastUi.npDurStr = durStr;
+        }
+      }
+      const npSeekValue = d > 0 ? Math.max(0, Math.min(1000, Math.round((p / d) * 1000))) : 0;
+      if (npSeekValue !== lastUi.npSeekValue) {
+        const npSeek = $("npSeek");
+        if (npSeek) {
+          npSeek.value = npSeekValue;
+          npSeek.style.setProperty("--seek-pct", `${(npSeekValue / 10).toFixed(1)}%`);
+          lastUi.npSeekValue = npSeekValue;
+        }
       }
     }
     if (seek) {
@@ -9699,14 +9947,19 @@
         seekCur = -1; seekTgt = -1;
         if (seekRaf) { cancelAnimationFrame(seekRaf); seekRaf = 0; }
       } else if (cheapPhone() || prefersReducedMotion() || isBatterySaver()) {
-        seek.value = tv;
+        if (tv !== lastUi.seekTv) {
+          seek.value = tv;
+          lastUi.seekTv = tv;
+        }
       } else {
         seekTgt = tv;
         if (seekCur < 0) seekCur = Number(seek.value) || 0;
         if (!seekRaf) seekRaf = requestAnimationFrame(seekTick);
       }
     }
-    drawSeekWave();
+    if (!document.body.classList.contains("native-player-open")) {
+      drawSeekWave();
+    }
     highlightLyric(p);
   }
   let msPosTick = 0;
@@ -10042,6 +10295,8 @@
   let npPendingSeek = null;
   let npSeekRequestSeq = 0;
   let npPermAsked = false; // one-time native notification permission ask
+  let nativeNextSyncSeq = 0;
+  let nativeNextTrackRef = null;
   function nativeEnsureNotifyPermission() {
     const NP = nativePlayer();
     if (!NP) {
@@ -10072,6 +10327,7 @@
       NP.requestPermissions().catch(() => {});
     }
   }
+  const NATIVE_MAX_ATTEMPTS = 3;
   function nativePlayer() {
     if (!IS_NATIVE || !window.Capacitor || !window.Capacitor.Plugins) return null;
     try {
@@ -10079,6 +10335,32 @@
       if (p !== "android" && p !== "ios") return null;
       return window.Capacitor.Plugins.MuchiAudio || null;
     } catch { return null; }
+  }
+  function nativeRouteForUrl(url) {
+    const s = String(url || "");
+    if (/^file:\/\//i.test(s) || /^content:\/\//i.test(s)) return "local";
+    if (/^yt:/i.test(s)) return "identifier";
+    if (/^https?:\/\//i.test(s)) return "stream";
+    return "other";
+  }
+  function nativeNetworkOffline() {
+    return Boolean(
+      state.offlineMode ||
+      state.isNetworkOffline ||
+      (typeof navigator !== "undefined" && navigator.onLine === false)
+    );
+  }
+  function nativeResolvedStreamCandidate(t) {
+    if (!t) return "";
+    const lastUrl = String(t._nativeLastUrl || "");
+    for (const raw of [t.streamUrl, t.url]) {
+      let candidate = String(raw || "");
+      if (candidate.startsWith("/")) candidate = API_BASE + candidate;
+      if (!/^https?:\/\//i.test(candidate) || candidate === lastUrl) continue;
+      if (t._isPreviewStream || isOneMinuteCappedStreamUrl(candidate) || isUnwantedRemixStreamUrl(candidate, t.source)) continue;
+      return candidate;
+    }
+    return "";
   }
   function npAction(action, extra) {
     const o = { action };
@@ -10119,6 +10401,19 @@
   function nativePlayTrack(url, title, artist, artwork, durationSec, videoId = "", candidates = "", startPosSec = 0, isrc = "") {
     const NP = nativePlayer();
     if (!NP) return false;
+    const cur = current();
+    if (cur) {
+      if (cur._nativeFallbackExhausted) return false;
+      const attempts = Number(cur._nativeAttemptCount) || 0;
+      if (attempts >= NATIVE_MAX_ATTEMPTS) {
+        cur._nativeFallbackExhausted = true;
+        return false;
+      }
+      cur._nativeAttemptCount = attempts + 1;
+      cur._nativeLastRoute = nativeRouteForUrl(url);
+      cur._nativeLastUrl = String(url || "");
+      cur._nativeFallbackInFlight = false;
+    }
     // Native is the sink being kept; stop WebView/YouTube before submitting play.
     stopOthers("native");
     nativeEnsureNotifyPermission();
@@ -10139,31 +10434,35 @@
     npCmdUntil = Date.now() + 4500;
     npSeekGuardUntil = initPos > 0 ? Date.now() + 2500 : 0;
     npPendingSeek = null;
-    NP.play({
-      url: String(url),
-      videoId: String(videoId || ""),
-      candidates: String(candidates || ""),
-      isrc: String(isrc || ""),
-      title: String(title || "Muchi"),
-      artist: String(artist || ""),
-      artwork: String(artwork || ""),
-      duration: Math.round(resolvedDur * 1000),
-      position: Math.round(initPos * 1000),
-      volume: Number(state.volume ?? 100),
-      normalize: Boolean(state.prefs.normalize),
-      speed: Number(state.prefs.speed || 1),
-      spatial: String(spatialMode() || "phone"),
-    }).catch(async () => {
-      // Native playback failed — release the native sink before falling back
-      // to WebView audio or YouTube so the failed route cannot keep playing.
+    const handleNativeStartFailure = async () => {
+      const failedPos = npSeenPlaying ? Math.max(npPos || 0, _pendingSeek || 0) : 0;
       await nativeStopPlayback();
-      if (!/^yt:/i.test(String(url))) {
-        playAudioWeb(url);
-      } else {
-        const cur = current();
-        if (cur && cur.videoId) playYouTube(cur).catch(() => {});
+      const failedCur = current();
+      if (failedCur) {
+        nativeHandleControls({ message: "error", position: Math.round(failedPos * 1000) });
+      } else if (!IS_NATIVE && !/^yt:/i.test(String(url))) {
+        await playAudioWeb(url);
       }
-    });
+    };
+    try {
+      Promise.resolve(NP.play({
+        url: String(url),
+        videoId: String(videoId || ""),
+        candidates: String(candidates || ""),
+        isrc: String(isrc || ""),
+        title: String(title || "Muchi"),
+        artist: String(artist || ""),
+        artwork: String(artwork || ""),
+        duration: Math.round(resolvedDur * 1000),
+        position: Math.round(initPos * 1000),
+        volume: Number(state.volume ?? 100),
+        normalize: Boolean(state.prefs.normalize),
+        speed: Number(state.prefs.speed || 1),
+        spatial: String(spatialMode() || "phone"),
+      })).catch(handleNativeStartFailure);
+    } catch {
+      handleNativeStartFailure();
+    }
     return true;
   }
   function nativePausePlayback() {
@@ -10217,12 +10516,19 @@
     return true;
   }
 
+  function nextNativeNextSyncSequence() {
+    nativeNextSyncSeq += 1;
+    return nativeNextSyncSeq;
+  }
+
   function syncNativeNextTrack() {
     if (!IS_NATIVE) return;
     const NP = nativePlayer();
     if (!NP || typeof NP.setNextTrack !== "function") return;
+    const syncSeq = nextNativeNextSyncSequence();
+    nativeNextTrackRef = null;
     if (!state.queue || !state.queue.length) {
-      NP.setNextTrack({ url: "", videoId: "", title: "", artist: "" }).catch(() => {});
+      NP.setNextTrack({ url: "", videoId: "", title: "", artist: "", sequence: syncSeq, preload: false }).catch(() => {});
       return;
     }
     let nextIdx = -1;
@@ -10248,12 +10554,19 @@
     }
 
     if (nextIdx === -1 || !state.queue[nextIdx]) {
-      NP.setNextTrack({ url: "", videoId: "", title: "", artist: "" }).catch(() => {});
+      NP.setNextTrack({ url: "", videoId: "", title: "", artist: "", sequence: syncSeq, preload: false }).catch(() => {});
       return;
     }
 
     const nt = state.queue[nextIdx];
-    warmTrack(nt);
+    nativeNextTrackRef = nt;
+    const preloadKey = nativePreloadKey(nt);
+    warmTrack(nt, syncSeq);
+    const nativePreloadAlreadyRequested = Boolean(nt._nativePreloaded && nt._nativePreloadKey === preloadKey);
+    if (!nativePreloadAlreadyRequested && preloadKey) {
+      nt._nativePreloaded = true;
+      nt._nativePreloadKey = preloadKey;
+    }
 
     const cands = Array.isArray(nt._ytCandidates) ? nt._ytCandidates.slice(0, 5).join(",") : "";
     let nextUrl = (nt.streamUrl && !nt._isPreviewStream) ? (nt.streamUrl.startsWith("/") ? API_BASE + nt.streamUrl : nt.streamUrl) : "";
@@ -10273,7 +10586,195 @@
       artist: String(artistName(nt) || nt.artist || ""),
       artwork: String(absArt(nt) || ""),
       duration: Math.round((Number(nt.duration) || 0) * 1000),
+      sequence: syncSeq,
+      preload: !nativePreloadAlreadyRequested,
     }).catch(() => {});
+  }
+
+  let nativeQueueActive = false;
+  let nativeAppliedStateVersion = 0;
+  let nativeQueueSyncSeq = 0;
+  function serializeTrackForNative(t) {
+    if (!t || typeof t !== "object") return null;
+    const cands = Array.isArray(t._ytCandidates)
+      ? t._ytCandidates.slice(0, 5).map((v) => String(v || "").trim()).filter(Boolean).join(",")
+      : String(t.candidates || "");
+    let streamUrl = (t.streamUrl && !t._isPreviewStream && !/^blob:/i.test(String(t.streamUrl)))
+      ? (t.streamUrl.startsWith("/") ? API_BASE + t.streamUrl : t.streamUrl)
+      : "";
+    if (streamUrl && (isOneMinuteCappedStreamUrl(streamUrl) || isUnwantedRemixStreamUrl(streamUrl, t.source))) {
+      streamUrl = "";
+    }
+    if (!streamUrl && t.source === "audius" && t.trackId) {
+      streamUrl = `https://discoveryprovider.audius.co/v1/tracks/${encodeURIComponent(t.trackId)}/stream?app_name=MUCHI`;
+    }
+    const art = absArt(t) || String(t.artwork || "");
+    return {
+      id: String(t.id || trackKey(t) || ""),
+      title: String(t.title || "Muchi"),
+      artist: String(artistName(t) || t.artist || ""),
+      artwork: String(art || ""),
+      videoId: String(t.videoId || ""),
+      candidates: cands,
+      isrc: String(t.isrc || ""),
+      source: String(t.source || ""),
+      url: String(streamUrl || (t.url && !/^blob:/i.test(t.url) ? (t.url.startsWith("/") ? API_BASE + t.url : t.url) : "")),
+      trackId: String(t.trackId || ""),
+      stationId: String(t.stationId || ""),
+      duration: Math.max(0, Math.round(Number(t.duration) || 0)),
+      durationMs: Math.max(0, Math.round((Number(t.duration) || 0) * 1000)),
+    };
+  }
+  function syncNativeQueue() {
+    if (!IS_NATIVE) return;
+    const NP = nativePlayer();
+    if (!NP || typeof NP.setQueue !== "function") return;
+    const seq = ++nativeQueueSyncSeq;
+    const tracks = Array.isArray(state.queue)
+      ? state.queue.slice(0, 150).map(serializeTrackForNative).filter(Boolean)
+      : [];
+    const idx = (state.index >= 0 && state.index < tracks.length) ? state.index : 0;
+    nativeQueueActive = tracks.length > 0;
+    try {
+      Promise.resolve(NP.setQueue({
+        tracks,
+        index: idx,
+        shuffle: Boolean(state.shuffle),
+        repeat: String(state.repeat || "off"),
+        sequence: seq,
+      })).catch(() => {});
+    } catch {}
+  }
+  function syncNativeQueuePrefs() {
+    if (!IS_NATIVE) return;
+    const NP = nativePlayer();
+    if (!NP || typeof NP.updateQueuePrefs !== "function") return;
+    try {
+      Promise.resolve(NP.updateQueuePrefs({
+        shuffle: Boolean(state.shuffle),
+        repeat: String(state.repeat || "off"),
+      })).catch(() => {});
+    } catch {}
+  }
+  function trackFromNativeSnapshot(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const durSec = Number(raw.duration) > 0
+      ? Math.round(Number(raw.duration))
+      : (Number(raw.durationMs) > 0 ? Math.round(Number(raw.durationMs) / 1000) : 0);
+    const id = String(raw.id || (raw.videoId ? `yt:${raw.videoId}` : (raw.trackId ? `au:${raw.trackId}` : `${raw.title || ""}:${raw.artist || ""}`)));
+    return {
+      id,
+      title: String(raw.title || "Muchi"),
+      artist: String(raw.artist || ""),
+      artwork: String(raw.artwork || "/cover-default.jpg"),
+      videoId: String(raw.videoId || ""),
+      _ytCandidates: typeof raw.candidates === "string" && raw.candidates
+        ? raw.candidates.split(",").map((s) => s.trim()).filter(Boolean)
+        : (Array.isArray(raw.candidates) ? raw.candidates : []),
+      isrc: String(raw.isrc || ""),
+      source: String(raw.source || "youtube"),
+      streamUrl: raw.url && !/^yt:/i.test(String(raw.url)) ? String(raw.url) : "",
+      trackId: String(raw.trackId || ""),
+      stationId: String(raw.stationId || ""),
+      duration: durSec,
+      _playingViaAudio: true,
+    };
+  }
+  function applyNativeStateSnapshot(snap, forceHydrate = false) {
+    if (!snap || typeof snap !== "object") return false;
+    const ver = Number(snap.version) || 0;
+    if (!forceHydrate && ver > 0 && ver < nativeAppliedStateVersion) return false;
+    if (ver > 0) nativeAppliedStateVersion = ver;
+    const rawQueue = Array.isArray(snap.queue) ? snap.queue : [];
+    const mappedQueue = rawQueue.map(trackFromNativeSnapshot).filter(Boolean);
+    const snapActive = Boolean(snap.active);
+    const snapPlaying = Boolean(snap.playing);
+    if (!snapActive && !mappedQueue.length && !snap.currentTrack) return false;
+
+    const prevCur = current();
+    if (mappedQueue.length > 0) {
+      const existingByKey = new Map();
+      for (const q of (state.queue || [])) {
+        if (q) existingByKey.set(canonicalSongKey(q) || String(q.id || ""), q);
+      }
+      state.queue = mappedQueue.map((mt) => {
+        const k = canonicalSongKey(mt) || String(mt.id || "");
+        const prev = existingByKey.get(k);
+        if (prev) {
+          return {
+            ...prev,
+            videoId: mt.videoId || prev.videoId || "",
+            artwork: (prev.artwork && prev.artwork !== "/cover-default.jpg") ? prev.artwork : mt.artwork,
+            duration: mt.duration || prev.duration || 0,
+            isrc: mt.isrc || prev.isrc || "",
+            _playingViaAudio: true,
+          };
+        }
+        return mt;
+      });
+      const nextIdx = Number(snap.index);
+      state.index = (nextIdx >= 0 && nextIdx < state.queue.length) ? nextIdx : 0;
+      nativeQueueActive = true;
+    } else if (snap.currentTrack) {
+      const single = trackFromNativeSnapshot(snap.currentTrack);
+      if (single) {
+        const foundIdx = (state.queue || []).findIndex((q) => isSameSongClient(q, single));
+        if (foundIdx >= 0) {
+          state.index = foundIdx;
+        } else {
+          state.queue = [single];
+          state.index = 0;
+        }
+      }
+    }
+    if (typeof snap.shuffle === "boolean") state.shuffle = snap.shuffle;
+    if (snap.repeat === "off" || snap.repeat === "all" || snap.repeat === "one") {
+      state.repeat = snap.repeat;
+    }
+
+    const newCur = current();
+    const trackChanged = !prevCur || !newCur || !isSameSongClient(prevCur, newCur);
+    if (newCur) {
+      newCur._playingViaAudio = true;
+      state.playerReady = true;
+      if (trackChanged || forceHydrate) {
+        loadLyrics(newCur);
+      }
+    }
+    const posSec = Math.max(0, (Number(snap.positionMs) || 0) / 1000);
+    const durSec = Math.max(0, (Number(snap.durationMs) || 0) / 1000);
+    npActive = snapActive || snapPlaying;
+    npPlaying = snapPlaying;
+    npSeenPlaying = npSeenPlaying || snapPlaying || posSec > 0;
+    npPos = posSec;
+    npPosAt = snapPlaying ? performance.now() : 0;
+    if (durSec > 0) npDur = durSec;
+    state.playing = snapPlaying;
+    setWantPlay(snapPlaying);
+    showEl($("eqBars"), snapPlaying);
+    if (snapPlaying && !state.timer) startTimer();
+    else if (!snapPlaying) stopTimer();
+    if (typeof updateMediaSession === "function") updateMediaSession();
+    renderChrome();
+    renderQueue();
+    updateProgress();
+    if (state.view === "now" || (isNativeApp() && $("nativePlayerModal") && $("nativePlayerModal").classList.contains("open"))) {
+      if (state.view === "now") render();
+      if (typeof syncNativePlayerUI === "function") syncNativePlayerUI();
+    }
+    savePlayerSession(true);
+    return true;
+  }
+  async function hydrateFromNativeSnapshot() {
+    if (!IS_NATIVE) return false;
+    const NP = nativePlayer();
+    if (!NP || typeof NP.getPlaybackSnapshot !== "function") return false;
+    try {
+      const snap = await NP.getPlaybackSnapshot();
+      return applyNativeStateSnapshot(snap, true);
+    } catch {
+      return false;
+    }
   }
 
   function handleNativeAutoAdvance() {
@@ -10333,6 +10834,7 @@
   // reliable enough to be the real sink for every track.
   function nativeHandleControls(action) {
     if (!action) return;
+    const NP = nativePlayer();
     const msg = action.message || action.action || action;
     if (msg === "music-controls-play" || msg === "play") {
       if (npActive) {
@@ -10386,7 +10888,11 @@
     } else if (msg === "music-controls-next" || msg === "next") {
       next(true);
     } else if (msg === "auto-advance") {
-      handleNativeAutoAdvance();
+      if (nativeQueueActive && NP && typeof NP.getPlaybackSnapshot === "function") {
+        hydrateFromNativeSnapshot();
+      } else {
+        handleNativeAutoAdvance();
+      }
     } else if (msg === "music-controls-previous" || msg === "previous" || msg === "prev") {
       prev();
     } else if (msg === "music-controls-toggle-play-pause") {
@@ -10403,78 +10909,112 @@
       const rawErrPos = Number(action.position != null ? action.position : 0);
       const errPosSec = rawErrPos > 1000 ? rawErrPos / 1000 : rawErrPos;
       const cur = current();
+      if (!cur || cur._nativeFallbackExhausted || cur._nativeFallbackInFlight) return;
       const savedPos = npSeenPlaying ? Math.max(errPosSec || 0, npPos || 0, _pendingSeek || 0) : 0;
-      if (savedPos > 0 && cur) {
+      if (savedPos > 0) {
         _pendingSeek = savedPos;
         _pendingSeekApplied = false;
         _resumeTrackId = trackKey(cur) || String(cur.id || "");
       }
       if (npActive) { npActive = false; npPlaying = false; npSeenPlaying = false; }
-      if ((state.playing || wantPlay) && cur) {
-        state.playing = true;
-        setWantPlay(true);
-        if (!cur._nativeRefreshTried && (cur.videoId || cur.title)) {
-          cur._nativeRefreshTried = true;
-          cur.streamUrl = "";
-          const candParam = Array.isArray(cur._ytCandidates) && cur._ytCandidates.length
-            ? `&candidates=${encodeURIComponent(cur._ytCandidates.slice(0, 5).join(","))}`
-            : "";
-          const exclParam = cur.videoId ? `&exclude=${encodeURIComponent(cur.videoId)}` : "";
-          const isrcParam = (cur && cur.isrc) ? `&isrc=${encodeURIComponent(cur.isrc)}` : "";
-          api(`/api/yt/stream?v=${encodeURIComponent(cur.videoId || "")}&title=${encodeURIComponent(cur.title || "")}&artist=${encodeURIComponent(artistName(cur) || cur.artist || "")}${isrcParam}${candParam}${exclParam}&allowPreview=0&refresh=1`, 10000)
-            .then((fresh) => {
-              if (current() !== cur) return;
-              if (fresh && fresh.url && !fresh.isPreview) {
-                cur.streamUrl = fresh.url.startsWith("/") ? API_BASE + fresh.url : fresh.url;
-                cur._isPreviewStream = false;
-                if (fresh.videoId) cur.videoId = fresh.videoId;
-                if (fresh.duration && !cur.duration) cur.duration = Number(fresh.duration);
-                cur._playingViaAudio = true;
-                return playAudio(cur);
-              }
-              throw new Error("no fresh stream");
-            })
-            .catch(() => {
-              if (current() !== cur) return;
-              nativeHandleControls({ message: "error", position: Math.round(savedPos * 1000) });
-            });
-          return;
-        }
-        if ((!cur._nativeOnDeviceTried || (cur.videoId && cur._nativeOnDeviceVid !== String(cur.videoId))) && (cur.videoId || cur.title) && nativePlayer()) {
-          cur._nativeOnDeviceTried = true;
-          cur._nativeOnDeviceVid = String(cur.videoId || cur.title || "");
-          cur.streamUrl = `yt:${cur.videoId || ""}`;
-          cur._isPreviewStream = false;
-          cur._playingViaAudio = true;
-          playAudio(cur).catch(() => {
+      if (!(state.playing || wantPlay)) return;
+
+      cur._nativeFallbackInFlight = true;
+      state.playing = true;
+      setWantPlay(true);
+      const retryPosition = Math.round(savedPos * 1000);
+      const offline = nativeNetworkOffline();
+      const retryError = () => {
+        cur._nativeFallbackInFlight = false;
+        if (current() === cur) nativeHandleControls({ message: "error", position: retryPosition });
+      };
+
+      if (!offline && cur._nativeLastRoute !== "local" && !cur._nativeRefreshTried && !cur._nativeFallbackTried && (cur.videoId || cur.title)
+          && (Number(cur._nativeAttemptCount) || 0) < NATIVE_MAX_ATTEMPTS) {
+        cur._nativeRefreshTried = true;
+        cur.streamUrl = "";
+        const candParam = Array.isArray(cur._ytCandidates) && cur._ytCandidates.length
+          ? `&candidates=${encodeURIComponent(cur._ytCandidates.slice(0, 5).join(","))}`
+          : "";
+        const exclParam = cur.videoId ? `&exclude=${encodeURIComponent(cur.videoId)}` : "";
+        const isrcParam = (cur && cur.isrc) ? `&isrc=${encodeURIComponent(cur.isrc)}` : "";
+        api(`/api/yt/stream?v=${encodeURIComponent(cur.videoId || "")}&title=${encodeURIComponent(cur.title || "")}&artist=${encodeURIComponent(artistName(cur) || cur.artist || "")}${isrcParam}${candParam}${exclParam}&allowPreview=0&refresh=1`, 10000)
+          .then((fresh) => {
             if (current() !== cur) return;
-            nativeHandleControls({ message: "error", position: Math.round(savedPos * 1000) });
-          });
-          return;
-        }
-        if (!cur._nativeFallbackTried) {
-          cur._nativeFallbackTried = true;
-          cur.streamUrl = "";
-          playFallbackAudioForTrack(cur, true).then((ok) => {
-            if (ok) return;
-            if (current() === cur) nativeHandleControls({ message: "error", position: Math.round(savedPos * 1000) });
-          }).catch(() => {
-            if (current() === cur) nativeHandleControls({ message: "error", position: Math.round(savedPos * 1000) });
-          });
-          return;
-        }
-        if (!cur._nativeYtFallbackTried && cur.videoId && !document.hidden) {
-          cur._nativeYtFallbackTried = true;
-          cur._playingViaAudio = false;
-          if (savedPos > 1) ytSeekReset = Math.floor(savedPos);
-          playYouTube(cur).catch(() => {
-            if (current() !== cur) return;
-            skipFailed("Playback error");
-          });
-          return;
-        }
-        skipFailed("Playback error");
+            if (fresh && fresh.url && !fresh.isPreview) {
+              cur.streamUrl = fresh.url.startsWith("/") ? API_BASE + fresh.url : fresh.url;
+              cur._isPreviewStream = false;
+              if (fresh.videoId) cur.videoId = fresh.videoId;
+              if (fresh.duration && !cur.duration) cur.duration = Number(fresh.duration);
+              cur._playingViaAudio = true;
+              cur._nativeFallbackInFlight = false;
+              return playAudio(cur);
+            }
+            throw new Error("no fresh stream");
+          })
+          .catch(retryError);
+        return;
       }
+
+      if (!offline && !cur._nativeFallbackTried && !cur._nativeRefreshTried
+          && (Number(cur._nativeAttemptCount) || 0) < NATIVE_MAX_ATTEMPTS) {
+        cur._nativeFallbackTried = true;
+        const existingStream = nativeResolvedStreamCandidate(cur);
+        cur.streamUrl = "";
+        cur._isPreviewStream = false;
+        let fallbackAttempt;
+        if (existingStream) {
+          cur.streamUrl = existingStream;
+          cur._playingViaAudio = true;
+          cur._nativeFallbackInFlight = false;
+          fallbackAttempt = playAudio(cur);
+        } else {
+          fallbackAttempt = playFallbackAudioForTrack(cur, true);
+        }
+        Promise.resolve(fallbackAttempt).then((ok) => {
+          if (ok) return;
+          retryError();
+        }).catch(retryError);
+        return;
+      }
+
+      if (!offline && (!cur._nativeOnDeviceTried || (cur.videoId && cur._nativeOnDeviceVid !== String(cur.videoId)))
+          && (cur.videoId || cur.title) && nativePlayer()
+          && (Number(cur._nativeAttemptCount) || 0) < NATIVE_MAX_ATTEMPTS) {
+        cur._nativeOnDeviceTried = true;
+        cur._nativeOnDeviceVid = String(cur.videoId || cur.title || "");
+        cur.streamUrl = `yt:${cur.videoId || ""}`;
+        cur._isPreviewStream = false;
+        cur._playingViaAudio = true;
+        cur._nativeFallbackInFlight = false;
+        playAudio(cur).catch(retryError);
+        return;
+      }
+
+      if (!offline && state.showVideo && !document.hidden && !cur._nativeYtFallbackTried && cur.videoId) {
+        cur._nativeYtFallbackTried = true;
+        cur._nativeFallbackExhausted = true;
+        cur._nativeFallbackInFlight = false;
+        cur._playingViaAudio = false;
+        if (savedPos > 1) ytSeekReset = Math.floor(savedPos);
+        playYouTube(cur).catch(() => {
+          if (current() !== cur) return;
+          state.playing = false;
+          setWantPlay(false);
+          skipFailed("Playback error");
+        });
+        return;
+      }
+
+      cur._nativeFallbackExhausted = true;
+      cur._nativeFallbackInFlight = false;
+      state.playing = false;
+      setWantPlay(false);
+      showEl($("eqBars"), false);
+      stopTimer();
+      updateMediaSession();
+      renderChrome();
+      skipFailed(offline ? "Track is not available offline" : "Playback error");
     }
   }
   function nativeNotifySaved(title) {
@@ -10546,7 +11086,9 @@
         App.addListener("appStateChange", (st) => {
           const active = Boolean(st && st.isActive);
           nativeAppInBackground = !active;
-          if (!active && wantPlay && state.prefs.bgPlay !== false) {
+          if (active) {
+            hydrateFromNativeSnapshot();
+          } else if (wantPlay && state.prefs.bgPlay !== false) {
             keepBackgroundPlay();
             setTimeout(keepBackgroundPlay, 150);
             setTimeout(keepBackgroundPlay, 500);
@@ -10659,10 +11201,14 @@
       window._lastMuchiCtrlAt = now;
       nativeHandleControls(e || {});
     };
+    window._onMuchiNativeState = (e) => {
+      applyNativeStateSnapshot(e || {}, false);
+    };
     if (NP) {
       try {
         NP.addListener("muchiControls", (e) => window._onMuchiNativeControls(e || {}));
         NP.addListener("muchiProgress", (e) => handleNativeProgressUpdate(e || {}));
+        NP.addListener("muchiState", (e) => applyNativeStateSnapshot(e || {}, false));
       } catch {}
     }
     const DL = P.MuchiDownload;
@@ -10693,6 +11239,7 @@
       nativeEnsureNotifyPermission();
       nativeEnsureStoragePermission();
     } catch {}
+    hydrateFromNativeSnapshot();
   }
   initNativeBridge();
   if (!IS_NATIVE) {
@@ -10726,6 +11273,18 @@
   }
   function openAuthUrl(url) {
     if (IS_NATIVE) {
+      const B = (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Browser) ||
+                (typeof nativePlugins === "function" && nativePlugins() && nativePlugins().Browser);
+      if (B && typeof B.open === "function") {
+        B.open({
+          url,
+          presentationStyle: "popover",
+          toolbarColor: "#101413",
+        }).catch(() => {
+          try { window.open(url, "_system"); } catch { window.location.href = url; }
+        });
+        return;
+      }
       try { window.open(url, "_system"); } catch { window.location.href = url; }
     } else {
       window.location.href = url;
@@ -10907,7 +11466,7 @@
       body: `<p>${escapeHTML(track.title)}</p>
         <div class="sheet-list">
           ${pls.map((p) => `<button type="button" class="sheet-item" data-ytadd="${escapeAttr(p.id)}">
-            <img src="${escapeAttr(p.artwork || "/cover-default.jpg")}" alt="" onerror="this.src='/cover-default.jpg'"/>
+            <img src="${escapeAttr(p.artwork || "/cover-default.jpg")}" alt="" data-err="cover"/>
             <span>${escapeHTML(p.title)}</span>
           </button>`).join("")}
         </div>`,
@@ -10955,6 +11514,11 @@
     try {
       const u = String(url || "");
       if (u.indexOf("muchi://") !== 0) return false;
+      try {
+        const B = (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Browser) ||
+                  (typeof nativePlugins === "function" && nativePlugins() && nativePlugins().Browser);
+        if (B && typeof B.close === "function") B.close().catch(() => {});
+      } catch {}
       const rest = u.slice("muchi://".length);
       const qm = rest.indexOf("?");
       const pathname = (qm >= 0 ? rest.slice(0, qm) : rest).replace(/\/+$/, "");
@@ -11937,7 +12501,8 @@
   setInterval(() => {
     if (!state.playing || !state.lyrics || !Array.isArray(state.lyrics.synced) || !state.lyrics.synced.length) return;
     if (typeof document !== "undefined" && document.hidden) return;
-    if (state.view === "now" || (typeof document !== "undefined" && (document.getElementById("lyScroll") || (document.getElementById("npLyricsOverlay") && !document.getElementById("npLyricsOverlay").hidden)))) {
+    const npLyOv = $("npLyricsOverlay");
+    if (state.view === "now" || (npLyOv && !npLyOv.hidden && npLyOv.classList.contains("open"))) {
       highlightLyric(position(), false);
     }
   }, 180);
@@ -12042,28 +12607,95 @@
     syncPlayerVisibility();
   }
 
-  function buildMarqueeTitleHTML(title, isExplicit) {
+  function buildMarqueeTitleHTML(title, isExplicit, useMarquee = true) {
     const clean = String(title || "Untitled");
-    const badge = isExplicit ? ' <span class="explicit-badge" title="Explicit" aria-label="Explicit">E</span>' : '';
-    return `<span class="marquee-track" data-marquee="${escapeAttr(clean)}">${escapeHTML(clean)}${badge}</span>`;
+    const badge = isExplicit ? explicitBadgeHTML({ isExplicit: true }) : "";
+    if (!useMarquee) {
+      return `<span class="title-static-text">${escapeHTML(clean)}</span>${badge}`;
+    }
+    return `<span class="title-marquee-clip"><span class="marquee-track" data-marquee="${escapeAttr(clean)}">${escapeHTML(clean)}</span></span>${badge}`;
   }
 
   function marqueeDurationForTitle(title) {
     return `${Math.max(8, Math.min(20, Math.round(String(title || "").length * 0.32)))}s`;
   }
 
+  let _marqueeResizeObserver = null;
+  const _marqueeObservedEls = typeof WeakSet === "function" ? new WeakSet() : null;
+  function observeMarqueeEl(el) {
+    if (!el || typeof ResizeObserver !== "function" || !_marqueeObservedEls) return;
+    if (_marqueeObservedEls.has(el)) return;
+    if (!_marqueeResizeObserver) {
+      _marqueeResizeObserver = new ResizeObserver(() => {
+        scheduleMarqueeSync();
+      });
+    }
+    _marqueeObservedEls.add(el);
+    try { _marqueeResizeObserver.observe(el); } catch {}
+  }
+
   function syncMarqueeTitleEl(el, titleText, active, isExplicit) {
     if (!el) return;
+    observeMarqueeEl(el);
     const nextTitle = String(titleText || "Nothing playing");
     const isTrack = Boolean(active && titleText);
-    const expKey = isExplicit ? "1" : "0";
-    if (el.dataset.marqueeTitle !== nextTitle || el.dataset.marqueeExp !== expKey || el.classList.contains("is-marquee") !== isTrack) {
+    const inLyMeta = Boolean(el.closest && el.closest(".ly-meta"));
+    const isWideDesktop = !isNativeApp() && typeof window !== "undefined" && window.innerWidth >= 820;
+    const maxLen = el.id === "npTrackTitle" ? 18 : inLyMeta ? (isWideDesktop ? 72 : 22) : (isNativeApp() ? 20 : 24);
+    let containerW = Number(el.clientWidth) || 0;
+    let textW = 0;
+    if (isTrack && containerW > 0 && typeof document !== "undefined" && typeof getComputedStyle === "function") {
+      try {
+        const cs = getComputedStyle(el);
+        const fontSpec = cs.font || `${cs.fontWeight || 600} ${cs.fontSize || "14px"} ${cs.fontFamily || "sans-serif"}`;
+        const cv = syncMarqueeTitleEl._cv || (syncMarqueeTitleEl._cv = document.createElement("canvas"));
+        const ctx = cv.getContext && cv.getContext("2d");
+        if (ctx) {
+          ctx.font = fontSpec;
+          textW = Math.ceil(ctx.measureText(nextTitle).width);
+          const ls = parseFloat(cs.letterSpacing);
+          if (Number.isFinite(ls) && ls !== 0) textW += Math.max(0, nextTitle.length - 1) * ls;
+        }
+        if (el.dataset.marqueeTitle === nextTitle && typeof document.createRange === "function") {
+          const textHolder = el.querySelector(".title-static-text") || el.querySelector(".marquee-track");
+          if (textHolder && textHolder.firstChild && textHolder.firstChild.nodeType === 3) {
+            const range = document.createRange();
+            range.selectNodeContents(textHolder.firstChild);
+            const domW = Math.ceil(range.getBoundingClientRect().width);
+            if (domW > textW) textW = domW;
+          }
+        }
+        if (isExplicit) containerW = Math.max(0, containerW - 22);
+      } catch {}
+    }
+    const isLong = typeof MuchiCore !== "undefined" && MuchiCore.shouldMarqueeTrackTitle
+      ? MuchiCore.shouldMarqueeTrackTitle({
+          title: nextTitle,
+          active: isTrack,
+          textWidth: textW,
+          containerWidth: containerW,
+          fallbackMaxLen: maxLen,
+        })
+      : (isTrack && (textW > 0 && containerW > 0 ? textW > containerW + 2 : nextTitle.length > maxLen));
+    const expKey = isTrack && isExplicit ? "1" : "0";
+    const activeKey = isTrack ? "1" : "0";
+    if (
+      el.dataset.marqueeTitle !== nextTitle ||
+      el.dataset.marqueeExp !== expKey ||
+      el.dataset.marqueeActive !== activeKey ||
+      el.classList.contains("is-marquee") !== isLong
+    ) {
       el.dataset.marqueeTitle = nextTitle;
       el.dataset.marqueeExp = expKey;
-      el.classList.toggle("is-marquee", isTrack);
-      if (isTrack) {
+      el.dataset.marqueeActive = activeKey;
+      el.classList.toggle("is-marquee", isLong);
+      el.classList.toggle("has-explicit-badge", Boolean(isTrack && isExplicit));
+      if (isLong) {
         el.style.setProperty("--marquee-dur", marqueeDurationForTitle(nextTitle));
-        el.innerHTML = buildMarqueeTitleHTML(nextTitle, Boolean(isExplicit));
+        el.innerHTML = buildMarqueeTitleHTML(nextTitle, Boolean(isExplicit), true);
+      } else if (isTrack) {
+        el.style.removeProperty("--marquee-dur");
+        el.innerHTML = buildMarqueeTitleHTML(nextTitle, Boolean(isExplicit), false);
       } else {
         el.style.removeProperty("--marquee-dur");
         el.textContent = nextTitle;
@@ -12072,6 +12704,29 @@
   }
 
   let npIsSeeking = false;
+  let _marqueeSyncRaf = 0;
+  function syncAllVisibleMarquees() {
+    const t = typeof current === "function" ? current() : null;
+    const isTrack = Boolean(t && t.title);
+    const title = isTrack ? t.title : "Nothing playing";
+    const isExp = Boolean(isTrack && t.isExplicit === true);
+    const trackTitle = $("trackTitle");
+    if (trackTitle) syncMarqueeTitleEl(trackTitle, title, isTrack, isExp);
+    const npTitle = $("npTrackTitle");
+    if (npTitle) syncMarqueeTitleEl(npTitle, title, isTrack, isExp);
+    if (state.view === "now" && viewEl) {
+      const nowStrong = viewEl.querySelector(".ly-meta strong");
+      if (nowStrong && isTrack) syncMarqueeTitleEl(nowStrong, title, true, isExp);
+    }
+  }
+  function scheduleMarqueeSync() {
+    if (typeof requestAnimationFrame !== "function") return;
+    if (_marqueeSyncRaf) cancelAnimationFrame(_marqueeSyncRaf);
+    _marqueeSyncRaf = requestAnimationFrame(() => {
+      _marqueeSyncRaf = 0;
+      syncAllVisibleMarquees();
+    });
+  }
   function syncNativePlayerUI() {
     const modal = $("nativePlayerModal");
     if (!modal || modal.hidden) return;
@@ -12091,6 +12746,7 @@
     const npTitle = $("npTrackTitle");
     if (npTitle) {
       syncMarqueeTitleEl(npTitle, t ? t.title : "Nothing playing", Boolean(t && t.title), Boolean(t && t.isExplicit === true));
+      scheduleMarqueeSync();
     }
     const npArtist = $("npTrackArtist");
     if (npArtist) {
@@ -12183,13 +12839,19 @@
     const all = modal.querySelectorAll(".np-sub-overlay");
     all.forEach((el) => {
       if (el.id !== overlayId) {
+        if (el._npHideTimer) { clearTimeout(el._npHideTimer); el._npHideTimer = 0; }
         el.classList.remove("open");
-        setTimeout(() => { if (!el.classList.contains("open")) el.hidden = true; }, 320);
+        el._npHideTimer = setTimeout(() => {
+          el._npHideTimer = 0;
+          if (!el.classList.contains("open")) el.hidden = true;
+        }, 320);
       }
     });
     const target = $(overlayId);
     if (!target) return;
+    if (target._npHideTimer) { clearTimeout(target._npHideTimer); target._npHideTimer = 0; }
     target.hidden = false;
+    void target.offsetHeight;
     requestAnimationFrame(() => {
       target.classList.add("open");
     });
@@ -12199,8 +12861,10 @@
   function closeNativeSubOverlay(overlayId) {
     const el = $(overlayId);
     if (!el) return;
+    if (el._npHideTimer) { clearTimeout(el._npHideTimer); el._npHideTimer = 0; }
     el.classList.remove("open");
-    setTimeout(() => {
+    el._npHideTimer = setTimeout(() => {
+      el._npHideTimer = 0;
       if (!el.classList.contains("open")) el.hidden = true;
     }, 320);
     if (typeof nativeHapticFeedback === "function") nativeHapticFeedback("selection");
@@ -12209,9 +12873,12 @@
   function closeAllNativeSubOverlays() {
     const modal = $("nativePlayerModal");
     if (!modal) return;
-    modal.querySelectorAll(".np-sub-overlay.open").forEach((el) => {
+    modal.querySelectorAll(".np-sub-overlay").forEach((el) => {
+      if (el._npHideTimer) { clearTimeout(el._npHideTimer); el._npHideTimer = 0; }
+      if (!el.classList.contains("open") && el.hidden) return;
       el.classList.remove("open");
-      setTimeout(() => {
+      el._npHideTimer = setTimeout(() => {
+        el._npHideTimer = 0;
         if (!el.classList.contains("open")) el.hidden = true;
       }, 320);
     });
@@ -12245,7 +12912,7 @@
           const absIdx = curIdx + 1 + i;
           return `
             <div class="np-queue-row" data-q-abs="${absIdx}">
-              <img class="np-queue-art" src="${escapeAttr(artUrl(item))}" alt="" onerror="this.src='/cover-default.jpg'"/>
+              <img class="np-queue-art" src="${escapeAttr(artUrl(item))}" alt="" data-err="cover"/>
               <div class="np-queue-info">
                 <strong class="np-queue-title">${escapeHTML(item.title)}</strong>
                 <span class="np-queue-artist">${escapeHTML(artistName(item) || item.artist || "Unknown artist")}</span>
@@ -12358,12 +13025,11 @@
 
     const npoDet = $("npoDetail");
     if (npoDet) npoDet.onclick = () => {
-      closeNativeSubOverlay("npOptionsOverlay");
       openNativeDetailOverlay();
     };
     const npoArt = $("npoArtist");
     if (npoArt) npoArt.onclick = () => {
-      closeNativePlayer();
+      closeNativePlayer({ skipHistoryBack: true });
       openArtistFromTrack(t);
     };
     const npoPl = $("npoPlaylist");
@@ -12420,9 +13086,18 @@
     "sabrina carpenter": ["Olivia Rodrigo", "Chappell Roan", "Gracie Abrams", "Taylor Swift", "Tate McRae"],
     "olivia rodrigo": ["Sabrina Carpenter", "Gracie Abrams", "Billie Eilish", "Conan Gray", "Taylor Swift"],
     "chappell roan": ["Sabrina Carpenter", "Boygenius", "Remi Wolf", "Rina Sawayama", "Lorde"],
-    "gracie abrams": ["Phoebe Bridgers", "Olivia Rodrigo", "Taylor Swift", "Clairo", "Sabrina Carpenter"],
+    "gracie abrams": ["Phoebe Bridgers", "Olivia Rodrigo", "Taylor Swift", "Clairo", "Conan Gray", "Laufey"],
+    "phoebe bridgers": ["Gracie Abrams", "Boygenius", "Clairo", "Julien Baker", "Lucy Dacus", "Elliott Smith"],
+    "conan gray": ["Olivia Rodrigo", "Gracie Abrams", "Troye Sivan", "Alec Benjamin", "Cavetown"],
     "taylor swift": ["Olivia Rodrigo", "Gracie Abrams", "Phoebe Bridgers", "Lana Del Rey", "Sabrina Carpenter"],
     "billie eilish": ["Finneas", "Lorde", "Clairo", "Gracie Abrams", "Lana Del Rey"],
+    "noah kahan": ["Zach Bryan", "Hozier", "Gracie Abrams", "Phoebe Bridgers", "Mumford & Sons"],
+    "hozier": ["Noah Kahan", "Florence + The Machine", "Mitski", "Lana Del Rey", "Lord Huron"],
+    "beabadoobee": ["Clairo", "Laufey", "Faye Webster", "Men I Trust", "the marías"],
+    "cigarettes after sex": ["Beach House", "Mazzy Star", "Cocteau Twins", "Men I Trust", "Tame Impala"],
+    "tame impala": ["Pond", "MGMT", "Unknown Mortal Orchestra", "Beach House", "Mac DeMarco"],
+    "the neighbourhood": ["Chase Atlantic", "Arctic Monkeys", "Glass Animals", "Cigarettes After Sex"],
+    "arctic monkeys": ["The Strokes", "The Neighbourhood", "Tame Impala", "Cage The Elephant", "Interpol"],
     "the weeknd": ["Drake", "Bruno Mars", "Post Malone", "SZA", "Travis Scott", "Frank Ocean"],
     "kendrick lamar": ["Drake", "J. Cole", "Travis Scott", "Future", "Baby Keem", "ScHoolboy Q"],
     "drake": ["21 Savage", "Future", "The Weeknd", "Lil Wayne", "Travis Scott", "Kendrick Lamar"],
@@ -12432,6 +13107,7 @@
     "dua lipa": ["Tate McRae", "Bebe Rexha", "Rita Ora", "Charli xcx", "Kylie Minogue"],
     "charli xcx": ["Troye Sivan", "Lorde", "Caroline Polachek", "Shygirl", "Sophie"],
     "tate mcrae": ["Sabrina Carpenter", "Olivia Rodrigo", "Camila Cabello", "Dua Lipa"],
+    "doja cat": ["SZA", "Ariana Grande", "Nicki Minaj", "Megan Thee Stallion", "Rihanna"],
     "sza": ["Summer Walker", "Kehlani", "Jhené Aiko", "Doja Cat", "Brent Faiyaz"],
     "zach bryan": ["Tyler Childers", "Noah Kahan", "Colter Wall", "Morgan Wallen", "Kacey Musgraves"],
     "morgan wallen": ["Luke Combs", "Jelly Roll", "Bailey Zimmerman", "HARDY", "Post Malone"],
@@ -12447,115 +13123,230 @@
     "karol g": ["Shakira", "Bad Bunny", "Becky G", "Natti Natasha", "Rosalía"]
   };
 
+  function inferClientGenreSimilarArtists(genre, cleanSinger) {
+    const g = String(genre || "").toLowerCase();
+    const exclude = String(cleanSinger || "").toLowerCase();
+    let pool = [];
+    if (/(punjabi|bhangra)/i.test(g)) pool = ["Diljit Dosanjh", "Karan Aujla", "AP Dhillon", "Shubh"];
+    else if (/(bollywood|hindi|desi|indian|filmi)/i.test(g)) pool = ["Arijit Singh", "Pritam", "Vishal Mishra", "Shreya Ghoshal"];
+    else if (/(hip[- ]?hop|rap|trap|drill)/i.test(g)) pool = ["Kendrick Lamar", "Drake", "J. Cole", "Travis Scott"];
+    else if (/(r&b|soul|neo-soul)/i.test(g)) pool = ["SZA", "Frank Ocean", "Brent Faiyaz", "The Weeknd"];
+    else if (/(indie|singer-songwriter|folk|bedroom)/i.test(g)) pool = ["Phoebe Bridgers", "Clairo", "Noah Kahan", "Gracie Abrams"];
+    else if (/(rock|metal|alternative|punk|grunge)/i.test(g)) pool = ["Arctic Monkeys", "Tame Impala", "The Strokes", "Deftones"];
+    else if (/(k-pop|kpop|korean)/i.test(g)) pool = ["NewJeans", "BLACKPINK", "LE SSERAFIM", "aespa"];
+    else if (/(latin|reggaeton|urbano|salsa)/i.test(g)) pool = ["Bad Bunny", "Karol G", "Feid", "Rauw Alejandro"];
+    else if (/(country|americana)/i.test(g)) pool = ["Zach Bryan", "Morgan Wallen", "Luke Combs", "Kacey Musgraves"];
+    else if (/(electronic|dance|house|edm|techno)/i.test(g)) pool = ["Fred again..", "Disclosure", "KAYTRANADA", "Calvin Harris"];
+    else if (/(pop)/i.test(g)) pool = ["Olivia Rodrigo", "Sabrina Carpenter", "Gracie Abrams", "Chappell Roan"];
+    return pool.filter((n) => n.toLowerCase() !== exclude).slice(0, 4).map((name) => ({ name }));
+  }
+
+  function resolveTrackArtists(t) {
+    if (!t) return [];
+    const rawArtist = String(artistName(t) || t.artist || "").trim();
+    const rawTitle = String(t.title || "").trim();
+    if (typeof MuchiCore !== "undefined" && MuchiCore.parseTrackArtists) {
+      const parsed = MuchiCore.parseTrackArtists(rawArtist, rawTitle);
+      if (parsed && parsed.length) return parsed;
+    }
+    const clean = (rawArtist.split(/\s*(?:,|&|;|\+|\bfeat\.?|\bft\.?)\s*/i)[0] || rawArtist || "").trim();
+    return clean ? [{ name: clean, role: "Primary" }] : [];
+  }
+
+  async function fetchArtistMiniBio(name) {
+    const clean = String(name || "").trim();
+    if (!clean) return { name: "", photo: "", subtitle: "Artist" };
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 3200) : 0;
+    try {
+      const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(clean)}`, {
+        headers: { "Accept": "application/json" },
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      const wData = res && res.ok ? await res.json().catch(() => null) : null;
+      return {
+        name: clean,
+        photo: (wData && wData.thumbnail && wData.thumbnail.source) || "",
+        subtitle: (wData && wData.description && !String(wData.extract || "").includes("may refer to:")) ? wData.description : "Recording Artist",
+      };
+    } catch {
+      return { name: clean, photo: "", subtitle: "Recording Artist" };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function buildBaseTrackDetail(t) {
+    if (!t) return null;
+    const singer = (artistName(t) || t.artist || "").trim();
+    const parsedArtists = resolveTrackArtists(t);
+    const cleanSinger = (parsedArtists[0] && parsedArtists[0].name) || (singer.split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0] || singer || "Artist").trim();
+    const cleanSongTitle = String(t.title || "").replace(/\s*\(.*?\)/g, "").replace(/\s*\[.*?\]/g, "").trim();
+    const lookupKey = cleanSinger.toLowerCase();
+    const genre = t.genre || "";
+    let similarArtists = [];
+    const simList = SIMILAR_ARTISTS_MAP[lookupKey] || [];
+    if (simList.length) {
+      similarArtists = simList.map((name) => ({ name }));
+    } else {
+      const keys = Object.keys(SIMILAR_ARTISTS_MAP);
+      const match = keys.find((k) => lookupKey.includes(k) || k.includes(lookupKey));
+      if (match) {
+        similarArtists = SIMILAR_ARTISTS_MAP[match].map((name) => ({ name }));
+      } else {
+        similarArtists = inferClientGenreSimilarArtists(genre, cleanSinger);
+      }
+    }
+    const rawRelease = String(t.releaseDate || "").trim();
+    let releaseLabel = rawRelease || (t.year ? String(t.year) : "Latest official release");
+    if (rawRelease && !/^\d{4}$/.test(rawRelease)) {
+      const parsedRelease = new Date(rawRelease);
+      if (!Number.isNaN(parsedRelease.getTime())) {
+        releaseLabel = parsedRelease.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+      }
+    }
+    return {
+      title: t.title,
+      artist: singer,
+      cleanArtist: cleanSinger,
+      artists: parsedArtists.map((a) => ({
+        name: a.name,
+        role: a.role || "Primary",
+        photo: "",
+        subtitle: a.role === "Featured" ? "Featured Artist" : (genre ? `${genre} Artist` : "Primary Artist"),
+      })),
+      cleanSongTitle,
+      album: t.album || "",
+      releaseDate: releaseLabel,
+      genre,
+      duration: t.duration || 0,
+      copyright: "",
+      artwork: highResArtUrl(t),
+      artistBio: `${cleanSinger} is a prominent musical artist featured on Muchi Music. Explore official recordings, collaborated releases, and chart favorites from this artist across the platform.`,
+      artistBioSubtitle: genre ? `${genre} Artist` : "Recording Artist",
+      artistPhoto: "",
+      similarArtists,
+      relatedSongs: [],
+    };
+  }
+
   async function fetchTrackDetailClient(t) {
     if (!t) return null;
     const cacheKey = `${t.title}|${artistName(t) || t.artist || ""}`.toLowerCase();
     if (_trackDetailCache.has(cacheKey)) return _trackDetailCache.get(cacheKey);
 
-    const singer = (artistName(t) || t.artist || "").trim();
-    const cleanSinger = singer.split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0].trim();
-    const cleanSongTitle = String(t.title || "").replace(/\s*\(.*?\)/g, "").replace(/\s*\[.*?\]/g, "").trim();
+    const detail = buildBaseTrackDetail(t);
+    const cleanSinger = detail.cleanArtist;
+    const cleanSongTitle = detail.cleanSongTitle;
+    const q = `${cleanSongTitle} ${cleanSinger}`.trim();
 
-    const detail = {
-      title: t.title,
-      artist: singer,
-      cleanArtist: cleanSinger,
-      album: t.album || "",
-      releaseDate: t.releaseDate || (t.year ? String(t.year) : ""),
-      genre: t.genre || "",
-      duration: t.duration || 0,
-      copyright: "",
-      artwork: highResArtUrl(t),
-      artistBio: "",
-      artistBioSubtitle: "",
-      artistPhoto: "",
-      similarArtists: [],
-      relatedSongs: [],
-    };
-
-    // 1. Direct residential fetch to Apple iTunes Search for song & album metadata (0 Cloudflare Worker load)
-    try {
-      const q = `${cleanSongTitle} ${cleanSinger}`.trim();
-      const itRes = await itFetch(`/search?term=${encodeURIComponent(q)}&entity=song&limit=1`, 4000).catch(() => null);
-      const hit = itRes && itRes.results && itRes.results[0];
-      if (hit) {
-        if (!detail.album && hit.collectionName) detail.album = hit.collectionName;
-        if (hit.releaseDate) {
-          const d = new Date(hit.releaseDate);
-          if (!isNaN(d.getTime())) {
-            detail.releaseDate = d.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
-            detail.year = String(d.getFullYear());
-          }
-        }
-        if (hit.primaryGenreName) detail.genre = hit.primaryGenreName;
-        if (hit.artworkUrl100 && (!detail.artwork || detail.artwork === "/cover-default.jpg")) {
-          detail.artwork = String(hit.artworkUrl100).replace("100x100bb", "1000x1000bb");
-        }
-        if (hit.copyright) detail.copyright = hit.copyright;
-        if (!detail.duration && hit.trackTimeMillis) detail.duration = Math.round(hit.trackTimeMillis / 1000);
+    const songPromise = itFetch(`/search?term=${encodeURIComponent(q)}&entity=song&limit=1`, 3500).catch(() => null);
+    const wikiPromise = (async () => {
+      const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 3500) : 0;
+      try {
+        const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(cleanSinger)}`, {
+          headers: { "Accept": "application/json" },
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        return res && res.ok ? await res.json().catch(() => null) : null;
+      } catch {
+        return null;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-    } catch {}
+    })();
+    const relPromise = itFetch(`/search?term=${encodeURIComponent(cleanSinger)}&entity=song&limit=6`, 3500).catch(() => null);
+    const simPromise = api(
+      `/api/similar-artists?artist=${encodeURIComponent(cleanSinger)}&title=${encodeURIComponent(cleanSongTitle)}&genre=${encodeURIComponent(detail.genre || t.genre || "")}&limit=6`,
+      4200
+    ).catch(() => null);
+    const extraArtistsPromise = (detail.artists && detail.artists.length > 1)
+      ? Promise.all(detail.artists.slice(1, 8).map((a) => fetchArtistMiniBio(a.name)))
+      : Promise.resolve([]);
 
-    if (!detail.releaseDate) {
-      if (t.year) detail.releaseDate = String(t.year);
-      else detail.releaseDate = "Latest official release";
-    }
-
-    // 2. Client-side Wikipedia Summary API for Artist Biography (0 Cloudflare Worker load)
-    try {
-      const wikiTarget = encodeURIComponent(cleanSinger);
-      const wikiRes = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${wikiTarget}`, {
-        headers: { "Accept": "application/json" }
-      }).catch(() => null);
-      if (wikiRes && wikiRes.ok) {
-        const wData = await wikiRes.json();
-        if (wData && wData.extract && !wData.extract.includes("may refer to:")) {
-          detail.artistBio = wData.extract;
-          detail.artistBioSubtitle = wData.description || "";
-          if (wData.thumbnail && wData.thumbnail.source) {
-            detail.artistPhoto = wData.thumbnail.source;
-          }
+    const [songSettled, wikiSettled, relSettled, simSettled] = await Promise.allSettled([
+      songPromise,
+      wikiPromise,
+      relPromise,
+      simPromise,
+    ]);
+    const extraArtists = await extraArtistsPromise.catch(() => []);
+    const itRes = songSettled.status === "fulfilled" ? songSettled.value : null;
+    const hit = itRes && itRes.results && itRes.results[0];
+    if (hit) {
+      if (!detail.album && hit.collectionName) detail.album = hit.collectionName;
+      if (!String(t.releaseDate || "").trim() && hit.releaseDate) {
+        const d = new Date(hit.releaseDate);
+        if (!isNaN(d.getTime())) {
+          detail.releaseDate = d.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+          detail.year = String(d.getFullYear());
         }
       }
-    } catch {}
-
-    if (!detail.artistBio) {
-      detail.artistBio = `${cleanSinger} is a prominent musical artist featured on Muchi Music. Explore official recordings, collaborated releases, and chart favorites from this artist across the platform.`;
-      detail.artistBioSubtitle = detail.genre ? `${detail.genre} Artist` : "Recording Artist";
+      if (hit.primaryGenreName) detail.genre = hit.primaryGenreName;
+      if (hit.artworkUrl100 && (!detail.artwork || detail.artwork === "/cover-default.jpg")) {
+        detail.artwork = String(hit.artworkUrl100).replace("100x100bb", "1000x1000bb");
+      }
+      if (hit.copyright) detail.copyright = hit.copyright;
+      if (!detail.duration && hit.trackTimeMillis) detail.duration = Math.round(hit.trackTimeMillis / 1000);
     }
 
-    // 3. Similar artists lookup
-    const lookupKey = cleanSinger.toLowerCase();
-    const simList = SIMILAR_ARTISTS_MAP[lookupKey] || [];
-    if (simList.length) {
-      detail.similarArtists = simList.map((name) => ({ name }));
-    } else {
-      const keys = Object.keys(SIMILAR_ARTISTS_MAP);
-      const match = keys.find((k) => lookupKey.includes(k) || k.includes(lookupKey));
-      if (match) {
-        detail.similarArtists = SIMILAR_ARTISTS_MAP[match].map((name) => ({ name }));
-      } else {
-        detail.similarArtists = ["Sabrina Carpenter", "Arijit Singh", "The Weeknd", "Karan Aujla"].filter((n) => n.toLowerCase() !== lookupKey).slice(0, 4).map((name) => ({ name }));
+    const wData = wikiSettled.status === "fulfilled" ? wikiSettled.value : null;
+    if (wData && wData.extract && !wData.extract.includes("may refer to:")) {
+      detail.artistBio = wData.extract;
+      detail.artistBioSubtitle = wData.description || detail.artistBioSubtitle;
+      if (wData.thumbnail && wData.thumbnail.source) {
+        detail.artistPhoto = wData.thumbnail.source;
+      }
+    } else if (detail.genre) {
+      detail.artistBioSubtitle = `${detail.genre} Artist`;
+    }
+
+    const simRes = simSettled.status === "fulfilled" ? simSettled.value : null;
+    if (simRes) {
+      if (!detail.artistPhoto && simRes.artistPhoto) {
+        detail.artistPhoto = simRes.artistPhoto;
+      }
+      if (Array.isArray(simRes.artists) && simRes.artists.length) {
+        const liveSim = simRes.artists
+          .map((a) => ({
+            name: String((a && a.name) || a || "").trim(),
+            photo: String((a && (a.artwork || a.photo || a.picture)) || "").trim(),
+          }))
+          .filter((a) => a.name && a.name.toLowerCase() !== cleanSinger.toLowerCase());
+        if (liveSim.length) detail.similarArtists = liveSim;
+      }
+    }
+    if (!detail.similarArtists.length && detail.genre) {
+      detail.similarArtists = inferClientGenreSimilarArtists(detail.genre, cleanSinger);
+    }
+
+    if (detail.artists && detail.artists.length) {
+      detail.artists[0].photo = detail.artistPhoto || "";
+      detail.artists[0].subtitle = detail.artists[0].role === "Featured" ? "Featured Artist" : (detail.artistBioSubtitle || "Primary Artist");
+      for (let i = 1; i < detail.artists.length; i++) {
+        const extra = extraArtists[i - 1];
+        if (extra && extra.photo) detail.artists[i].photo = extra.photo;
+        if (extra && extra.subtitle) {
+          detail.artists[i].subtitle = `${detail.artists[i].role === "Featured" ? "Featured" : "Primary"} · ${extra.subtitle}`;
+        }
       }
     }
 
-    // 4. Direct residential fetch for related songs by the artist (0 Cloudflare Worker load)
-    try {
-      const relRes = await itFetch(`/search?term=${encodeURIComponent(cleanSinger)}&entity=song&limit=6`, 4000).catch(() => null);
-      const rows = (relRes && relRes.results) || [];
-      detail.relatedSongs = rows
-        .filter((r) => r && r.title && r.title.toLowerCase() !== String(t.title || "").toLowerCase())
-        .slice(0, 4)
-        .map((r) => ({
-          id: r.id || `it:${r.trackId || Math.random()}`,
-          title: r.title,
-          artist: r.artist || cleanSinger,
-          album: r.album || detail.album,
-          duration: r.duration || 180,
-          artwork: r.artwork ? String(r.artwork).replace("100x100bb", "500x500bb") : detail.artwork,
-          source: "itunes"
-        }));
-    } catch {}
+    const relRes = relSettled.status === "fulfilled" ? relSettled.value : null;
+    const rows = (relRes && relRes.results) || [];
+    detail.relatedSongs = rows
+      .filter((r) => r && r.title && r.title.toLowerCase() !== String(t.title || "").toLowerCase())
+      .slice(0, 4)
+      .map((r) => ({
+        id: r.id || `it:${r.trackId || Math.random()}`,
+        title: r.title,
+        artist: r.artist || cleanSinger,
+        album: r.album || detail.album,
+        duration: r.duration || 180,
+        artwork: r.artwork ? String(r.artwork).replace("100x100bb", "500x500bb") : detail.artwork,
+        source: "itunes",
+      }));
 
     _trackDetailCache.set(cacheKey, detail);
     return detail;
@@ -12566,6 +13357,32 @@
       return `<div class="np-empty-state">No details available for this track.</div>`;
     }
     const durSec = Number(detail.duration || (t && t.duration) || 0);
+    const trackArtists = Array.isArray(detail.artists) && detail.artists.length
+      ? detail.artists
+      : [{ name: detail.cleanArtist, role: "Primary", photo: detail.artistPhoto || "", subtitle: detail.artistBioSubtitle || "Artist" }];
+    const multiArtistsHTML = trackArtists.length > 1 ? `
+      <div class="np-detail-section">
+        <h4>Artists on this Song (${trackArtists.length})</h4>
+        <div class="np-collab-artists-list">
+          ${trackArtists.map((a) => {
+            const aName = String((a && a.name) || "").trim();
+            const aPhoto = String((a && a.photo) || "").trim();
+            const aInit = (aName.slice(0, 1) || "?").toUpperCase();
+            const aSub = String((a && a.subtitle) || (a && a.role === "Featured" ? "Featured Artist" : "Primary Artist"));
+            return `
+            <button type="button" class="np-collab-artist-row" data-detail-artist="${escapeAttr(aName)}">
+              ${aPhoto
+                ? `<img class="np-collab-artist-avatar" src="${escapeAttr(aPhoto)}" alt="${escapeAttr(aName)}" loading="lazy" data-err="hide-show-next"/><span class="np-collab-artist-fallback" style="display:none">${escapeHTML(aInit)}</span>`
+                : `<span class="np-collab-artist-fallback">${escapeHTML(aInit)}</span>`}
+              <span class="np-collab-artist-copy">
+                <strong>${escapeHTML(aName)}</strong>
+                <span>${escapeHTML(aSub)}</span>
+              </span>
+              <span class="material-symbols-outlined" aria-hidden="true" style="opacity:.65;font-size:19px">chevron_right</span>
+            </button>`;
+          }).join("")}
+        </div>
+      </div>` : "";
     return `
       <div class="np-detail-section">
         <h4>Song Information</h4>
@@ -12597,11 +13414,13 @@
         </div>
       </div>
 
+      ${multiArtistsHTML}
+
       <div class="np-detail-section">
         <h4>About the Artist</h4>
         <div class="np-bio-card">
           <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px;">
-            ${detail.artistPhoto ? `<img src="${escapeAttr(detail.artistPhoto)}" alt="" style="width:48px;height:48px;border-radius:50%;object-fit:cover;flex-shrink:0;" onerror="this.style.display='none'"/>` : `<div style="width:44px;height:44px;border-radius:50%;background:color-mix(in srgb,var(--song-primary) 20%,transparent);display:grid;place-items:center;font-weight:700;color:var(--song-primary)">${escapeHTML(detail.cleanArtist.slice(0, 1))}</div>`}
+            ${detail.artistPhoto ? `<img src="${escapeAttr(detail.artistPhoto)}" alt="" style="width:48px;height:48px;border-radius:50%;object-fit:cover;flex-shrink:0;" data-err="hide"/>` : `<div style="width:44px;height:44px;border-radius:50%;background:color-mix(in srgb,var(--song-primary) 20%,transparent);display:grid;place-items:center;font-weight:700;color:var(--song-primary)">${escapeHTML(detail.cleanArtist.slice(0, 1))}</div>`}
             <div style="min-width:0;flex:1">
               <strong style="font-size:15px;display:block;color:var(--md-sys-color-on-surface)">${escapeHTML(detail.cleanArtist)}</strong>
               ${detail.artistBioSubtitle ? `<span style="font-size:12px;color:var(--md-sys-color-on-surface-variant)">${escapeHTML(detail.artistBioSubtitle)}</span>` : ""}
@@ -12616,12 +13435,18 @@
       <div class="np-detail-section">
         <h4>Similar Artists</h4>
         <div class="np-chips-row">
-          ${detail.similarArtists.map((sa) => `
-            <button type="button" class="np-artist-chip" data-sim-artist="${escapeAttr(sa.name)}">
-              <span class="material-symbols-outlined" style="font-size:16px;color:var(--song-primary)">account_circle</span>
-              <span>${escapeHTML(sa.name)}</span>
-            </button>
-          `).join("")}
+          ${detail.similarArtists.map((sa) => {
+            const simName = String((sa && sa.name) || "").trim();
+            const simPhoto = String((sa && (sa.photo || sa.artwork || sa.picture)) || "").trim();
+            const simInit = (simName.slice(0, 1) || "?").toUpperCase();
+            return `
+            <button type="button" class="np-artist-chip" data-sim-artist="${escapeAttr(simName)}">
+              ${simPhoto
+                ? `<img class="np-artist-avatar" src="${escapeAttr(simPhoto)}" alt="${escapeAttr(simName)}" loading="lazy" data-err="hide-show-next"/><span class="np-artist-avatar-fallback" style="display:none">${escapeHTML(simInit)}</span>`
+                : `<span class="np-artist-avatar-fallback">${escapeHTML(simInit)}</span>`}
+              <span>${escapeHTML(simName)}</span>
+            </button>`;
+          }).join("")}
         </div>
       </div>` : ""}
 
@@ -12631,7 +13456,7 @@
         <div class="np-related-list">
           ${detail.relatedSongs.map((rs) => `
             <div class="np-related-row" data-rel-id="${escapeAttr(rs.id)}">
-              <img src="${escapeAttr(rs.artwork)}" alt="" onerror="this.src='/cover-default.jpg'"/>
+              <img src="${escapeAttr(rs.artwork)}" alt="" data-err="cover"/>
               <div class="np-related-meta">
                 <strong>${escapeHTML(rs.title)}</strong>
                 <span>${escapeHTML(rs.artist)} · ${fmt(rs.duration)}</span>
@@ -12653,40 +13478,64 @@
       body.innerHTML = `<div class="np-empty-state">No song currently playing</div>`;
       return;
     }
-    body.innerHTML = `<div class="np-empty-state"><span class="material-symbols-outlined rotating" style="font-size:32px;display:inline-block;margin-bottom:8px">sync</span><br/>Retrieving song metadata & artist bio…</div>`;
 
-    const detail = await fetchTrackDetailClient(t);
-    if (!detail) {
-      body.innerHTML = `<div class="np-empty-state">Could not load track details.</div>`;
+    const bindDetailActions = (detailObj) => {
+      const bioBtn = $("npBioArtistBtn");
+      if (bioBtn) {
+        bioBtn.onclick = () => {
+          closeNativePlayer({ skipHistoryBack: true });
+          openArtistFromTrack(t);
+        };
+      }
+      body.querySelectorAll("[data-detail-artist]").forEach((row) => {
+        row.onclick = () => {
+          const aName = row.dataset.detailArtist;
+          if (aName) {
+            closeNativePlayer({ skipHistoryBack: true });
+            openArtistProfile({ name: aName, query: aName });
+          }
+        };
+      });
+      body.querySelectorAll("[data-sim-artist]").forEach((chip) => {
+        chip.onclick = () => {
+          const aName = chip.dataset.simArtist;
+          if (aName) {
+            closeNativePlayer({ skipHistoryBack: true });
+            openArtistProfile({ name: aName, query: aName });
+          }
+        };
+      });
+      body.querySelectorAll("[data-rel-id]").forEach((row) => {
+        row.onclick = () => {
+          const relTrack = detailObj && detailObj.relatedSongs ? detailObj.relatedSongs.find((r) => r.id === row.dataset.relId) : null;
+          if (relTrack) {
+            playFromList([relTrack, ...state.queue], 0);
+            closeNativeSubOverlay("npDetailOverlay");
+          }
+        };
+      });
+    };
+
+    const cacheKey = `${t.title}|${artistName(t) || t.artist || ""}`.toLowerCase();
+    if (_trackDetailCache.has(cacheKey)) {
+      const cached = _trackDetailCache.get(cacheKey);
+      body.innerHTML = renderTrackDetailHTML(cached, t);
+      bindDetailActions(cached);
       return;
     }
-    body.innerHTML = renderTrackDetailHTML(detail, t);
 
-    const bioBtn = $("npBioArtistBtn");
-    if (bioBtn) {
-      bioBtn.onclick = () => {
-        closeNativePlayer();
-        openArtistFromTrack(t);
-      };
-    }
-    body.querySelectorAll("[data-sim-artist]").forEach((chip) => {
-      chip.onclick = () => {
-        const aName = chip.dataset.simArtist;
-        if (aName) {
-          closeNativePlayer();
-          openArtistProfile({ name: aName, query: aName });
-        }
-      };
-    });
-    body.querySelectorAll("[data-rel-id]").forEach((row) => {
-      row.onclick = () => {
-        const relTrack = detail.relatedSongs.find((r) => r.id === row.dataset.relId);
-        if (relTrack) {
-          playFromList([relTrack, ...state.queue], 0);
-          closeNativeSubOverlay("npDetailOverlay");
-        }
-      };
-    });
+    const initialDetail = buildBaseTrackDetail(t);
+    body.innerHTML = renderTrackDetailHTML(initialDetail, t);
+    bindDetailActions(initialDetail);
+
+    const detail = await fetchTrackDetailClient(t);
+    const overlay = $("npDetailOverlay");
+    const stillPlaying = current();
+    if (!overlay || overlay.hidden || !overlay.classList.contains("open")) return;
+    if (stillPlaying && stillPlaying.id !== t.id && stillPlaying.title !== t.title) return;
+    if (!detail) return;
+    body.innerHTML = renderTrackDetailHTML(detail, t);
+    bindDetailActions(detail);
   }
 
   function openNativePlayer() {
@@ -12702,6 +13551,7 @@
     requestAnimationFrame(() => {
       modal.classList.add("open");
       document.body.classList.add("native-player-open");
+      scheduleMarqueeSync();
       const card = modal.querySelector(".np-card");
       if (card) {
         card.classList.remove("is-closing-bounce");
@@ -12713,6 +13563,7 @@
     });
 
     syncNativePlayerUI();
+    scheduleMarqueeSync();
 
     try {
       const s = history.state || {};
@@ -12726,7 +13577,7 @@
     }
   }
 
-  function closeNativePlayer() {
+  function closeNativePlayer(opts) {
     const modal = $("nativePlayerModal");
     if (!modal || modal.hidden) return;
 
@@ -12747,8 +13598,16 @@
     }, 340);
 
     try {
-      if (history.state && history.state.nativePlayer) {
-        history.back();
+      if (opts && opts.skipHistoryBack) {
+        if (history.state && history.state.nativePlayer) {
+          const cleaned = Object.assign({}, history.state);
+          delete cleaned.nativePlayer;
+          history.replaceState(cleaned, "");
+        }
+      } else if (!(opts && opts.fromPopstate)) {
+        if (history.state && history.state.nativePlayer) {
+          history.back();
+        }
       }
     } catch {}
 
@@ -12834,6 +13693,7 @@
       const nowImg = viewEl && viewEl.querySelector(".ly-meta img");
       if (nowImg && nowImg.getAttribute("src") !== artSrc) nowImg.setAttribute("src", artSrc);
     }
+    scheduleMarqueeSync();
     const artEl = $("trackArtist");
     if (artEl) {
       const label = t ? (artistName(t) || t.artist || t.source) : "Pick a song to begin";
@@ -12901,6 +13761,7 @@
     document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === state.view));
     syncPlayerVisibility();
     syncNativePlayerUI();
+    syncPlayingTrackRows();
   }
 
   function renderQueue() {
@@ -12925,7 +13786,7 @@
         </div>
         <div class="q-row now" data-q-i="${curIdx}">
           <span class="q-handle q-now-badge" title="Now playing"><span class="material-symbols-outlined">volume_up</span></span>
-          <img src="${escapeAttr(artUrl(cur))}" alt="" onerror="this.src='/cover-default.jpg'"/>
+          <img src="${escapeAttr(artUrl(cur))}" alt="" data-err="cover"/>
           <button type="button" class="q-main" data-play="${escapeAttr(cur.id)}" data-idx="${curIdx}">
             <div class="t-title">${escapeHTML(cur.title)}${explicitBadgeHTML(cur)}</div>
             <div class="t-sub">${escapeHTML(cur.artist)}</div>
@@ -12947,7 +13808,7 @@
       out += nextList.map(({ t, i }) => `
         <div class="q-row" draggable="true" data-q-i="${i}">
           <span class="q-handle" title="Drag to reorder">⋮⋮</span>
-          <img src="${escapeAttr(artUrl(t))}" alt="" onerror="this.src='/cover-default.jpg'"/>
+          <img src="${escapeAttr(artUrl(t))}" alt="" data-err="cover"/>
           <button type="button" class="q-main" data-play="${escapeAttr(t.id)}" data-idx="${i}">
             <div class="t-title">${escapeHTML(t.title)}${explicitBadgeHTML(t)}</div>
             <div class="t-sub">${escapeHTML(t.artist)}</div>
@@ -12985,7 +13846,7 @@
               </div>
             ` : (recs.length ? recs.map(({ t, origIdx }) => `
               <div class="q-rec-row" data-rec-idx="${origIdx}">
-                <img src="${escapeAttr(artUrl(t))}" alt="" onerror="this.src='/cover-default.jpg'"/>
+                <img src="${escapeAttr(artUrl(t))}" alt="" data-err="cover"/>
                 <button type="button" class="q-main q-rec-play" data-rec-play="${origIdx}" title="Play song">
                   <div class="t-title">${escapeHTML(t.title)}${explicitBadgeHTML(t)}</div>
                   <div class="t-sub">${escapeHTML(t.artist)}</div>
@@ -13013,10 +13874,17 @@
 
   function renderPlaylistsNav() {
     if (!$("playlistNav")) return;
+    const ytOn = !!(state.auth && state.auth.signedIn && state.auth.youtube && state.auth.youtube.connected);
+    const ytLikedCount = (state.ytLiked && Array.isArray(state.ytLiked.tracks)) ? state.ytLiked.tracks.length : null;
+    const ytPlaylists = (ytOn && Array.isArray(state.ytPlaylists)) ? state.ytPlaylists : [];
     $("playlistNav").innerHTML = [
       `<button data-open-liked>Liked songs · ${state.liked.length}</button>`,
-      `<button data-open-downloads>Downloads · ${state.downloads.length}</button>`,
+      ...(Array.isArray(state.downloads) && state.downloads.length > 0 ? [`<button data-open-downloads>Downloads · ${state.downloads.length}</button>`] : []),
       ...state.playlists.map((p, i) => `<button data-pl="${i}">${escapeHTML(p.name)}</button>`),
+      ...(ytOn ? [
+        `<button data-open-yt-liked>YouTube Liked · ${ytLikedCount ?? 0}</button>`,
+        ...ytPlaylists.map((p) => `<button data-open-yt-pl="${escapeAttr(p.id)}">${escapeHTML(p.title || "Playlist")}</button>`),
+      ] : []),
     ].join("");
   }
 
@@ -13048,46 +13916,96 @@
 
   function pickImage(kind, plIndex) {
     crop.kind = kind || "avatar";
-    crop.plIndex = Number.isInteger(plIndex) ? plIndex : -1;
+    const idx = Number(plIndex);
+    crop.plIndex = Number.isInteger(idx) && idx >= 0 ? idx : -1;
     const inp = $("avatarFile");
     if (!inp) return;
     inp.value = "";
     inp.click();
   }
 
+  function isSupportedImageFile(file) {
+    if (!file) return false;
+    const mime = String(file.type || "").toLowerCase();
+    if (mime.startsWith("image/")) return true;
+    const name = String(file.name || "");
+    if (/\.(jpe?g|png|webp|gif|avif|heic|heif|bmp|svg)$/i.test(name)) return true;
+    // Android content:// URIs from Gallery/Photos often leave file.type and extension blank
+    return !mime || mime === "application/octet-stream";
+  }
+
   function setAvatarFile(file) {
-    if (!file || !String(file.type || "").startsWith("image/")) {
+    if (!isSupportedImageFile(file)) {
       toast("Pick a photo");
       return;
     }
-    if (crop.url) URL.revokeObjectURL(crop.url);
-    crop.url = URL.createObjectURL(file);
+    if (crop.url && String(crop.url).startsWith("blob:")) {
+      try { URL.revokeObjectURL(crop.url); } catch {}
+    }
+    crop.url = "";
     crop.z = 1;
     crop.x = 0;
     crop.y = 0;
+    crop._box = null;
     crop.kind = crop.kind || "avatar";
     syncCropChrome();
     const img = $("cropImg");
     const zoom = $("cropZoom");
     if (zoom) zoom.value = "100";
-    if (img) {
-      img.onload = () => {
-        showEl($("cropWrap"), true);
-        requestAnimationFrame(() => {
-          layoutCrop();
-          requestAnimationFrame(layoutCrop);
-        });
+    if (!img) return;
+
+    let triedDataUrl = false;
+    const loadFromDataUrl = () => {
+      if (triedDataUrl || typeof FileReader === "undefined") {
+        toast("Could not load that photo — try another image", true, "error");
+        closeCrop();
+        return;
+      }
+      triedDataUrl = true;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string" && reader.result) {
+          img.src = reader.result;
+        } else {
+          toast("Could not load that photo — try another image", true, "error");
+          closeCrop();
+        }
       };
-      img.src = crop.url;
-    }
+      reader.onerror = () => {
+        toast("Could not load that photo — try another image", true, "error");
+        closeCrop();
+      };
+      try { reader.readAsDataURL(file); } catch {
+        toast("Could not load that photo — try another image", true, "error");
+        closeCrop();
+      }
+    };
+
+    img.onload = () => {
+      showEl($("cropWrap"), true);
+      requestAnimationFrame(() => {
+        layoutCrop();
+        requestAnimationFrame(layoutCrop);
+      });
+    };
+    img.onerror = loadFromDataUrl;
+
+    try {
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        crop.url = URL.createObjectURL(file);
+        img.src = crop.url;
+        return;
+      }
+    } catch {}
+    loadFromDataUrl();
   }
 
   function layoutCrop() {
     const stage = $("cropStage");
     const img = $("cropImg");
     if (!stage || !img || !img.naturalWidth) return;
-    const W = stage.clientWidth;
-    const H = stage.clientHeight;
+    const W = stage.clientWidth || (crop.kind === "plBanner" ? 420 : 280);
+    const H = stage.clientHeight || (crop.kind === "plBanner" ? 140 : 280);
     const nw = img.naturalWidth, nh = img.naturalHeight;
     const base = Math.max(W / nw, H / nh);
     const w = nw * base * crop.z;
@@ -13096,29 +14014,31 @@
     const maxY = Math.max(0, (h - H) / 2);
     crop.x = Math.max(-maxX, Math.min(maxX, crop.x));
     crop.y = Math.max(-maxY, Math.min(maxY, crop.y));
+    const left = (W - w) / 2 + crop.x;
+    const top = (H - h) / 2 + crop.y;
+    crop._box = { W, H, w, h, left, top };
     img.style.width = `${w}px`;
     img.style.height = `${h}px`;
-    img.style.left = `${(W - w) / 2 + crop.x}px`;
-    img.style.top = `${(H - h) / 2 + crop.y}px`;
+    img.style.left = `${left}px`;
+    img.style.top = `${top}px`;
   }
 
   function closeCrop() {
     showEl($("cropWrap"), false);
-    if (crop.url) {
-      URL.revokeObjectURL(crop.url);
-      crop.url = "";
+    if (crop.url && String(crop.url).startsWith("blob:")) {
+      try { URL.revokeObjectURL(crop.url); } catch {}
     }
+    crop.url = "";
+    crop._box = null;
     crop.kind = "avatar";
     crop.plIndex = -1;
   }
 
-  function commitCrop() {
-    const stage = $("cropStage");
-    const img = $("cropImg");
-    if (!stage || !img || !img.naturalWidth) return;
+  function exportCroppedDataUrl(stage, img) {
     layoutCrop();
-    const W = stage.clientWidth;
-    const H = stage.clientHeight || W;
+    const box = crop._box || {};
+    const W = stage.clientWidth || box.W || (crop.kind === "plBanner" ? 420 : 280);
+    const H = stage.clientHeight || box.H || (crop.kind === "plBanner" ? 140 : W);
     const outW = crop.kind === "plBanner" ? 720 : 320;
     const outH = Math.max(80, Math.round(outW * (H / W)));
     const c = document.createElement("canvas");
@@ -13126,37 +14046,89 @@
     c.height = outH;
     const ctx = c.getContext("2d");
     const scale = outW / W;
-    ctx.drawImage(img, parseFloat(img.style.left) * scale, parseFloat(img.style.top) * scale, parseFloat(img.style.width) * scale, parseFloat(img.style.height) * scale);
-    const data = c.toDataURL("image/jpeg", 0.82);
+    const drawX = Number.isFinite(box.left) ? box.left : (parseFloat(img.style.left) || 0);
+    const drawY = Number.isFinite(box.top) ? box.top : (parseFloat(img.style.top) || 0);
+    const drawW = Number.isFinite(box.w) ? box.w : (parseFloat(img.style.width) || W);
+    const drawH = Number.isFinite(box.h) ? box.h : (parseFloat(img.style.height) || H);
+    ctx.drawImage(img, drawX * scale, drawY * scale, drawW * scale, drawH * scale);
+    let data = c.toDataURL("image/jpeg", 0.8);
+    if (crop.kind === "plBanner" && data.length > 90000) {
+      data = c.toDataURL("image/jpeg", 0.68);
+    }
+    return /^data:image\//i.test(data) ? data : "";
+  }
+
+  function setBannerImgElement(container, imgId, imgClass, src) {
+    if (!container) return;
+    const clean = safeImageUrl(src, "");
+    let imgEl = container.querySelector(`#${imgId}`);
+    if (clean) {
+      if (!imgEl) {
+        imgEl = document.createElement("img");
+        imgEl.id = imgId;
+        imgEl.className = imgClass;
+        imgEl.alt = "";
+        container.prepend(imgEl);
+      }
+      imgEl.src = clean;
+      container.classList.add("has-img");
+      container.style.backgroundImage = "";
+    } else {
+      if (imgEl) imgEl.remove();
+      container.classList.remove("has-img");
+      container.style.backgroundImage = "";
+    }
+  }
+
+  function commitCrop() {
+    const stage = $("cropStage");
+    const img = $("cropImg");
+    if (!stage || !img || !img.naturalWidth) return;
+    const data = exportCroppedDataUrl(stage, img);
+    if (!data) {
+      closeCrop();
+      toast("Could not process that image", true, "error");
+      return;
+    }
     if (crop.kind === "plCover" || crop.kind === "plBanner") {
       const cover = crop.kind === "plCover";
-      if (state.plDraft) {
-        if (cover) state.plDraft.cover = data;
-        else state.plDraft.banner = data;
-        paintPlEditor();
-      }
-      if (crop.plIndex >= 0 && state.playlists[crop.plIndex]) {
-        const p = state.playlists[crop.plIndex];
+      const p = crop.plIndex >= 0 ? state.playlists[crop.plIndex] : null;
+      if (p) {
         if (cover) p.cover = data;
         else p.banner = data;
-        savePlaylists();
+        if (state.plDraft) {
+          if (cover) state.plDraft.cover = data;
+          else state.plDraft.banner = data;
+          paintPlEditor();
+        }
+        const savedOk = savePlaylists({ replacePlaylists: true });
+        closeCrop();
+        if (savedOk) toast(cover ? "Cover saved" : "Banner saved", true, "success");
+        const plBanner = $("plBanner");
+        if (plBanner && !cover) {
+          setBannerImgElement(plBanner, "plBannerImg", "pl-banner-bg", data);
+          const pickPlBanner = $("pickPlBanner");
+          if (pickPlBanner) pickPlBanner.innerHTML = `<span class="material-symbols-outlined">wallpaper</span> Change banner`;
+        }
+        if (cover) {
+          document.querySelectorAll("#pickPlCover img, #pickPlCover2 img, .lib-cover").forEach((im) => {
+            im.src = data;
+          });
+        }
+        if (state.view === "library") render();
+        renderPlaylistsNav();
+        return;
+      }
+      if (crop.plIndex === -1 && state.plDraft && state.plDraft.open) {
+        if (cover) state.plDraft.cover = data;
+        else state.plDraft.banner = data;
+        closeCrop();
+        paintPlEditor();
+        toast(cover ? "Cover added" : "Banner added", true, "success");
+        return;
       }
       closeCrop();
-      toast(cover ? "Cover updated instantly" : "Banner updated instantly", true, "success");
-      // Instant DOM updates for active playlist view
-      const plBanner = $("plBanner");
-      if (plBanner && !cover) {
-        plBanner.style.backgroundImage = `url("${data}")`;
-        plBanner.classList.add("has-img");
-        const pickPlBanner = $("pickPlBanner");
-        if (pickPlBanner) pickPlBanner.innerHTML = `<span class="material-symbols-outlined">wallpaper</span> Change banner`;
-      }
-      if (cover) {
-        document.querySelectorAll("#pickPlCover img, #pickPlCover2 img, .lib-cover").forEach((im) => {
-          im.src = data;
-        });
-      }
-      renderPlaylistsNav();
+      toast(cover ? "Could not save cover" : "Could not save banner", true, "error");
       return;
     }
     state.prefs.avatar = data;
@@ -13200,6 +14172,7 @@
       artwork: safeImageUrl(rawTrack.artwork || item.artwork || "/cover-default.jpg"),
       duration: Number(rawTrack.duration) || 0,
       playQuery: String(rawTrack.playQuery || `${title} ${artist} official audio`).trim(),
+      ...(typeof rawTrack.isExplicit === "boolean" ? { isExplicit: rawTrack.isExplicit } : {}),
     };
     const id = String(item.id || `release:${item.artistKey || artistKey({ artist })}:${notificationTrackKey(track)}`).trim();
     return {
@@ -13272,6 +14245,7 @@
       artwork: safeImageUrl(latest.artwork || followed.artwork || "/cover-default.jpg"),
       duration: Number(latest.duration) || 0,
       playQuery: String(latest.playQuery || `${latest.title} ${artist} official audio`).trim(),
+      ...(typeof latest.isExplicit === "boolean" ? { isExplicit: latest.isExplicit } : {}),
     };
     const key = notificationTrackKey(track) || String(latest.title).toLowerCase();
     return normalizeReleaseNotification({
@@ -13319,12 +14293,33 @@
     state.showNotifications = false;
     state.showProfile = false;
     syncNotificationSurface({ immediate: true });
-    openArtistProfile({
-      name: item.artist,
-      artwork: item.artwork,
-      source: item.source,
-      query: item.artist,
-    });
+    const raw = item.track && typeof item.track === "object" ? item.track : {};
+    const rawRelease = String(raw.releaseDate || item.releaseDate || "").trim();
+    let releaseDate = rawRelease;
+    let derivedYear = raw.year ? String(raw.year) : "";
+    if (rawRelease && !/^\d{4}$/.test(rawRelease)) {
+      const parsed = new Date(rawRelease);
+      if (!Number.isNaN(parsed.getTime())) {
+        releaseDate = parsed.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+        if (!derivedYear) derivedYear = String(parsed.getFullYear());
+      }
+    } else if (rawRelease && /^\d{4}$/.test(rawRelease) && !derivedYear) {
+      derivedYear = rawRelease;
+    }
+    const track = {
+      ...raw,
+      id: String(raw.id || raw.trackId || raw.videoId || item.id).trim(),
+      trackId: String(raw.trackId || "").trim(),
+      videoId: String(raw.videoId || "").trim(),
+      title: String(raw.title || item.title || "").trim(),
+      artist: String(raw.artist || item.artist || "").trim(),
+      album: String(raw.album || item.album || "").trim(),
+      releaseDate,
+      ...(derivedYear ? { year: derivedYear } : {}),
+      artwork: safeImageUrl(raw.artwork || item.artwork || "/cover-default.jpg"),
+      source: String(raw.source || item.source || "catalog"),
+    };
+    openTrackDetail(track);
   }
   function notificationDrawerHTML() {
     const items = notificationEntries();
@@ -13343,7 +14338,7 @@
       </div>
       <div class="notification-drawer-list" aria-live="polite">
         ${items.length ? items.map((item, index) => `<button type="button" class="notification-item${item.read ? "" : " unread"}" data-open-release-notification="${escapeAttr(item.id)}" style="--notification-index:${index}" aria-label="${escapeAttr(`${item.artist} released ${item.title}`)}">
-          <span class="notification-art"><img src="${escapeAttr(item.artwork)}" alt="" loading="lazy" onerror="this.src='/cover-default.jpg'"/></span>
+          <span class="notification-art"><img src="${escapeAttr(item.artwork)}" alt="" loading="lazy" data-err="cover"/></span>
           <span class="notification-copy">
             <span class="notification-meta"><span>New release</span><time>${escapeHTML(notificationDateLabel(item))}</time></span>
             <strong>${escapeHTML(item.artist)}</strong>
@@ -13398,7 +14393,8 @@
 
   function setNotificationLiquidMetrics(button, drawer) {
     if (!button || !drawer) return;
-    const source = button.getBoundingClientRect();
+    const anchorEl = (button.id === "profileBtn" && button.querySelector("img")) ? button.querySelector("img") : button;
+    const source = anchorEl.getBoundingClientRect();
     const target = drawer.getBoundingClientRect();
     if (!source.width || !source.height || !target.width || !target.height) return;
     const sourceCenterX = source.left + source.width / 2;
@@ -13409,6 +14405,8 @@
     drawer.style.setProperty("--notification-liquid-from-y", `${sourceCenterY - targetCenterY}px`);
     drawer.style.setProperty("--notification-liquid-from-scale-x", String(Math.max(0.06, Math.min(1.1, source.width / target.width))));
     drawer.style.setProperty("--notification-liquid-from-scale-y", String(Math.max(0.06, Math.min(1.1, source.height / target.height))));
+    drawer.style.setProperty("--notification-liquid-origin-x", `${Math.round(sourceCenterX - target.left)}px`);
+    drawer.style.setProperty("--notification-liquid-origin-y", `${Math.round(sourceCenterY - target.top)}px`);
   }
 
   function applyNotificationLiquidState(drawer, button, nextState) {
@@ -13427,9 +14425,17 @@
 
   function beginNotificationLiquidOpen(drawer, button) {
     if (!drawer) return;
+    const token = String((Number(drawer.dataset.liquidAnimToken || 0) || 0) + 1);
+    drawer.dataset.liquidAnimToken = token;
     applyNotificationLiquidState(drawer, button, "closed");
+    void drawer.offsetWidth;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const cs = window.getComputedStyle(drawer);
+      void cs.opacity;
+      void cs.transform;
+    }
     const open = () => {
-      if (!drawer.isConnected || !state.showNotifications) return;
+      if (!drawer.isConnected || !state.showNotifications || drawer.dataset.liquidAnimToken !== token) return;
       drawer.classList.remove("notification-drawer-liquid-closed", "notification-drawer-liquid-closing");
       drawer.classList.add("notification-drawer-liquid-open");
       drawer.removeAttribute("aria-hidden");
@@ -13443,6 +14449,7 @@
 
   function beginNotificationLiquidClose(drawer, button) {
     if (!drawer) return;
+    drawer.dataset.liquidAnimToken = String((Number(drawer.dataset.liquidAnimToken || 0) || 0) + 1);
     setNotificationLiquidMetrics(button, drawer);
     drawer.classList.add("notification-drawer-liquid");
     drawer.classList.remove("notification-drawer-liquid-closing");
@@ -13547,7 +14554,7 @@
     beginNotificationLiquidClose(drawer, button);
     notificationCloseTimer = setTimeout(() => {
       if (!state.showNotifications && drawer.isConnected) drawer.remove();
-    }, 290);
+    }, 240);
   }
 
   function setProfileLiquidMetrics(button, menu) {
@@ -13572,9 +14579,17 @@
 
   function beginProfileLiquidOpen(menu, button) {
     if (!menu) return;
+    const token = String((Number(menu.dataset.liquidAnimToken || 0) || 0) + 1);
+    menu.dataset.liquidAnimToken = token;
     applyProfileLiquidState(menu, button, "closed");
+    void menu.offsetWidth;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const cs = window.getComputedStyle(menu);
+      void cs.opacity;
+      void cs.transform;
+    }
     const open = () => {
-      if (!menu.isConnected || !state.showProfile || state.view !== "home") return;
+      if (!menu.isConnected || !state.showProfile || state.view !== "home" || menu.dataset.liquidAnimToken !== token) return;
       menu.classList.remove("profile-menu-liquid-closed", "profile-menu-liquid-closing");
       menu.classList.add("profile-menu-liquid-open");
       menu.removeAttribute("aria-hidden");
@@ -13588,6 +14603,7 @@
 
   function beginProfileLiquidClose(menu, button) {
     if (!menu) return;
+    menu.dataset.liquidAnimToken = String((Number(menu.dataset.liquidAnimToken || 0) || 0) + 1);
     setProfileLiquidMetrics(button, menu);
     menu.classList.add("profile-menu-liquid");
     menu.classList.remove("profile-menu-liquid-closing");
@@ -13712,7 +14728,7 @@
     beginProfileLiquidClose(menu, button);
     profileCloseTimer = setTimeout(() => {
       if (!state.showProfile && menu.isConnected) menu.remove();
-    }, 290);
+    }, 240);
   }
 
 
@@ -13876,7 +14892,7 @@
     return `<div class="card-wrap">
       <button type="button" class="card card-hit" data-open-home-pl="${escapeAttr(group)}" data-pl-i="${i}" data-title="${escapeAttr(seedTitle)}" data-artist="${escapeAttr(seedArtist)}">
         <div class="art">
-          <img src="${escapeAttr(art)}" alt="" loading="lazy" onerror="handleImgErr(this)"/>
+          <img src="${escapeAttr(art)}" alt="" loading="lazy" data-err="img-err"/>
           <span class="badge yt">Playlist</span>
         </div>
         <h3>${escapeHTML(p.title || "Playlist")}</h3>
@@ -14129,7 +15145,7 @@
     return `<div class="card-wrap">
       <button type="button" class="card card-hit" data-open-fy="${i}">
         <div class="art">
-          <img src="${escapeAttr(art)}" alt="" loading="lazy" onerror="this.src='/cover-default.jpg'"/>
+          <img src="${escapeAttr(art)}" alt="" loading="lazy" data-err="cover"/>
           <span class="badge yt">Playlist</span>
         </div>
         <h3>${escapeHTML(p.title || "Playlist")}</h3>
@@ -14403,7 +15419,7 @@
     return `<div class="card-wrap">
       <button type="button" class="card card-hit" data-open-taste-pl="${i}">
         <div class="art">
-          <img src="${escapeAttr(art)}" alt="" loading="lazy" onerror="this.src='/cover-default.jpg'"/>
+          <img src="${escapeAttr(art)}" alt="" loading="lazy" data-err="cover"/>
           <span class="badge yt">Playlist</span>
         </div>
         <h3>${escapeHTML(p.title || "Taste Mix")}</h3>
@@ -14469,7 +15485,7 @@
     return `<div class="card-wrap">
       <button type="button" class="card card-hit" data-open-viral="${i}">
         <div class="art">
-          <img src="${escapeAttr(art)}" alt="" loading="lazy" onerror="this.src='/cover-default.jpg'"/>
+          <img src="${escapeAttr(art)}" alt="" loading="lazy" data-err="cover"/>
           <span class="badge yt">Viral</span>
         </div>
         <h3>${escapeHTML(p.title || "Viral Hit")} ${emoji}</h3>
@@ -14790,7 +15806,7 @@
 
   function artistHitHTML(a, i) {
     return `<button type="button" class="lib-row artist" data-open-artist="${i}" data-artist-name="${escapeAttr(a.name || "")}" data-artist-id="${escapeAttr(a.id || "")}">
-      <img class="round" src="${escapeAttr(a.artwork || "/cover-default.jpg")}" alt="" onerror="this.src='/cover-default.jpg'"/>
+      <img class="round" src="${escapeAttr(a.artwork || "/cover-default.jpg")}" alt="" data-err="cover"/>
       <div>
         <div class="t-title">${escapeHTML(a.name)}</div>
         <div class="t-sub">Artist</div>
@@ -14804,7 +15820,7 @@
     if (p.year) extra.push(`${p.year}`);
     if (p.trackCount) extra.push(`${p.trackCount} songs`);
     return `<button type="button" class="lib-row" data-ytpl="${escapeAttr(p.playlistId || "")}" data-pl-q="${escapeAttr(p.query || p.title || "")}">
-      <img src="${escapeAttr(p.artwork || "/cover-default.jpg")}" alt="" onerror="this.src='/cover-default.jpg'"/>
+      <img src="${escapeAttr(p.artwork || "/cover-default.jpg")}" alt="" data-err="cover"/>
       <div>
         <div class="t-title">${escapeHTML(p.title)}</div>
         <div class="t-sub">${kind}${p.artist ? " · " + escapeHTML(p.artist) : ""}${extra.length ? " · " + escapeHTML(extra.join(" · ")) : ""}</div>
@@ -15030,7 +16046,7 @@
     return `
       <button class="chip-btn" id="artistBack" type="button"><span class="material-symbols-outlined">arrow_back</span> Back</button>
       <div class="artist-profile">
-        <img class="artist-photo" src="${escapeAttr(a.artwork || "/cover-default.jpg")}" alt="" onerror="this.src='/cover-default.jpg'"/>
+        <img class="artist-photo" src="${escapeAttr(a.artwork || "/cover-default.jpg")}" alt="" data-err="cover"/>
         <div>
           <p class="lib-kicker">Artist</p>
           <h1>${escapeHTML(a.name)}</h1>
@@ -15143,7 +16159,7 @@
     const topIdx = top ? artists.indexOf(top) : -1;
     const hero = (f === "all" && top) ? `
       <button type="button" class="artist-hero" data-open-artist="${topIdx >= 0 ? topIdx : 0}" data-artist-name="${escapeAttr(top.name || "")}" data-artist-id="${escapeAttr(top.id || "")}">
-        <img class="round" src="${escapeAttr(top.artwork || "/cover-default.jpg")}" alt="" onerror="this.src='/cover-default.jpg'"/>
+        <img class="round" src="${escapeAttr(top.artwork || "/cover-default.jpg")}" alt="" data-err="cover"/>
         <div>
           <p class="lib-kicker">Artist</p>
           <h2>${escapeHTML(top.name)}</h2>
@@ -15292,11 +16308,6 @@
               ${cur === opt.id ? `<span class="material-symbols-outlined" style="margin-left:auto;color:#30d158">check</span>` : ""}
             </button>
           `).join("")}
-          <div style="height:1px;background:rgba(255,255,255,0.1);margin:6px 0"></div>
-          <button type="button" class="sheet-item" id="sheetManagePins">
-            <span class="material-symbols-outlined">push_pin</span>
-            <span>Pin or unpin folders</span>
-          </button>
         </div>`,
       ok: "Close",
       onOk: () => {},
@@ -15313,19 +16324,36 @@
           render();
         });
       });
-      const pinBtn = card.querySelector("#sheetManagePins");
-      if (pinBtn) {
-        pinBtn.addEventListener("click", () => {
-          hideModal();
-          openPinFoldersModal();
-        });
-      }
+    }
+  }
+  function openPinFolderActionModal(pinId, label) {
+    if (!pinId) return;
+    const pinned = isItemPinned(pinId);
+    showModal({
+      title: label || "Folder",
+      body: `
+        <div class="sheet-list">
+          <button type="button" class="sheet-item" data-toggle-single-pin="${escapeAttr(pinId)}">
+            <span class="material-symbols-outlined${pinned ? " filled" : ""}" style="color:${pinned ? "#30d158" : "inherit"}">${pinned ? "keep_off" : "push_pin"}</span>
+            <span>${pinned ? "Unpin folder" : "Pin to top"}</span>
+          </button>
+        </div>`,
+      ok: "Cancel",
+      onOk: () => {},
+    });
+    const card = $("modalCard");
+    const btn = card && card.querySelector("[data-toggle-single-pin]");
+    if (btn) {
+      btn.addEventListener("click", () => {
+        hideModal();
+        togglePinItem(pinId);
+      });
     }
   }
   function openPinFoldersModal() {
     const folders = [
       { id: "liked", title: "Liked Songs" },
-      { id: "downloads", title: "Downloads" },
+      ...(Array.isArray(state.downloads) && state.downloads.length > 0 ? [{ id: "downloads", title: "Downloads" }] : []),
       ...state.playlists.map((p, i) => ({ id: `pl:${i}`, title: p.name || `Playlist ${i + 1}` })),
     ];
     showModal({
@@ -15391,7 +16419,11 @@
       if (preview) preview.innerHTML = `<div class="ly-wait" style="padding:12px">Fetching Spotify metadata…</div>`;
 
       try {
-        const res = await fetch(`/api/spotify/resolve?url=${encodeURIComponent(val)}`);
+        const spBase = typeof API_BASE === "string" ? API_BASE : "";
+        const fetchOpts = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? { signal: AbortSignal.timeout(35000) }
+          : undefined;
+        const res = await fetch(`${spBase}/api/spotify/resolve?url=${encodeURIComponent(val)}`, fetchOpts);
         const data = await res.json();
         if (!data || !data.ok || !data.tracks || !data.tracks.length) {
           if (preview) preview.innerHTML = `<p class="empty" style="padding:12px;color:#ff8aa0">Could not resolve this Spotify link. Ensure it is a valid playlist or track URL.</p>`;
@@ -15401,7 +16433,7 @@
         if (preview) {
           preview.innerHTML = `
             <div style="display:flex;align-items:center;gap:12px;padding:12px;background:rgba(255,255,255,0.06);border-radius:12px;margin-top:8px">
-              <img src="${escapeAttr(data.artwork || "/cover-default.jpg")}" style="width:52px;height:52px;border-radius:8px;object-fit:cover" onerror="this.src='/cover-default.jpg'" />
+              <img src="${escapeAttr(data.artwork || "/cover-default.jpg")}" style="width:52px;height:52px;border-radius:8px;object-fit:cover" data-err="cover" />
               <div style="flex:1;min-width:0">
                 <strong style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHTML(data.title)}</strong>
                 <span style="font-size:12px;opacity:0.75">${escapeHTML(data.artist)} · ${data.trackCount} track${data.trackCount === 1 ? "" : "s"}</span>
@@ -15419,6 +16451,7 @@
           if (saveBtn) {
             saveBtn.addEventListener("click", () => {
               const newPl = {
+                id: "pl_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8),
                 name: data.title || "Spotify Import",
                 cover: data.artwork || "",
                 banner: data.artwork || "",
@@ -15453,11 +16486,138 @@
     if (initialUrl && initialUrl.trim()) setTimeout(doFetch, 100);
   }
 
+  function cloneFixedPlaylistTrack(t, addedAt) {
+    if (!t || typeof t !== "object") return null;
+    const rawKey = typeof trackKey === "function" ? trackKey(t) : "";
+    const cleanId = String(t.id || rawKey || `${t.title || ""}-${t.artist || ""}`).trim();
+    const out = {
+      id: cleanId,
+      source: t.source || "",
+      title: String(t.title || "Untitled").trim(),
+      artist: String(t.artist || "Artist").trim(),
+      album: String(t.album || "").trim(),
+      duration: Number(t.duration || 0) || 0,
+      artwork: String(t.artwork || "").trim(),
+      playQuery: String(t.playQuery || `${t.title || ""} ${t.artist || ""} official audio`).trim(),
+      addedAt: Number.isFinite(Number(addedAt)) && Number(addedAt) > 0 ? Number(addedAt) : Date.now(),
+    };
+    if (t.rawId != null && t.rawId !== "") out.rawId = String(t.rawId);
+    if (t.videoId) out.videoId = String(t.videoId);
+    if (t.trackId != null && t.trackId !== "") out.trackId = String(t.trackId);
+    if (t.artistId != null && t.artistId !== "") out.artistId = String(t.artistId);
+    if (t.artistPicture) out.artistPicture = String(t.artistPicture);
+    if (t.isrc) out.isrc = String(t.isrc);
+    if (typeof t.isExplicit === "boolean") out.isExplicit = t.isExplicit;
+    if (t.releaseDate) out.releaseDate = String(t.releaseDate);
+    if (t.year) out.year = String(t.year);
+    if (t.isMusic === false) out.isMusic = false;
+    if (Array.isArray(t._ytCandidates)) {
+      out._ytCandidates = t._ytCandidates.map((c) => (c && typeof c === "object" ? { ...c } : c));
+    }
+    return out;
+  }
+
+  function externalPlaylistSourceKey(kind, meta) {
+    if (kind === "discovery") {
+      const week = String((meta && meta.week) || (state.discovery && state.discovery.week) || "").trim();
+      return week ? `discovery:${week}` : "discovery";
+    }
+    if (kind === "catalog") {
+      const p = meta || state.catalogPlaylist || {};
+      if (p.shelfId) return `catalog:shelf:${String(p.shelfId).trim()}`;
+      if (p.playlistId) return `catalog:pl:${String(p.playlistId).trim()}`;
+      const qOrTitle = String(p.query || p.title || "").trim().toLowerCase();
+      return qOrTitle ? `catalog:q:${qOrTitle}` : "catalog";
+    }
+    if (kind === "yt-liked") return "yt-liked";
+    if (kind === "yt-pl") {
+      const id = String((meta && meta.id) || (state.ytOpen && state.ytOpen.id) || "").trim();
+      return id ? `yt-pl:${id}` : "yt-pl";
+    }
+    return "";
+  }
+
+  function findSavedPlaylistIndexBySourceKey(sourceKey) {
+    if (!sourceKey || !Array.isArray(state.playlists)) return -1;
+    return state.playlists.findIndex((p) => p && p.savedFromKey === sourceKey);
+  }
+
+  function saveExternalPlaylistToLibrary(opts) {
+    const info = opts || {};
+    const sourceKey = String(info.sourceKey || "").trim();
+    const existingIdx = findSavedPlaylistIndexBySourceKey(sourceKey);
+    if (existingIdx >= 0 && state.playlists[existingIdx]) {
+      rememberScroll();
+      state.playlistFrom = (state.view === "library" && state.activePlaylist != null) ? (state.playlistFrom || "library") : (state.view || "library");
+      state.view = "library";
+      state.activePlaylist = existingIdx;
+      navPush();
+      paintNav(false);
+      return existingIdx;
+    }
+    const rawTracks = asArray(info.tracks).filter(Boolean);
+    if (!rawTracks.length) {
+      toast("No songs ready to save yet");
+      return -1;
+    }
+    const stamp = Date.now();
+    const fixedTracks = rawTracks.map((t) => cloneFixedPlaylistTrack(t, stamp)).filter(Boolean);
+    if (!fixedTracks.length) {
+      toast("No songs ready to save yet");
+      return -1;
+    }
+    const cleanName = String(info.name || "Playlist").trim() || "Playlist";
+    const rawCover = String(info.cover || (fixedTracks[0] && fixedTracks[0].artwork) || "").trim();
+    const initialCover = rawCover === "/cover-default.jpg" ? "" : rawCover;
+    const copy = {
+      id: "pl_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8),
+      name: cleanName,
+      tracks: fixedTracks,
+      cover: initialCover,
+      banner: "",
+      fixedSnapshot: true,
+    };
+    if (sourceKey) copy.savedFromKey = sourceKey;
+    clearDeletedPlaylistTombstone(cleanName);
+    state.playlists.push(copy);
+    savePlaylists({ replacePlaylists: true });
+    renderPlaylistsNav();
+    toast(`Added "${cleanName}" to Your Library`, true, "success");
+    render();
+    return state.playlists.length - 1;
+  }
+
+  function shufflePlayList(list) {
+    const arr = asArray(list).filter(Boolean);
+    if (!arr.length) return;
+    let startIdx = Math.floor(Math.random() * arr.length);
+    const cur = typeof current === "function" ? current() : null;
+    const isSame = typeof isSameSongClient === "function"
+      ? (a, b) => isSameSongClient(a, b)
+      : (a, b) => Boolean(a && b && a.id && a.id === b.id);
+    if (arr.length > 1 && cur && arr[startIdx] && isSame(arr[startIdx], cur)) {
+      startIdx = (startIdx + 1 + Math.floor(Math.random() * (arr.length - 1))) % arr.length;
+    }
+    state.shuffle = true;
+    if (typeof IS_NATIVE !== "undefined" && IS_NATIVE && typeof syncNativeQueuePrefs === "function") syncNativeQueuePrefs();
+    playFromList(arr, startIdx);
+    renderChrome();
+    savePlayerSession(true);
+  }
+
   function renderLibrary() {
     const pl = state.activePlaylist;
+    const findSavedIdx = (kind, meta) => {
+      if (typeof externalPlaylistSourceKey !== "function" || typeof findSavedPlaylistIndexBySourceKey !== "function") return -1;
+      return findSavedPlaylistIndexBySourceKey(externalPlaylistSourceKey(kind, meta));
+    };
+    const saveToLibBtnHTML = (btnId, savedIdx) => savedIdx >= 0
+      ? `<button class="chip-btn icon-only is-saved" id="${btnId}" data-saved-pl="${savedIdx}" type="button" title="Open saved copy in Your Library" aria-label="In Your Library"><span class="material-symbols-outlined filled">library_add_check</span></button>`
+      : `<button class="chip-btn icon-only" id="${btnId}" type="button" title="Add to your Library" aria-label="Add to your Library"><span class="material-symbols-outlined">library_add</span></button>`;
     if (pl === "discovery") {
       const tracks = (state.discovery && state.discovery.tracks) || [];
       const week = (state.discovery && state.discovery.week) || "";
+      const discSavedIdx = findSavedIdx("discovery", state.discovery);
       return `
         <div class="lib-detail">
           <button class="chip-btn page-back" id="libBack" type="button"><span class="material-symbols-outlined">arrow_back</span> Back</button>
@@ -15468,9 +16628,15 @@
               <h1>Discovery Mix</h1>
               <p class="lib-stats">${trackStats(tracks)}</p>
               <p class="lib-note">${week ? "Week of " + escapeHTML(week) : "Refreshes every Monday"}</p>
-              ${tracks.length ? `<button class="filled-btn" id="playDiscovery" type="button"><span class="material-symbols-outlined filled">play_arrow</span> Play</button>` : ""}
+              ${tracks.length ? `
+                <div class="lib-hero-actions">
+                  <button class="filled-btn" id="playDiscovery" type="button"><span class="material-symbols-outlined filled">play_arrow</span> Play</button>
+                  <button class="chip-btn" id="shuffleDiscovery" type="button"><span class="material-symbols-outlined">shuffle</span> Shuffle</button>
+                  ${saveToLibBtnHTML("saveDiscoveryToLib", discSavedIdx)}
+                </div>` : ""}
             </div>
           </div>
+          ${tracks.length ? nativePlaylistBarHTML() : ""}
           <div class="list">${tracks.map((tr, i) => libTrackHTML(tr, i)).join("") || `<div class="empty"><h3>Mix is still building</h3><p>Open this again in a moment.</p></div>`}</div>
         </div>`;
     }
@@ -15482,19 +16648,26 @@
       const heroArt = (isCountryTrendPlId(p.shelfId) && firstTrack && firstTrack.artwork)
         ? firstTrack.artwork
         : (p.artwork || (firstTrack && firstTrack.artwork) || "/cover-default.jpg");
+      const catalogSavedIdx = findSavedIdx("catalog", p);
       return `
         <div class="lib-detail">
           <button class="chip-btn page-back" id="libBack" type="button"><span class="material-symbols-outlined">arrow_back</span> Back</button>
           <div class="lib-hero custom-pl" data-title="${escapeAttr((firstTrack && firstTrack.title) || p.title || "")}" data-artist="${escapeAttr((firstTrack && firstTrack.artist) || p.artist || "")}">
-            <img class="lib-cover" src="${escapeAttr(heroArt)}" alt="" onerror="handleImgErr(this)"/>
+            <img class="lib-cover" src="${escapeAttr(heroArt)}" alt="" data-err="img-err"/>
             <div class="lib-hero-copy">
               <p class="lib-kicker">Playlist</p>
               <h1>${escapeHTML(p.title || "Playlist")}</h1>
               <p class="lib-stats">${p.loading ? "Loading songs…" : trackStats(tracks)}</p>
               <p class="lib-note">${escapeHTML(p.artist || "Muchi")}</p>
-              ${tracks.length ? `<button class="filled-btn" id="playCatalog" type="button"><span class="material-symbols-outlined filled">play_arrow</span> Play</button>` : ""}
+              ${tracks.length ? `
+                <div class="lib-hero-actions">
+                  <button class="filled-btn" id="playCatalog" type="button"><span class="material-symbols-outlined filled">play_arrow</span> Play</button>
+                  <button class="chip-btn" id="shuffleCatalog" type="button"><span class="material-symbols-outlined">shuffle</span> Shuffle</button>
+                  ${saveToLibBtnHTML("saveCatalogToLib", catalogSavedIdx)}
+                </div>` : ""}
             </div>
           </div>
+          ${tracks.length ? nativePlaylistBarHTML() : ""}
           <div class="list">${tracks.map((t, i) => libTrackHTML(t, i)).join("")}${p.loading ? `<div class="ly-wait">${tracks.length ? "Loading the rest of the playlist…" : "Loading songs…"}</div>` : (tracks.length ? "" : `<div class="empty"><h3>No songs in this playlist</h3></div>`)}</div>
         </div>`;
     }
@@ -15513,10 +16686,12 @@
               <p class="lib-note">Your hearts on this phone</p>
               <div class="lib-hero-actions">
                 ${state.liked.length ? `<button class="filled-btn" id="playLiked" type="button"><span class="material-symbols-outlined filled">play_arrow</span> Play</button>` : ""}
+                ${state.liked.length ? `<button class="chip-btn" id="shuffleLiked" type="button"><span class="material-symbols-outlined">shuffle</span> Shuffle</button>` : ""}
                 <button class="chip-btn" id="libSortTrackBtn" type="button"><span class="material-symbols-outlined">swap_vert</span> ${trackSortLabel}</button>
               </div>
             </div>
           </div>
+          ${sortedLiked.length ? nativePlaylistBarHTML() : ""}
           <div class="list">${sortedLiked.map((t, i) => libTrackHTML(t, i)).join("") || emptyLib()}</div>
         </div>`;
     }
@@ -15535,11 +16710,13 @@
               <p class="lib-note">Saved on this device with synced lyrics for offline listening</p>
               <div class="lib-hero-actions">
                 ${tracks.length ? `<button class="filled-btn" id="playDownloads" type="button"><span class="material-symbols-outlined filled">play_arrow</span> Play</button>` : ""}
+                ${tracks.length ? `<button class="chip-btn" id="shuffleDownloads" type="button"><span class="material-symbols-outlined">shuffle</span> Shuffle</button>` : ""}
                 ${tracks.length ? `<button class="chip-btn" id="syncOfflineLyricsBtn" type="button"><span class="material-symbols-outlined">subtitles</span> Sync Lyrics</button>` : ""}
                 ${tracks.length ? `<button class="chip-btn" id="clearDownloads" type="button"><span class="material-symbols-outlined">delete_sweep</span> Delete all</button>` : ""}
               </div>
             </div>
           </div>
+          ${tracks.length ? nativePlaylistBarHTML() : ""}
           <div class="list">${tracks.map((t, i) => libTrackHTML(t, i, { isDownload: true })).join("") || emptyLib()}</div>
         </div>`;
     }
@@ -15549,6 +16726,7 @@
       const showAll = !!state.prefs.ytShowAllLiked;
       const tracks = showAll ? rawTracks : rawTracks.filter((t) => t && t.isMusic !== false);
       const filteredOutCount = rawTracks.length - tracks.length;
+      const ytLikedSavedIdx = findSavedIdx("yt-liked");
       return `
         <div class="lib-detail">
           <button class="chip-btn page-back" id="libBack" type="button"><span class="material-symbols-outlined">arrow_back</span> Back</button>
@@ -15561,6 +16739,8 @@
               <p class="lib-note">From your YouTube account</p>
               <div class="lib-hero-actions">
                 ${tracks.length ? `<button class="filled-btn" id="playYtLiked" type="button"><span class="material-symbols-outlined filled">play_arrow</span> Play</button>` : ""}
+                ${tracks.length ? `<button class="chip-btn" id="shuffleYtLiked" type="button"><span class="material-symbols-outlined">shuffle</span> Shuffle</button>` : ""}
+                ${tracks.length ? saveToLibBtnHTML("saveYtLikedToLib", ytLikedSavedIdx) : ""}
                 ${rawTracks.length > 0 && (filteredOutCount > 0 || showAll) ? `
                   <button class="chip-btn" id="toggleYtLikedFilter" type="button" title="Toggle music-only filter">
                     <span class="material-symbols-outlined">${showAll ? "filter_alt" : "music_note"}</span>
@@ -15570,7 +16750,7 @@
               </div>
             </div>
           </div>
-          ${L.loading ? `<div class="ly-wait">Loading YouTube likes…</div>` : (L.error ? `<div class="empty"><h3>Couldn't load YouTube likes</h3><p>Check your connection or reconnect YouTube in Settings.</p></div>` : `<div class="list">${tracks.map((t, i) => libTrackHTML(t, i)).join("") || emptyLib()}</div>`)}
+          ${L.loading ? `<div class="ly-wait">Loading YouTube likes…</div>` : (L.error ? `<div class="empty"><h3>Couldn't load YouTube likes</h3><p>Check your connection or reconnect YouTube in Settings.</p></div>` : `${tracks.length ? nativePlaylistBarHTML() : ""}<div class="list">${tracks.map((t, i) => libTrackHTML(t, i)).join("") || emptyLib()}</div>`)}
         </div>`;
     }
     if (typeof pl === "string" && pl.indexOf("yt-pl:") === 0) {
@@ -15579,11 +16759,12 @@
       const showAll = !!state.prefs.ytShowAllPl;
       const tracks = showAll ? rawTracks : rawTracks.filter((t) => t && t.isMusic !== false);
       const filteredOutCount = rawTracks.length - tracks.length;
+      const ytPlSavedIdx = findSavedIdx("yt-pl", o);
       return `
         <div class="lib-detail">
           <button class="chip-btn page-back" id="libBack" type="button"><span class="material-symbols-outlined">arrow_back</span> Back</button>
           <div class="lib-hero custom-pl">
-            <img class="lib-cover" src="${escapeAttr(o.artwork || (tracks[0] && tracks[0].artwork) || "/cover-default.jpg")}" alt="" onerror="this.src='/cover-default.jpg'"/>
+            <img class="lib-cover" src="${escapeAttr(o.artwork || (tracks[0] && tracks[0].artwork) || "/cover-default.jpg")}" alt="" data-err="cover"/>
             <div class="lib-hero-copy">
               <p class="lib-kicker">YouTube Playlist</p>
               <h1>${escapeHTML(o.title || "Playlist")}</h1>
@@ -15591,6 +16772,8 @@
               <p class="lib-note">From your YouTube account</p>
               <div class="lib-hero-actions">
                 ${tracks.length ? `<button class="filled-btn" id="playYtPl" type="button"><span class="material-symbols-outlined filled">play_arrow</span> Play</button>` : ""}
+                ${tracks.length ? `<button class="chip-btn" id="shuffleYtPl" type="button"><span class="material-symbols-outlined">shuffle</span> Shuffle</button>` : ""}
+                ${tracks.length ? saveToLibBtnHTML("saveYtPlToLib", ytPlSavedIdx) : ""}
                 ${rawTracks.length > 0 && (filteredOutCount > 0 || showAll) ? `
                   <button class="chip-btn" id="toggleYtPlFilter" type="button" title="Toggle music-only filter">
                     <span class="material-symbols-outlined">${showAll ? "filter_alt" : "music_note"}</span>
@@ -15600,34 +16783,30 @@
               </div>
             </div>
           </div>
-          ${o.loading ? `<div class="ly-wait">Loading songs…</div>` : (o.error ? `<div class="empty"><h3>Couldn't load this playlist</h3><p>Check your connection or reconnect YouTube in Settings.</p></div>` : `<div class="list">${tracks.map((t, i) => libTrackHTML(t, i)).join("") || emptyLib()}</div>`)}
+          ${o.loading ? `<div class="ly-wait">Loading songs…</div>` : (o.error ? `<div class="empty"><h3>Couldn't load this playlist</h3><p>Check your connection or reconnect YouTube in Settings.</p></div>` : `${tracks.length ? nativePlaylistBarHTML() : ""}<div class="list">${tracks.map((t, i) => libTrackHTML(t, i)).join("") || emptyLib()}</div>`)}
         </div>`;
     }
     if (typeof pl === "number" && state.playlists[pl]) {
       const p = state.playlists[pl];
       const sortedTracks = sortSongsList(p.tracks);
       const trackSortLabel = state.prefs.trackSort === "oldest" ? "Old to New" : (state.prefs.trackSort === "alpha" ? "A to Z" : "New to Old");
+      const bannerSrc = p.banner ? safeImageUrl(p.banner, "") : "";
       return `
         <div class="lib-detail">
           <button class="chip-btn page-back" id="libBack" type="button"><span class="material-symbols-outlined">arrow_back</span> Back</button>
-          <div class="pl-banner${p.banner ? " has-img" : ""}" id="plBanner"${p.banner ? ` style="background-image: url('${escapeAttr(p.banner)}');"` : ""}>
-            <button type="button" class="chip-btn pl-banner-btn" id="pickPlBanner">
-              <span class="material-symbols-outlined">wallpaper</span>
-              ${p.banner ? "Change banner" : "Add banner"}
-            </button>
+          <div class="pl-banner${bannerSrc ? " has-img" : ""}" id="plBanner">
+            ${bannerSrc ? `<img class="pl-banner-bg" id="plBannerImg" src="${escapeAttr(bannerSrc)}" alt="" data-err="remove-banner"/>` : ""}
             <div class="lib-hero custom-pl">
-              <button type="button" class="lib-cover-btn" id="pickPlCover" title="Change picture">
-                <img class="lib-cover" src="${escapeAttr(playlistArt(p))}" alt="" onerror="this.src='/cover-default.jpg'"/>
-                <span class="lib-cover-edit"><span class="material-symbols-outlined">photo_camera</span></span>
-              </button>
+              <img class="lib-cover" src="${escapeAttr(playlistArt(p))}" alt="" data-err="cover"/>
               <div class="lib-hero-copy">
                 <p class="lib-kicker">Playlist</p>
                 <h1>${escapeHTML(p.name)}</h1>
                 <p class="lib-stats">${trackStats(p.tracks)}</p>
-                <p class="lib-note">${p.tracks.length ? "Made by you" : "Empty playlist"}</p>
+                <p class="lib-note">${p.tracks.length ? (p.fixedSnapshot ? "Saved copy in Your Library" : "Made by you") : "Empty playlist"}</p>
                 <div class="lib-hero-actions">
                   ${p.tracks.length ? `<button class="filled-btn" id="playPl" type="button"><span class="material-symbols-outlined filled">play_arrow</span> Play</button>` : ""}
-                  <button class="chip-btn" id="editPlLook" type="button">Edit look</button>
+                  ${p.tracks.length ? `<button class="chip-btn" id="shufflePl" type="button"><span class="material-symbols-outlined">shuffle</span> Shuffle</button>` : ""}
+                  <button class="chip-btn icon-only" id="editPlLook" type="button" title="Edit look" aria-label="Edit look"><span class="material-symbols-outlined">edit</span></button>
                   <button class="chip-btn" id="libSortTrackBtn" type="button" title="Sort songs">
                     <span class="material-symbols-outlined">swap_vert</span>
                     <span>${trackSortLabel}</span>
@@ -15637,23 +16816,31 @@
               </div>
             </div>
           </div>
+          ${sortedTracks.length ? nativePlaylistBarHTML() : ""}
           <div class="list">${sortedTracks.map((t, i) => libTrackHTML(t, i)).join("") || emptyLib()}</div>
           ${p.tracks.length ? `
           <section class="pl-recs">
             <h2>Recommended</h2>
             <p class="pl-recs-sub">Similar to songs in this playlist</p>
             ${plRecs.loading && String(plRecs.key).split(":")[0] === String(pl) ? `<div class="ly-wait">Finding similar songs…</div>` : ""}
-            <div class="list">${(String(plRecs.key).split(":")[0] === String(pl) ? plRecs.tracks : []).map((t) => `
-              <div class="track-row lib-track rec-row">
-                <button type="button" class="lib-track-main" data-rec-play="${escapeAttr(t.id)}">
-                  <img src="${escapeAttr(artUrl(t))}" alt="" loading="lazy" onerror="this.src='/cover-default.jpg'"/>
+            <div class="list">${(String(plRecs.key).split(":")[0] === String(pl) ? plRecs.tracks : []).map((t) => {
+              const curRec = current();
+              const recActive = typeof isTrackMatchingCurrent === "function" ? isTrackMatchingCurrent(t, curRec) : Boolean(curRec && t && curRec.id === t.id);
+              const recEq = typeof rowPlayingEqHTML === "function" ? rowPlayingEqHTML(Boolean(state.playing && recActive)) : "";
+              const recVid = escapeAttr(typeof trackRowVideoId === "function" ? trackRowVideoId(t) : String((t && t.videoId) || ""));
+              const recTid = escapeAttr(String((t && t.trackId) || ""));
+              return `
+              <div class="track-row lib-track rec-row ${recActive ? "active" : ""}">
+                <button type="button" class="lib-track-main" data-rec-play="${escapeAttr(t.id)}" data-vid="${recVid}" data-tid="${recTid}" data-source="${escapeAttr(t.source || "")}" data-title="${escapeAttr(t.title || "")}" data-artist="${escapeAttr(t.artist || "")}">
+                  <img src="${escapeAttr(artUrl(t))}" alt="" loading="lazy" data-err="cover"/>
                   <div>
-                    <div class="t-title">${escapeHTML(t.title)}${explicitBadgeHTML(t)}</div>
+                    <div class="t-title">${recEq}${escapeHTML(t.title)}${explicitBadgeHTML(t)}</div>
                     <div class="t-sub">${escapeHTML(t.artist)}</div>
                   </div>
                 </button>
                 <button type="button" class="chip-btn rec-add" data-add-rec="${escapeAttr(t.id)}">Add</button>
-              </div>`).join("")}
+              </div>`;
+            }).join("")}
             </div>
           </section>` : ""}
         </div>`;
@@ -15669,7 +16856,6 @@
     }).join("");
     const isGrid = state.prefs.libLayout === "grid";
     const sortMode = state.prefs.libSort || "recents";
-    const sortLabel = sortMode === "newest" ? "New to old" : (sortMode === "oldest" ? "Old to new" : (sortMode === "alpha" ? "A to Z" : "Recents"));
 
     const folderItems = [];
     if (f === "all" || f === "playlists") {
@@ -15678,7 +16864,7 @@
         name: "Liked Songs",
         order: 0,
         render: (pinned) => `
-          <button type="button" class="lib-row${pinned ? " is-pinned" : ""}" data-open-liked>
+          <button type="button" class="lib-row${pinned ? " is-pinned" : ""}" data-open-liked data-pin-id="liked" data-pin-label="Liked Songs">
             <div class="lib-liked-art sm"><span class="material-symbols-outlined filled">favorite</span></div>
             <div>
               <div class="t-title">Liked Songs</div>
@@ -15687,28 +16873,30 @@
             </div>
           </button>`
       });
-      folderItems.push({
-        id: "downloads",
-        name: "Downloads",
-        order: 1,
-        render: (pinned) => `
-          <button type="button" class="lib-row${pinned ? " is-pinned" : ""}" data-open-downloads>
-            <div class="lib-liked-art sm dl"><span class="material-symbols-outlined filled">download_for_offline</span></div>
-            <div>
-              <div class="t-title">Downloads</div>
-              <div class="t-sub">Playlist · ${trackStats(state.downloads)}</div>
-              ${pinned ? `<span class="pin-badge"><span class="material-symbols-outlined filled">push_pin</span> Pinned</span>` : ""}
-            </div>
-          </button>`
-      });
+      if (Array.isArray(state.downloads) && state.downloads.length > 0) {
+        folderItems.push({
+          id: "downloads",
+          name: "Downloads",
+          order: 1,
+          render: (pinned) => `
+            <button type="button" class="lib-row${pinned ? " is-pinned" : ""}" data-open-downloads data-pin-id="downloads" data-pin-label="Downloads">
+              <div class="lib-liked-art sm dl"><span class="material-symbols-outlined filled">download_for_offline</span></div>
+              <div>
+                <div class="t-title">Downloads</div>
+                <div class="t-sub">Playlist · ${trackStats(state.downloads)}</div>
+                ${pinned ? `<span class="pin-badge"><span class="material-symbols-outlined filled">push_pin</span> Pinned</span>` : ""}
+              </div>
+            </button>`
+        });
+      }
       state.playlists.forEach((p, i) => {
         folderItems.push({
           id: `pl:${i}`,
           name: p.name || `Playlist ${i + 1}`,
           order: 2 + i,
           render: (pinned) => `
-            <button type="button" class="lib-row${pinned ? " is-pinned" : ""}" data-open-pl="${i}">
-              <img src="${escapeAttr(playlistArt(p))}" alt="" onerror="this.src='/cover-default.jpg'"/>
+            <button type="button" class="lib-row${pinned ? " is-pinned" : ""}" data-open-pl="${i}" data-pin-id="pl:${i}" data-pin-label="${escapeAttr(p.name || `Playlist ${i + 1}`)}">
+              <img src="${escapeAttr(playlistArt(p))}" alt="" data-err="cover"/>
               <div>
                 <div class="t-title">${escapeHTML(p.name)}</div>
                 ${pinned ? `<span class="pin-badge"><span class="material-symbols-outlined filled">push_pin</span> Pinned</span>` : ""}
@@ -15730,7 +16918,7 @@
 
     const artistRows = state.following.map((a) => `
       <button type="button" class="lib-row artist" data-artist="${escapeAttr(a.key)}">
-        <img class="round" src="${escapeAttr(a.artwork || "/cover-default.jpg")}" alt="" onerror="this.src='/cover-default.jpg'"/>
+        <img class="round" src="${escapeAttr(a.artwork || "/cover-default.jpg")}" alt="" data-err="cover"/>
         <div>
           <div class="t-title">${escapeHTML(a.name)}</div>
           <div class="t-sub">Artist · Following</div>
@@ -15740,6 +16928,7 @@
     const ytOn = !!(state.auth && state.auth.signedIn && state.auth.youtube && state.auth.youtube.connected);
     let ytRows = "";
     if (ytOn) {
+      const ytLikedPinned = isItemPinned("yt-liked");
       const likedRowYt = state.ytLiked
         ? (state.ytLiked.error
           ? `<p class="yt-note">Couldn't load YouTube likes.</p>`
@@ -15747,24 +16936,33 @@
               const rawTracks = state.ytLiked.tracks || [];
               const musicCount = rawTracks.filter((t) => t && t.isMusic !== false).length;
               const countDesc = `${musicCount} song${musicCount === 1 ? "" : "s"}`;
-              return `<button type="button" class="lib-row" data-open-yt-liked>
+              return `<button type="button" class="lib-row${ytLikedPinned ? " is-pinned" : ""}" data-open-yt-liked data-pin-id="yt-liked" data-pin-label="YouTube Liked Songs">
               <div class="lib-liked-art sm yt"><span class="material-symbols-outlined filled">thumb_up</span></div>
               <div>
                 <div class="t-title">Liked Songs</div>
+                ${ytLikedPinned ? `<span class="pin-badge"><span class="material-symbols-outlined filled">push_pin</span> Pinned</span>` : ""}
               </div>
             </button>`;
             })())
         : `<div class="ly-wait">Loading YouTube likes…</div>`;
-      const plsYt = state.ytPlaylists
+      const sortedYtPls = Array.isArray(state.ytPlaylists)
+        ? state.ytPlaylists.slice().sort((a, b) => (isItemPinned(`yt-pl:${b.id}`) ? 1 : 0) - (isItemPinned(`yt-pl:${a.id}`) ? 1 : 0))
+        : null;
+      const plsYt = sortedYtPls
         ? (state.ytPlaylists.error
           ? `<p class="yt-note">Couldn't load YouTube playlists.</p>`
-          : state.ytPlaylists.map((p) => `
-            <button type="button" class="lib-row" data-open-yt-pl="${escapeAttr(p.id)}">
-              <img src="${escapeAttr(p.artwork || "/cover-default.jpg")}" alt="" onerror="this.src='/cover-default.jpg'"/>
+          : sortedYtPls.map((p) => {
+            const ytPinId = `yt-pl:${p.id}`;
+            const ytPinned = isItemPinned(ytPinId);
+            return `
+            <button type="button" class="lib-row${ytPinned ? " is-pinned" : ""}" data-open-yt-pl="${escapeAttr(p.id)}" data-pin-id="${escapeAttr(ytPinId)}" data-pin-label="${escapeAttr(p.title || "Playlist")}">
+              <img src="${escapeAttr(p.artwork || "/cover-default.jpg")}" alt="" data-err="cover"/>
               <div>
                 <div class="t-title">${escapeHTML(p.title)}</div>
+                ${ytPinned ? `<span class="pin-badge"><span class="material-symbols-outlined filled">push_pin</span> Pinned</span>` : ""}
               </div>
-            </button>`).join(""))
+            </button>`;
+          }).join(""))
         : `<div class="ly-wait">Loading YouTube playlists…</div>`;
       ytRows = `
         <div class="yt-group">
@@ -15818,14 +17016,6 @@
       </div>
       <div class="chips lib-chips">${chips}</div>
       <div class="lib-toolbar">
-        <button type="button" class="chip-btn" id="libSortChipBtn">
-          <span class="material-symbols-outlined">swap_vert</span>
-          <span>${sortLabel}</span>
-        </button>
-        <button type="button" class="chip-btn" id="libPinManageBtn">
-          <span class="material-symbols-outlined">push_pin</span>
-          <span>${state.pinnedPlaylists && state.pinnedPlaylists.length ? `${state.pinnedPlaylists.length} Pinned` : "Pin a folder"}</span>
-        </button>
         <button type="button" class="chip-btn" id="libImportSpotifyBtn" title="Import from Spotify">
           <span class="material-symbols-outlined" style="color:#1ed760">sync_alt</span>
           <span>Spotify Import</span>
@@ -15875,6 +17065,15 @@
      It now shows a lightweight in-app modal listing what changed in the
      current release, so the user never leaves the app for a changelog. */
   const WHATS_NEW = [
+    {
+      ver: "1.10.3",
+      title: "Muchi 1.10.3",
+      notes: [
+        "Hardened Content Security Policy across Web and native bundles by removing inline scripts, inline style blocks, and inline event attributes.",
+        "Updated Privacy Policy and Terms of Service support links across Web, Android, and iOS to point to the Muchi GitHub Support Page.",
+        "Added defensive null-safety and runtime stability hardening across Android, iOS, and Web playback, downloads, and modal dialogs.",
+      ],
+    },
     {
       ver: "1.10.2",
       title: "Muchi 1.10.2",
@@ -16090,6 +17289,7 @@
   function openWhatsNew() {
     const modal = $("modal");
     const card = $("modalCard");
+    if (!modal || !card) return;
     clearTimeout(hideModal._t);
     modal.classList.add("sheet");
     card.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div><h2>What's new</h2>
@@ -16100,7 +17300,8 @@
     requestAnimationFrame(() => {
       requestAnimationFrame(() => modal.classList.add("in"));
     });
-    $("mCancel").onclick = () => hideModal();
+    const cancelBtn = $("mCancel");
+    if (cancelBtn) cancelBtn.onclick = () => hideModal();
     modal.onclick = (e) => { if (e.target === modal) hideModal(); };
   }
 
@@ -16155,7 +17356,7 @@
         </div>
         <div class="wn-release">
           <div class="wn-ver">9. Contact</div>
-          <p style="margin:6px 0">Questions about these Terms can be sent to <a href="mailto:twiarimascord@gmail.com">twiarimascord@gmail.com</a>.</p>
+          <p style="margin:6px 0">Questions about these Terms can be sent through the <a href="https://github.com/Kaibshshdheueejw/Muchi" target="_blank" rel="noopener noreferrer">Muchi GitHub Support Page</a>.</p>
         </div>`;
     }
     return `
@@ -16165,7 +17366,7 @@
       </div>
       <div class="wn-release">
         <div class="wn-ver">1. Who operates Muchi</div>
-        <p style="margin:6px 0">Muchi is operated by <strong>Mochi</strong>. Questions about privacy can be sent to <a href="mailto:twiarimascord@gmail.com">twiarimascord@gmail.com</a>.</p>
+        <p style="margin:6px 0">Muchi is operated by <strong>Mochi</strong>. Questions about privacy can be sent through the <a href="https://github.com/Kaibshshdheueejw/Muchi" target="_blank" rel="noopener noreferrer">Muchi GitHub Support Page</a>.</p>
       </div>
       <div class="wn-release">
         <div class="wn-ver">2. Information we collect</div>
@@ -16191,7 +17392,7 @@
       </div>
       <div class="wn-release">
         <div class="wn-ver">5. Storage, retention &amp; your choices</div>
-        <p style="margin:6px 0">You may use Muchi without connecting YouTube, disconnect YouTube from Settings at any time, sign out, or clear local device storage. You may request access, correction, or deletion of personal information by contacting <a href="mailto:twiarimascord@gmail.com">twiarimascord@gmail.com</a>.</p>
+        <p style="margin:6px 0">You may use Muchi without connecting YouTube, disconnect YouTube from Settings at any time, sign out, or clear local device storage. You may request access, correction, or deletion of personal information through the <a href="https://github.com/Kaibshshdheueejw/Muchi" target="_blank" rel="noopener noreferrer">Muchi GitHub Support Page</a>.</p>
       </div>`;
   }
 
@@ -16409,7 +17610,7 @@
       error: !meta,
     };
     if (state.update.available) {
-      if (!quiet || !state.update.seen) toast(`Muchi ${state.update.latest} is available`);
+      if (!quiet) toast(`Muchi ${state.update.latest} is available`);
       state.update.seen = true;
     } else if (!meta && !quiet) {
       toast("Couldn't check for updates");
@@ -17020,7 +18221,7 @@
     }
     const pr = a.profile || {};
     const pic = pr.picture
-      ? `<img class="acct-avatar" src="${escapeAttr(pr.picture)}" alt="" onerror="this.style.display='none'"/>`
+      ? `<img class="acct-avatar" src="${escapeAttr(pr.picture)}" alt="" data-err="hide"/>`
       : `<span class="material-symbols-outlined">account_circle</span>`;
     const yt = a.youtube && a.youtube.connected;
     return `
@@ -17307,12 +18508,7 @@
 
   function renderFollowingPage() {
     const p = state.prefs;
-    const perm = typeof Notification !== "undefined" ? Notification.permission : "unsupported";
-    const permBadge = perm === "granted"
-      ? `<span class="chip active" style="color:var(--md-sys-color-primary)"><span class="material-symbols-outlined" style="font-size:15px;margin-right:4px">check_circle</span>Granted</span>`
-      : perm === "denied"
-      ? `<span class="chip" style="color:#f87171"><span class="material-symbols-outlined" style="font-size:15px;margin-right:4px">block</span>Blocked</span>`
-      : `<button type="button" class="chip-btn sm" id="requestNotifyPermissionBtn"><span class="material-symbols-outlined" style="font-size:15px">notifications</span>Allow Alerts</button>`;
+    const permBadge = `<span class="chip active" style="color:var(--md-sys-color-primary)"><span class="material-symbols-outlined" style="font-size:15px;margin-right:4px">lock</span>Local feed</span>`;
 
     const popularSuggestions = [
       "Taylor Swift", "The Weeknd", "Drake", "Billie Eilish",
@@ -17333,8 +18529,8 @@
             <button class="switch ${p.notifyFollows ? "on" : ""}" data-pref="notifyFollows" type="button"><i></i></button>
           </div>
           <div class="set-row">
-            <div class="set-label"><span class="material-symbols-outlined set-ico" data-ico="purple">campaign</span><div><strong>In-app release banners</strong></div></div>
-            <button class="switch ${p.notifyInApp !== false ? "on" : ""}" data-pref="notifyInApp" type="button"><i></i></button>
+            <div class="set-label"><span class="material-symbols-outlined set-ico" data-ico="purple">security</span><div><strong>Private notification center</strong><div style="font-size:12px;opacity:.7">Release updates stay on this device with no sudden popups.</div></div></div>
+            <span class="chip active">On-device</span>
           </div>
           <div class="set-row">
             <div class="set-label"><span class="material-symbols-outlined set-ico" data-ico="blue">sync</span><div><strong>Check for new releases</strong></div></div>
@@ -17380,7 +18576,7 @@
           <div class="list set-sub-list">
             ${state.following.map((f) => `
               <div class="track-row" style="align-items:center">
-                <img src="${escapeAttr(f.artwork || "/cover-default.jpg")}" alt="" onerror="this.src='/cover-default.jpg'"/>
+                <img src="${escapeAttr(f.artwork || "/cover-default.jpg")}" alt="" data-err="cover"/>
                 <div style="flex:1;min-width:0">
                   <div class="t-title">${escapeHTML(f.name)}</div>
                   <div class="t-sub">${escapeHTML(f.source || "Catalog")}${f.handle ? " · @" + escapeHTML(f.handle) : ""}</div>
@@ -17526,11 +18722,16 @@
           ${renderDlManager()}
           <div class="list set-sub-list">${dls.map((t, i) => {
             const hasLyr = hasOfflineSyncedLyrics(t);
+            const curDl = current();
+            const isActiveDl = typeof isTrackMatchingCurrent === "function" ? isTrackMatchingCurrent(t, curDl) : Boolean(curDl && t && curDl.id === t.id);
+            const dlEq = typeof rowPlayingEqHTML === "function" ? rowPlayingEqHTML(Boolean(state.playing && isActiveDl)) : "";
+            const dlVid = escapeAttr(typeof trackRowVideoId === "function" ? trackRowVideoId(t) : String((t && t.videoId) || ""));
+            const dlTid = escapeAttr(String((t && t.trackId) || ""));
             return `
-            <div class="track-row ${current() && current().id === t.id ? "active" : ""}">
-              <img src="${escapeAttr(artUrl(t))}" alt="" loading="lazy" onerror="this.src='/cover-default.jpg'"/>
-              <button type="button" data-play="${escapeAttr(t.id)}" data-idx="${i}" style="all:unset;cursor:pointer;flex:1;min-width:0">
-                <div class="t-title">${escapeHTML(t.title)}${explicitBadgeHTML(t)}</div>
+            <div class="track-row ${isActiveDl ? "active" : ""}">
+              <img src="${escapeAttr(artUrl(t))}" alt="" loading="lazy" data-err="cover"/>
+              <button type="button" data-play="${escapeAttr(t.id)}" data-idx="${i}" data-vid="${dlVid}" data-tid="${dlTid}" data-source="${escapeAttr(t.source || "")}" data-title="${escapeAttr(t.title || "")}" data-artist="${escapeAttr(t.artist || "")}" style="all:unset;cursor:pointer;flex:1;min-width:0">
+                <div class="t-title">${dlEq}${escapeHTML(t.title)}${explicitBadgeHTML(t)}</div>
                 <div class="t-sub">${escapeHTML(t.artist)}${hasLyr ? ` · <span class="dl-lyr-pill">Synced lyrics</span>` : ""}</div>
               </button>
               <button type="button" class="icon-btn" data-save-lyr="${escapeAttr(t.id)}" title="${hasLyr ? "Synced lyrics saved offline (tap to export .lrc)" : "Save synced lyrics offline"}">
@@ -17546,6 +18747,71 @@
     `;
   }
 
+  function renderAboutPage() {
+    const p = state.prefs;
+    const gh = String(p.github || "").replace(/\/$/, "");
+    const ghOk = /^https?:\/\/github\.com\/[\w.-]+\/[\w.-]+/i.test(gh);
+    const feedbackBase = safeHttpUrl(ghOk ? gh : "https://github.com/Kaibshshdheueejw/Muchi", "https://github.com/Kaibshshdheueejw/Muchi");
+    const feedbackUrl = safeHttpUrl(`${feedbackBase}/issues/new?title=${encodeURIComponent("Feedback: ")}&body=${encodeURIComponent(`**Muchi ${APP_VERSION}**\nDevice: ${navigator.userAgent}\n\nFeedback:\n`)}`, "https://github.com/Kaibshshdheueejw/Muchi/issues/new");
+    return `
+      ${settingsSubChrome("About")}
+      <div class="settings">
+        <div class="set-card">
+          <h3><span class="material-symbols-outlined">info</span>About</h3>
+          <div class="set-row">
+            <div class="set-label">
+              <span class="material-symbols-outlined set-ico" data-ico="violet">verified</span>
+              <div><strong>Muchi ${APP_VERSION}</strong></div>
+            </div>
+          </div>
+          <div class="set-row">
+            <div class="set-label">
+              <span class="material-symbols-outlined set-ico" data-ico="blue">system_update</span>
+              <div><strong>Updates</strong></div>
+            </div>
+            <div class="set-actions">
+              <button class="chip-btn" id="updateBtn" type="button"><span class="material-symbols-outlined">system_update</span>Update</button>
+              <button class="chip-btn" id="reloadApp" type="button"><span class="material-symbols-outlined">refresh</span>Reload App</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <div class="set-label">
+              <span class="material-symbols-outlined set-ico" data-ico="amber">help</span>
+              <div><strong>Help</strong></div>
+            </div>
+            <div class="set-actions">
+              <button class="chip-btn" id="ghRelease" type="button">What's new</button>
+              <a class="chip-btn" id="ghBug" href="${escapeAttr(feedbackUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">Send feedback</a>
+            </div>
+          </div>
+          <div class="set-row">
+            <div class="set-label">
+              <span class="material-symbols-outlined set-ico" data-ico="teal">policy</span>
+              <div><strong>Legal &amp; Privacy</strong></div>
+            </div>
+            <div class="set-actions">
+              <a class="chip-btn" id="openPrivacyBtn" data-legal="privacy" href="/privacy.html" style="text-decoration:none">Privacy Policy</a>
+              <a class="chip-btn" id="openTermsBtn" data-legal="terms" href="/terms.html" style="text-decoration:none">Terms of Service</a>
+            </div>
+          </div>
+        </div>
+        <div class="dev-credit" aria-label="Developer">
+          <span class="dev-kicker">Developer</span>
+          <strong class="dev-name">Mochi</strong>
+          <p class="dev-handle">Kaibshshdheueejw · he/him</p>
+          <a class="dev-gh" href="https://github.com/Kaibshshdheueejw" target="_blank" rel="noopener noreferrer">
+            <img src="https://github.com/Kaibshshdheueejw.png?size=96" alt="" width="44" height="44"/>
+            <span>
+              <strong>github.com/Kaibshshdheueejw</strong>
+              <em>Open source · Muchi (public)</em>
+            </span>
+          </a>
+          <a class="dev-repo" href="https://github.com/Kaibshshdheueejw/Muchi" target="_blank" rel="noopener noreferrer">View the code</a>
+        </div>
+      </div>
+    `;
+  }
+
   function renderSettings() {
     if (state.settingsPage === "appearance") return renderAppearance();
     if (state.settingsPage === "ui") return renderUiPage();
@@ -17556,10 +18822,9 @@
     if (state.settingsPage === "following") return renderFollowingPage();
     if (state.settingsPage === "offline") return renderOfflinePage();
     if (state.settingsPage === "data") return renderDataPage();
+    if (state.settingsPage === "about") return renderAboutPage();
     const p = state.prefs;
     const opts = COUNTRIES.map(([c, n]) => `<option value="${c}" ${p.country === c ? "selected" : ""}>${n}</option>`).join("");
-    const gh = String(p.github || "").replace(/\/$/, "");
-    const ghOk = /^https?:\/\/github\.com\/[\w.-]+\/[\w.-]+/i.test(gh);
     return `
       <div class="hero">
         <div>
@@ -17682,55 +18947,16 @@
         </div>
         <div class="set-card">
           <h3><span class="material-symbols-outlined">info</span>About</h3>
-          <div class="set-row">
+          <button type="button" class="set-row set-go" id="openAbout">
             <div class="set-label">
-              <span class="material-symbols-outlined set-ico" data-ico="violet">verified</span>
-              <div><strong>Muchi ${APP_VERSION}</strong></div>
+              <span class="material-symbols-outlined set-ico" data-ico="violet">info</span>
+              <div>
+                <strong>About Muchi</strong>
+                <div style="font-size:12px;opacity:0.7">Version ${APP_VERSION}, updates &amp; developer</div>
+              </div>
             </div>
-          </div>
-          <div class="set-row">
-            <div class="set-label">
-              <span class="material-symbols-outlined set-ico" data-ico="blue">system_update</span>
-              <div><strong>Updates</strong></div>
-            </div>
-            <div class="set-actions">
-              <button class="chip-btn" id="updateBtn" type="button"><span class="material-symbols-outlined">system_update</span>Update</button>
-              <button class="chip-btn" id="reloadApp" type="button"><span class="material-symbols-outlined">refresh</span>Reload App</button>
-            </div>
-          </div>
-          <div class="set-row">
-            <div class="set-label">
-              <span class="material-symbols-outlined set-ico" data-ico="amber">help</span>
-              <div><strong>Help</strong></div>
-            </div>
-            <div class="set-actions">
-              <button class="chip-btn" id="ghRelease" type="button">What's new</button>
-              <a class="chip-btn" id="ghBug" href="${escapeAttr(`${(gh && gh.url) || "https://github.com/Kaibshshdheueejw/Muchi"}/issues/new?title=${encodeURIComponent("Feedback: ")}&body=${encodeURIComponent(`**Muchi ${APP_VERSION}**\nDevice: ${navigator.userAgent}\n\nFeedback:\n`)}`)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">Send feedback</a>
-            </div>
-          </div>
-          <div class="set-row">
-            <div class="set-label">
-              <span class="material-symbols-outlined set-ico" data-ico="teal">policy</span>
-              <div><strong>Legal &amp; Privacy</strong></div>
-            </div>
-            <div class="set-actions">
-              <a class="chip-btn" id="openPrivacyBtn" data-legal="privacy" href="/privacy.html" style="text-decoration:none">Privacy Policy</a>
-              <a class="chip-btn" id="openTermsBtn" data-legal="terms" href="/terms.html" style="text-decoration:none">Terms of Service</a>
-            </div>
-          </div>
-        </div>
-        <div class="dev-credit" aria-label="Developer">
-          <span class="dev-kicker">Developer</span>
-          <strong class="dev-name">Mochi</strong>
-          <p class="dev-handle">Kaibshshdheueejw · he/him</p>
-          <a class="dev-gh" href="https://github.com/Kaibshshdheueejw" target="_blank" rel="noopener noreferrer">
-            <img src="https://github.com/Kaibshshdheueejw.png?size=96" alt="" width="44" height="44"/>
-            <span>
-              <strong>github.com/Kaibshshdheueejw</strong>
-              <em>Open source · Muchi (public)</em>
-            </span>
-          </a>
-          <a class="dev-repo" href="https://github.com/Kaibshshdheueejw/Muchi" target="_blank" rel="noopener noreferrer">View the code</a>
+            <span class="material-symbols-outlined">chevron_right</span>
+          </button>
         </div>
       </div>
     `;
@@ -17759,7 +18985,11 @@
     }
     const isMix = /hits|mix|playlist|top\s*\d|billboard|compilation/i.test(t.title || "") && (Number(t.duration) || 0) > 20 * 60;
     const dur = Number(t.duration) || 0;
-    const year = t.year || t.releaseDate || t.albumYear || "";
+    const rawRel = String(t.releaseDate || t.year || t.albumYear || "").trim();
+    const parsedRel = rawRel && !/^\d{4}$/.test(rawRel) ? new Date(rawRel) : null;
+    const year = parsedRel && !Number.isNaN(parsedRel.getTime())
+      ? parsedRel.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" })
+      : (t.releaseDate || t.year || t.albumYear || "");
     const singer = artistName(t) || t.artist || "Unknown artist";
     const kind = t.source === "radio" ? "Live radio" : isMix ? "Album / mix" : "Song";
     const srcLabel = t.source === "audius" ? "Independent" : t.source === "radio" ? "Radio" : t.source === "apple" ? "Catalog" : "Official audio";
@@ -17773,15 +19003,19 @@
     const playGlyph = playingThis && state.playing ? "pause" : "play_arrow";
     const playLabel = playingThis && state.playing ? "Playing" : playingThis ? "Resume" : "Play";
     const playIconClass = playGlyph !== lastPlayGlyph ? "filled icon-swap" : "filled";
+    const parsedArtists = resolveTrackArtists(t);
+    const detailArtistHTML = parsedArtists.length > 1
+      ? `<div class="detail-artists-row" role="list" aria-label="Artists">${parsedArtists.map((a, idx) => `<button type="button" class="detail-artist-chip" ${idx === 0 ? 'id="detailArtist"' : ""} data-open-track-artist="${escapeAttr(a.name)}">${escapeHTML(a.name)}</button>`).join("")}</div>`
+      : `<button type="button" class="detail-artist artist-link" id="detailArtist">${escapeHTML(singer)}</button>`;
     return `
       <div class="detail-page">
         <button class="chip-btn page-back" id="detailBack" type="button"><span class="material-symbols-outlined">arrow_back</span> Back</button>
         <div class="detail-hero">
-          <img class="detail-art" src="${escapeAttr(artUrl(t))}" alt="" onerror="this.src='/cover-default.jpg'"/>
+          <img class="detail-art" src="${escapeAttr(artUrl(t))}" alt="" data-err="cover"/>
           <div class="detail-copy">
             <p class="lib-kicker">${kind}</p>
             <h1>${escapeHTML(t.title)}${explicitBadgeHTML(t)}</h1>
-            <button type="button" class="detail-artist artist-link" id="detailArtist">${escapeHTML(singer)}</button>
+            ${detailArtistHTML}
             <div class="detail-facts">
               ${facts.map(([k, v]) => `<div class="detail-fact"><span>${escapeHTML(k)}</span><strong>${escapeHTML(v)}</strong></div>`).join("")}
             </div>
@@ -17818,9 +19052,13 @@
             <span class="material-symbols-outlined">keyboard_arrow_down</span>
           </button>
           <div class="ly-meta">
-            <img src="${escapeAttr(art)}" alt="" onerror="this.src='/cover-default.jpg'"/>
+            <img src="${escapeAttr(art)}" alt="" data-err="cover"/>
             <div style="min-width:0;flex:1">
-              <strong class="is-marquee" data-marquee-title="${escapeAttr(t.title)}" style="--marquee-dur:${marqueeDurationForTitle(t.title)}">${buildMarqueeTitleHTML(t.title)}</strong>
+              ${(() => {
+                const nowIsLong = String(t.title || "").length > 20;
+                const nowIsExp = Boolean(t.isExplicit === true);
+                return `<strong class="${nowIsLong ? "is-marquee" : ""}${nowIsExp ? " has-explicit-badge" : ""}" data-marquee-title="${escapeAttr(t.title)}" data-marquee-exp="${nowIsExp ? "1" : "0"}" data-marquee-active="1" ${nowIsLong ? `style="--marquee-dur:${marqueeDurationForTitle(t.title)}"` : ""}>${buildMarqueeTitleHTML(t.title, nowIsExp, nowIsLong)}</strong>`;
+              })()}
               <button type="button" class="artist-link-now" id="nowArtist">${escapeHTML(artistName(t) || t.artist)}</button>
             </div>
           </div>
@@ -17863,7 +19101,9 @@
     if (on) {
       const inp = $("searchInput");
       if (inp && document.activeElement !== inp) {
-        if (state.query && inp.value !== state.query) {
+        if (inp.value.trim() === String(state.query || "").trim()) {
+          // preserve user typing and whitespace
+        } else if (state.query && inp.value !== state.query) {
           inp.value = state.query;
         } else if (!state.query && inp.value) {
           inp.value = "";
@@ -17872,13 +19112,37 @@
     }
   }
 
+  const _viewDomPanels = {};
   function render() {
     const map = { home: renderHome, search: renderSearch, radio: renderRadio, library: renderLibrary, now: renderNow, settings: renderSettings, detail: renderDetail };
-    viewEl.innerHTML = (map[state.view] || renderHome)();
+    const html = (map[state.view] || renderHome)();
+    const isTab = state.view === "home" || state.view === "search" || state.view === "radio" || state.view === "library";
+    if (isTab) {
+      let panel = _viewDomPanels[state.view];
+      if (!panel) {
+        panel = document.createElement("div");
+        panel.className = "view-panel";
+        panel.style.display = "contents";
+        _viewDomPanels[state.view] = panel;
+      }
+      const changed = panel._html !== html;
+      if (changed) {
+        panel._html = html;
+        panel.innerHTML = html;
+      }
+      if (viewEl.firstChild !== panel || viewEl.childNodes.length !== 1) {
+        viewEl.replaceChildren(panel);
+      }
+      if (changed) {
+        bindView();
+      }
+    } else {
+      viewEl.innerHTML = html;
+      bindView();
+    }
     syncTopbar();
     renderChrome();
     renderPlaylistsNav();
-    bindView();
     if (state.view === "settings" && !state._cacheOnce) { state._cacheOnce = true; measureCache(); }
   }
 
@@ -18023,8 +19287,18 @@
       playFromList([tr], 0);
     });
     }
-    const detailArtist = viewEl.querySelector("#detailArtist");
-    if (detailArtist) detailArtist.addEventListener("click", () => openArtistFromTrack(state.detailTrack || current()));
+    const detailArtistChips = viewEl.querySelectorAll("[data-open-track-artist]");
+    if (detailArtistChips.length) {
+      detailArtistChips.forEach((chip) => {
+        chip.addEventListener("click", () => {
+          const aName = chip.dataset.openTrackArtist;
+          if (aName) openArtistProfile({ name: aName, query: aName });
+        });
+      });
+    } else {
+      const detailArtist = viewEl.querySelector("#detailArtist");
+      if (detailArtist) detailArtist.addEventListener("click", () => openArtistFromTrack(state.detailTrack || current()));
+    }
     const detailLike = viewEl.querySelector("#detailLike");
     if (detailLike) detailLike.addEventListener("click", () => {
       const tr = state.detailTrack || current();
@@ -18034,25 +19308,37 @@
     if (richSec) {
       const tr = state.detailTrack || current();
       if (tr) {
-        fetchTrackDetailClient(tr).then((detail) => {
-          if (detail && richSec && (state.detailTrack === tr || (!state.detailTrack && current() === tr))) {
-            richSec.innerHTML = renderTrackDetailHTML(detail, tr);
-            const bioBtn = richSec.querySelector("#npBioArtistBtn");
-            if (bioBtn) bioBtn.onclick = () => openArtistFromTrack(tr);
-            richSec.querySelectorAll("[data-sim-artist]").forEach((chip) => {
-              chip.onclick = () => {
-                const aName = chip.dataset.simArtist;
-                if (aName) openArtistProfile({ name: aName, query: aName });
-              };
-            });
-            richSec.querySelectorAll("[data-rel-id]").forEach((row) => {
-              row.onclick = () => {
-                const relTrack = detail.relatedSongs.find((r) => r.id === row.dataset.relId);
-                if (relTrack) playFromList([relTrack, ...state.queue], 0);
-              };
-            });
-          }
-        }).catch(() => {});
+        const renderAndBindDetail = (detail) => {
+          if (!detail || !richSec || (state.detailTrack !== tr && (state.detailTrack || current() !== tr))) return;
+          richSec.innerHTML = renderTrackDetailHTML(detail, tr);
+          const bioBtn = richSec.querySelector("#npBioArtistBtn");
+          if (bioBtn) bioBtn.onclick = () => openArtistFromTrack(tr);
+          richSec.querySelectorAll("[data-detail-artist]").forEach((row) => {
+            row.onclick = () => {
+              const aName = row.dataset.detailArtist;
+              if (aName) openArtistProfile({ name: aName, query: aName });
+            };
+          });
+          richSec.querySelectorAll("[data-sim-artist]").forEach((chip) => {
+            chip.onclick = () => {
+              const aName = chip.dataset.simArtist;
+              if (aName) openArtistProfile({ name: aName, query: aName });
+            };
+          });
+          richSec.querySelectorAll("[data-rel-id]").forEach((row) => {
+            row.onclick = () => {
+              const relTrack = detail.relatedSongs.find((r) => r.id === row.dataset.relId);
+              if (relTrack) playFromList([relTrack, ...state.queue], 0);
+            };
+          });
+        };
+        const cacheKey = `${tr.title}|${artistName(tr) || tr.artist || ""}`.toLowerCase();
+        if (_trackDetailCache.has(cacheKey)) {
+          renderAndBindDetail(_trackDetailCache.get(cacheKey));
+        } else {
+          renderAndBindDetail(buildBaseTrackDetail(tr));
+          fetchTrackDetailClient(tr).then(renderAndBindDetail).catch(() => {});
+        }
       }
     }
     viewEl.querySelectorAll("[data-set-icons]").forEach((el) => {
@@ -18184,6 +19470,25 @@
       playDiscovery.addEventListener("click", () => {
         const list = (state.discovery && state.discovery.tracks) || [];
         if (list[0]) playFromList(list, 0);
+      });
+    }
+    const shuffleDiscovery = viewEl.querySelector("#shuffleDiscovery");
+    if (shuffleDiscovery) {
+      shuffleDiscovery.addEventListener("click", () => {
+        shufflePlayList((state.discovery && state.discovery.tracks) || []);
+      });
+    }
+    const saveDiscoveryToLib = viewEl.querySelector("#saveDiscoveryToLib");
+    if (saveDiscoveryToLib) {
+      saveDiscoveryToLib.addEventListener("click", () => {
+        const tracks = (state.discovery && state.discovery.tracks) || [];
+        const firstTrack = tracks[0] || null;
+        saveExternalPlaylistToLibrary({
+          sourceKey: externalPlaylistSourceKey("discovery", state.discovery),
+          name: "Discovery Mix",
+          cover: (firstTrack && firstTrack.artwork) || "",
+          tracks,
+        });
       });
     }
     const playSmartMood = viewEl.querySelector("#playSmartMoodMix");
@@ -18343,6 +19648,29 @@
         if (list[0]) playFromList(list, 0);
       });
     }
+    const shuffleCatalog = viewEl.querySelector("#shuffleCatalog");
+    if (shuffleCatalog) {
+      shuffleCatalog.addEventListener("click", () => {
+        shufflePlayList((state.catalogPlaylist && state.catalogPlaylist.tracks) || []);
+      });
+    }
+    const saveCatalogToLib = viewEl.querySelector("#saveCatalogToLib");
+    if (saveCatalogToLib) {
+      saveCatalogToLib.addEventListener("click", () => {
+        const p = state.catalogPlaylist || {};
+        const list = p.tracks || [];
+        const firstTrack = list[0] || null;
+        const coverArt = (isCountryTrendPlId(p.shelfId) && firstTrack && firstTrack.artwork)
+          ? firstTrack.artwork
+          : (p.artwork || (firstTrack && firstTrack.artwork) || "");
+        saveExternalPlaylistToLibrary({
+          sourceKey: externalPlaylistSourceKey("catalog", p),
+          name: p.title || "Playlist",
+          cover: coverArt,
+          tracks: list,
+        });
+      });
+    }
     viewEl.querySelectorAll("[data-radio-q]").forEach((el) => {
       el.addEventListener("click", () => loadRadio(el.dataset.radioQ));
     });
@@ -18362,16 +19690,11 @@
       libGridToggle.addEventListener("click", () => {
         state.prefs.libLayout = state.prefs.libLayout === "grid" ? "list" : "grid";
         savePrefs();
-        toast(state.prefs.libLayout === "grid" ? "Squares view (Spotify style)" : "List view");
         render();
       });
     }
     const libSortBtn = viewEl.querySelector("#libSortBtn");
     if (libSortBtn) libSortBtn.addEventListener("click", openLibSortModal);
-    const libSortChipBtn = viewEl.querySelector("#libSortChipBtn");
-    if (libSortChipBtn) libSortChipBtn.addEventListener("click", openLibSortModal);
-    const libPinManageBtn = viewEl.querySelector("#libPinManageBtn");
-    if (libPinManageBtn) libPinManageBtn.addEventListener("click", openPinFoldersModal);
     const libSortTrackBtn = viewEl.querySelector("#libSortTrackBtn");
     if (libSortTrackBtn) {
       libSortTrackBtn.addEventListener("click", () => {
@@ -18425,12 +19748,55 @@
         playTrackList(tracks, 0);
       });
     }
+    const shuffleYtLiked = viewEl.querySelector("#shuffleYtLiked");
+    if (shuffleYtLiked) {
+      shuffleYtLiked.addEventListener("click", () => {
+        const raw = (state.ytLiked && state.ytLiked.tracks) || [];
+        const tracks = state.prefs.ytShowAllLiked ? raw : raw.filter((t) => t && t.isMusic !== false);
+        shufflePlayList(tracks);
+      });
+    }
+    const saveYtLikedToLib = viewEl.querySelector("#saveYtLikedToLib");
+    if (saveYtLikedToLib) {
+      saveYtLikedToLib.addEventListener("click", () => {
+        const raw = (state.ytLiked && state.ytLiked.tracks) || [];
+        const tracks = state.prefs.ytShowAllLiked ? raw : raw.filter((t) => t && t.isMusic !== false);
+        saveExternalPlaylistToLibrary({
+          sourceKey: externalPlaylistSourceKey("yt-liked"),
+          name: "YouTube Liked Songs",
+          cover: (tracks[0] && tracks[0].artwork) || "",
+          tracks,
+        });
+      });
+    }
     const playYtPl = viewEl.querySelector("#playYtPl");
     if (playYtPl) {
       playYtPl.addEventListener("click", () => {
         const raw = (state.ytOpen && state.ytOpen.tracks) || [];
         const tracks = state.prefs.ytShowAllPl ? raw : raw.filter((t) => t && t.isMusic !== false);
         playTrackList(tracks, 0);
+      });
+    }
+    const shuffleYtPl = viewEl.querySelector("#shuffleYtPl");
+    if (shuffleYtPl) {
+      shuffleYtPl.addEventListener("click", () => {
+        const raw = (state.ytOpen && state.ytOpen.tracks) || [];
+        const tracks = state.prefs.ytShowAllPl ? raw : raw.filter((t) => t && t.isMusic !== false);
+        shufflePlayList(tracks);
+      });
+    }
+    const saveYtPlToLib = viewEl.querySelector("#saveYtPlToLib");
+    if (saveYtPlToLib) {
+      saveYtPlToLib.addEventListener("click", () => {
+        const o = state.ytOpen || {};
+        const raw = o.tracks || [];
+        const tracks = state.prefs.ytShowAllPl ? raw : raw.filter((t) => t && t.isMusic !== false);
+        saveExternalPlaylistToLibrary({
+          sourceKey: externalPlaylistSourceKey("yt-pl", o),
+          name: o.title || "YouTube Playlist",
+          cover: o.artwork || (tracks[0] && tracks[0].artwork) || "",
+          tracks,
+        });
       });
     }
     const toggleYtLikedFilter = viewEl.querySelector("#toggleYtLikedFilter");
@@ -18500,10 +19866,74 @@
     });
     const libBack = viewEl.querySelector("#libBack");
     if (libBack) libBack.addEventListener("click", requestBack);
+    viewEl.querySelectorAll(".lib-list .lib-row[data-pin-id]").forEach((el) => {
+      const pinId = el.dataset.pinId || "";
+      const pinLabel = el.dataset.pinLabel || "Folder";
+      if (!pinId) return;
+      el.addEventListener("click", (e) => {
+        if (el.dataset.lpSuppress && Date.now() < Number(el.dataset.lpSuppress)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          delete el.dataset.lpSuppress;
+        }
+      }, true);
+      let lpTimer = 0;
+      let startX = 0;
+      let startY = 0;
+      let lpFired = false;
+      const cancelLp = () => {
+        if (lpTimer) {
+          clearTimeout(lpTimer);
+          lpTimer = 0;
+        }
+      };
+      el.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!lpFired) {
+          cancelLp();
+          openPinFolderActionModal(pinId, pinLabel);
+        }
+      });
+      el.addEventListener("touchstart", (e) => {
+        if (!e.touches || e.touches.length !== 1) { cancelLp(); return; }
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        lpFired = false;
+        cancelLp();
+        lpTimer = setTimeout(() => {
+          lpTimer = 0;
+          lpFired = true;
+          el.dataset.lpSuppress = String(Date.now() + 750);
+          openPinFolderActionModal(pinId, pinLabel);
+        }, 480);
+      }, { passive: true });
+      el.addEventListener("touchmove", (e) => {
+        if (!lpTimer || !e.touches || !e.touches[0]) return;
+        if (Math.hypot(e.touches[0].clientX - startX, e.touches[0].clientY - startY) > 10) {
+          cancelLp();
+        }
+      }, { passive: true });
+      el.addEventListener("touchend", (e) => {
+        cancelLp();
+        if (lpFired) {
+          e.preventDefault();
+          lpFired = false;
+        }
+      });
+      el.addEventListener("touchcancel", () => {
+        cancelLp();
+        lpFired = false;
+      });
+    });
     const playLiked = viewEl.querySelector("#playLiked");
     if (playLiked) playLiked.addEventListener("click", () => { if (state.liked[0]) playFromList(state.liked, 0); });
+    const shuffleLiked = viewEl.querySelector("#shuffleLiked");
+    if (shuffleLiked) shuffleLiked.addEventListener("click", () => shufflePlayList(sortSongsList(state.liked)));
     const playDownloads = viewEl.querySelector("#playDownloads");
     if (playDownloads) playDownloads.addEventListener("click", () => { if (state.downloads && state.downloads[0]) playFromList(state.downloads, 0); });
+    const shuffleDownloads = viewEl.querySelector("#shuffleDownloads");
+    if (shuffleDownloads) shuffleDownloads.addEventListener("click", () => shufflePlayList(state.downloads || []));
     const syncOfflineLyricsBtn = viewEl.querySelector("#syncOfflineLyricsBtn");
     if (syncOfflineLyricsBtn) {
       syncOfflineLyricsBtn.addEventListener("click", () => {
@@ -18550,7 +19980,7 @@
     const plBanner = viewEl.querySelector("#plBanner");
     if (plBanner && typeof state.activePlaylist === "number") {
       const cur = state.playlists[state.activePlaylist];
-      if (cur && cur.banner) plBanner.style.backgroundImage = `url("${cur.banner}")`;
+      if (cur && cur.banner) setBannerImgElement(plBanner, "plBannerImg", "pl-banner-bg", cur.banner);
     }
     const pickPlCover = viewEl.querySelector("#pickPlCover") || viewEl.querySelector("#pickPlCover2");
     if (viewEl.querySelector("#pickPlCover")) {
@@ -18566,10 +19996,25 @@
       editPlLook.addEventListener("click", () => openPlaylistEditor(state.activePlaylist));
     }
     const playPl = viewEl.querySelector("#playPl");
+    if (IS_NATIVE && typeof state.activePlaylist === "number") {
+      const pWarm = state.playlists[state.activePlaylist];
+      if (pWarm && Array.isArray(pWarm.tracks)) {
+        for (const tr of (pWarm.tracks || []).slice(0, 2)) {
+          if (tr) warmTrack(tr);
+        }
+      }
+    }
     if (playPl) {
       playPl.addEventListener("click", () => {
         const p = state.playlists[state.activePlaylist];
         if (p && p.tracks[0]) playFromList(p.tracks, 0);
+      });
+    }
+    const shufflePl = viewEl.querySelector("#shufflePl");
+    if (shufflePl) {
+      shufflePl.addEventListener("click", () => {
+        const p = state.playlists[state.activePlaylist];
+        if (p && p.tracks[0]) shufflePlayList(sortSongsList(p.tracks));
       });
     }
     if (typeof state.activePlaylist === "number") loadPlaylistRecs(state.activePlaylist);
@@ -18594,9 +20039,12 @@
           return;
         }
         p.tracks.push(track);
-        savePlaylists();
+        savePlaylists({ replacePlaylists: true });
         plRecs.tracks = plRecs.tracks.filter((t) => t.id !== track.id);
         toast(`Added to ${p.name}`, true, "success");
+        if (plRecs.tracks.length < 3) {
+          plRecs.key = "";
+        }
         render();
       });
     });
@@ -18693,6 +20141,8 @@
     if (libSpotify) libSpotify.addEventListener("click", () => openSpotifyImportModal());
     const openData = viewEl.querySelector("#openData");
     if (openData) openData.addEventListener("click", () => { rememberScroll(); state.settingsPage = "data"; navPush(); paintNav(false); measureCache(); });
+    const openAbout = viewEl.querySelector("#openAbout");
+    if (openAbout) openAbout.addEventListener("click", () => { rememberScroll(); state.settingsPage = "about"; navPush(); paintNav(false); });
 
     // App Icon page listeners
     viewEl.querySelectorAll("[data-set-app-icon]").forEach((el) => {
@@ -18714,17 +20164,6 @@
     }
 
     // Following & Alerts page listeners
-    const reqPermBtn = viewEl.querySelector("#requestNotifyPermissionBtn");
-    if (reqPermBtn) {
-      reqPermBtn.addEventListener("click", async () => {
-        if ("Notification" in window) {
-          try {
-            await Notification.requestPermission();
-            render();
-          } catch {}
-        }
-      });
-    }
     const checkReleasesBtn = viewEl.querySelector("#checkNewReleasesBtn");
     if (checkReleasesBtn) {
       checkReleasesBtn.addEventListener("click", async () => {
@@ -18765,10 +20204,7 @@
         clearUnfollowTombstone(key, cleanName);
         save("aura.followingLocalAt", Date.now());
         saveFollowing();
-        toast(`Following ${cleanName}! You'll be notified on new releases.`, true, "success");
-        if (state.prefs.notifyFollows && "Notification" in window && Notification.permission === "default") {
-          Notification.requestPermission().catch(() => {});
-        }
+        toast(`Following ${cleanName}! New releases will appear in Notifications.`, true, "success");
         render();
       } catch {
         const key = artistKey(q);
@@ -18785,7 +20221,7 @@
           clearUnfollowTombstone(key, q);
           save("aura.followingLocalAt", Date.now());
           saveFollowing();
-          toast(`Following ${q}! You'll be notified on new releases.`, true, "success");
+          toast(`Following ${q}! New releases will appear in Notifications.`, true, "success");
           render();
         }
       }
@@ -19162,9 +20598,10 @@
         render();
       });
     });
-    viewEl.querySelectorAll("[data-artist]").forEach((el) => {
+    viewEl.querySelectorAll(".lib-row.artist[data-artist], [data-open-followed-artist][data-artist]").forEach((el) => {
       el.addEventListener("click", (e) => {
-        if (e.target && e.target.closest && e.target.closest("[data-unfollow]")) return;
+        if (e.target && e.target.closest && e.target.closest("[data-unfollow], [data-play], .track-row, .lib-track-main, .play-fab, .card-hit, .lib-hero")) return;
+        if (el.matches && el.matches("[data-play], .track-row, .lib-track-main, .play-fab, .card-hit, .lib-hero")) return;
         const targetKey = String(el.dataset.artist || "").toLowerCase().trim();
         const targetName = targetKey.replace(/^(name:|audius:)/i, "").trim();
         const f = state.following.find(
@@ -19347,8 +20784,9 @@
         document.body.classList.remove("settings-exit-pop");
       } else if (prevPainted === "settings") {
         document.body.classList.remove("settings-exit-pop");
-        void document.body.offsetWidth;
-        document.body.classList.add("settings-exit-pop");
+        requestAnimationFrame(() => {
+          document.body.classList.add("settings-exit-pop");
+        });
         paintNav._popT = setTimeout(() => {
           document.body.classList.remove("settings-exit-pop");
         }, 460);
@@ -19581,7 +21019,7 @@
       body: `
         <div class="track-opt-sheet">
           <div class="track-opt-header">
-            <img src="${escapeAttr(art)}" alt="" onerror="this.src='/cover-default.jpg'"/>
+            <img src="${escapeAttr(art)}" alt="" data-err="cover"/>
             <div class="track-opt-header-meta">
               <strong>${escapeHTML(track.title)}</strong>
               <span>${escapeHTML(singer)}${track.duration ? ` · ${fmt(track.duration)}` : ""}</span>
@@ -19805,6 +21243,7 @@
       const appleId = /^\d+$/.test(rawAppleId) ? rawAppleId : "";
       data = await api(`/api/artist?q=${encodeURIComponent(q)}&id=${encodeURIComponent(appleId)}&${glq()}`, 12000);
     } catch {}
+    if (gen !== artistGen || !state.artistPage) return;
     if (data && data.name && matchesRequestedArtist(data.name)) state.artistPage.name = data.name;
     if (data && data.artwork && shouldUpgradeArtistArt(data.artwork)) state.artistPage.artwork = data.artwork;
     addSongs((data && data.songs) || []);
@@ -19859,9 +21298,10 @@
     // 3) Last resort (Deezer blocked or unknown artist): top up from
     //    /api/search so the profile never opens blank, no matter where
     //    the user tapped the artist from (home, queue, player, search).
-    if (gen === artistGen && songs.length < 8) {
+    if (gen === artistGen && state.artistPage && songs.length < 8) {
       try {
         const s = await api(`/api/search?q=${encodeURIComponent(q)}&${glq()}`, 25000);
+        if (gen !== artistGen || !state.artistPage) return;
         const rows = [].concat(s.youtube || [], s.apple || [], s.audius || []);
         const ql = dzFold(state.artistPage.name || q);
         const qwords = ql.split(/\s+/).filter((w) => w.length > 2);
@@ -20640,7 +22080,7 @@
     state.view = "search";
     state.artistPage = null;
     const sInput = $("searchInput");
-    if (sInput && (document.activeElement !== sInput || !sInput.value.trim())) {
+    if (sInput && document.activeElement !== sInput && sInput.value.trim() !== qTrim) {
       sInput.value = qTrim;
     }
 
@@ -21674,7 +23114,6 @@
       }
       return;
     }
-    const prev = state.prefs.country || "";
     state.prefs.country = code;
     state.prefs.countryChosen = "auto";
     savePrefs();
@@ -21687,7 +23126,6 @@
     if (state.view === "home") loadHome(true);
     else paintHomeSoon();
     loadTasteRecommendations(true);
-    if (prev && prev !== code) toast(`Catalog set to ${countryName(code)}`, true);
   }
 
   function utcDayClient() {
@@ -21847,7 +23285,6 @@
     } catch (e) {
       state.apiStatus = "slow";
       if (!state.home) state.home = seedHome();
-      if (homeRetries === 0) toast("Catalogs are slow — filling rows in the background.");
       // Auto-retry with backoff: a sleeping free-tier API can take ~30-60s to
       // wake, so keep trying until it answers instead of leaving an empty page.
       if (homeRetries < 4) {
@@ -22063,7 +23500,6 @@
           if (!first) {
             if (addReleaseNotification(f, latest)) {
               newCount++;
-              if (state.prefs.notifyInApp !== false) toast(`New release from ${f.name}: "${latest.title}"`, true, "info");
             }
           }
         } else if (latest && latest.id && !f.lastId) {
@@ -22126,15 +23562,17 @@
   }
 
   function plEditorHTML(d) {
-    const cover = d.cover || "/cover-default.jpg";
+    const cover = safeImageUrl(d && d.cover);
+    const banner = d && d.banner ? safeImageUrl(d.banner, "") : "";
     return `
       <p class="pl-ed-lead">Name it, then tap the cover or banner. Crop opens on top — you come right back here.</p>
       <div class="pl-ed">
-        <div class="pl-ed-banner${d.banner ? " has-img" : ""}" id="plEdBanner">
-          <button type="button" class="chip-btn pl-ed-ban-btn" id="plEdPickBanner">${d.banner ? "Change banner" : "Add banner"}</button>
+        <div class="pl-ed-banner${banner ? " has-img" : ""}" id="plEdBanner">
+          ${banner ? `<img class="pl-ed-banner-bg" id="plEdBannerImg" src="${escapeAttr(banner)}" alt="" />` : ""}
+          <button type="button" class="chip-btn pl-ed-ban-btn" id="plEdPickBanner">${banner ? "Change banner" : "Add banner"}</button>
         </div>
         <button type="button" class="pl-ed-cover-btn" id="plEdPickCover" title="Change picture">
-          <img id="plEdCover" src="${escapeAttr(cover)}" alt="" onerror="this.src='/cover-default.jpg'"/>
+          <img id="plEdCover" src="${escapeAttr(cover)}" alt="" data-err="cover"/>
           <span class="lib-cover-edit"><span class="material-symbols-outlined">photo_camera</span></span>
         </button>
       </div>
@@ -22147,15 +23585,9 @@
     const cover = $("plEdCover");
     const ban = $("plEdBanner");
     const banBtn = $("plEdPickBanner");
-    if (cover && d.cover) cover.src = d.cover;
+    if (cover && d.cover) cover.src = safeImageUrl(d.cover);
     if (ban) {
-      if (d.banner) {
-        ban.style.backgroundImage = `url("${d.banner}")`;
-        ban.classList.add("has-img");
-      } else {
-        ban.style.backgroundImage = "";
-        ban.classList.remove("has-img");
-      }
+      setBannerImgElement(ban, "plEdBannerImg", "pl-ed-banner-bg", d.banner || "");
     }
     if (banBtn) banBtn.textContent = d.banner ? "Change banner" : "Add banner";
   }
@@ -22209,17 +23641,18 @@
         const name = String(typed || draft.name || "").trim() || "My mix";
         if (draft.edit >= 0 && state.playlists[draft.edit]) {
           const p = state.playlists[draft.edit];
+          if (!p.id) p.id = "pl_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
           p.name = name;
-          p.cover = draft.cover || "";
-          p.banner = draft.banner || "";
-          savePlaylists();
+          p.cover = draft.cover || p.cover || "";
+          p.banner = draft.banner || p.banner || "";
+          savePlaylists({ replacePlaylists: true });
           state.plDraft = null;
           renderPlaylistsNav();
           if (state.view === "library") render();
           toast("Playlist updated");
           return;
         }
-        const created = { name, tracks: [], cover: draft.cover || "", banner: draft.banner || "" };
+        const created = { id: "pl_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8), name, tracks: [], cover: draft.cover || "", banner: draft.banner || "" };
         clearDeletedPlaylistTombstone(name);
         if (state.pendingAdd && !created.tracks.some((t) => t.id === state.pendingAdd.id)) {
           created.tracks.push(state.pendingAdd);
@@ -22246,7 +23679,7 @@
     if (!track) return;
     const rows = state.playlists.map((p, i) => `
       <button type="button" class="sheet-item" data-add="${i}">
-        <img src="${escapeAttr(playlistArt(p))}" alt="" onerror="this.src='/cover-default.jpg'"/>
+        <img src="${escapeAttr(playlistArt(p))}" alt="" data-err="cover"/>
         <span>${escapeHTML(p.name)}</span>
       </button>`).join("");
     showModal({
@@ -22409,9 +23842,13 @@
         const sub = npModal.querySelector(".np-sub-overlay.open");
         if (sub && typeof closeAllNativeSubOverlays === "function") {
           closeAllNativeSubOverlays();
+          try {
+            const s = history.state || {};
+            if (!s.nativePlayer) history.pushState(Object.assign({}, s, { muchi: true, nativePlayer: true }), "");
+          } catch {}
           return;
         }
-        closeNativePlayer();
+        closeNativePlayer({ fromPopstate: true });
         return;
       }
       if (e.state && e.state.muchi) {
@@ -22455,16 +23892,22 @@
       hapticFeedback("light");
       prev();
     };
-    $("shuffleBtn").onclick = () => {
+    function toggleShuffle() {
       hapticFeedback("selection");
       state.shuffle = !state.shuffle;
+      if (IS_NATIVE) syncNativeQueuePrefs();
       renderChrome();
-    };
-    $("repeatBtn").onclick = () => {
+      savePlayerSession(true);
+    }
+    function toggleRepeat() {
       hapticFeedback("selection");
       state.repeat = state.repeat === "off" ? "all" : state.repeat === "all" ? "one" : "off";
+      if (IS_NATIVE) syncNativeQueuePrefs();
       renderChrome();
-    };
+      savePlayerSession(true);
+    }
+    $("shuffleBtn").onclick = toggleShuffle;
+    $("repeatBtn").onclick = toggleRepeat;
     $("likeBtn").onclick = () => {
       const t = current();
       if (!t) return;
@@ -22836,6 +24279,7 @@
         ".btn",
         ".fab",
         ".dock-btn",
+        ".dock-nav button",
         ".nav-btn",
         ".ly-icon",
         ".ly-pill",
@@ -22849,8 +24293,10 @@
         ".app-icon-opt",
         ".sheet-item",
         ".track-row",
+        ".lib-track-main",
         ".q-item",
         ".card",
+        ".card-hit",
         ".playlist-card",
         ".artist-card",
         ".radio-card",
@@ -22861,17 +24307,12 @@
       let activePressEl = null;
       let pressDownAt = 0;
       let releaseTimer = 0;
-      const clearPressed = (immediate = false) => {
+      const clearPressed = () => {
         if (!activePressEl) return;
         const el = activePressEl;
         activePressEl = null;
         clearTimeout(releaseTimer);
-        const elapsed = Date.now() - pressDownAt;
-        if (immediate || elapsed >= 75) {
-          el.classList.remove("is-pressed");
-        } else {
-          releaseTimer = setTimeout(() => el.classList.remove("is-pressed"), Math.max(16, 75 - elapsed));
-        }
+        el.classList.remove("is-pressed");
       };
       document.addEventListener("pointerdown", (e) => {
         if (e.button && e.button !== 0) return;
@@ -22978,13 +24419,18 @@
     });
 
     document.addEventListener("keydown", (e) => {
-      const tag = document.activeElement && document.activeElement.tagName;
+      const active = document.activeElement;
+      const tag = active && active.tagName;
       if (e.key === "/" && tag !== "INPUT") {
         e.preventDefault();
         if (state.view !== "search") setView("search");
         else if ($("searchInput")) $("searchInput").focus();
       }
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      const isSearchTarget = Boolean(
+        (active && (active.id === "searchInput" || (active.closest && active.closest(".search-wrap")))) ||
+        (e.target && (e.target.id === "searchInput" || (e.target.closest && e.target.closest(".search-wrap"))))
+      );
+      if (tag === "INPUT" || tag === "TEXTAREA" || isSearchTarget || document.body.classList.contains("search-keyboard-active")) return;
       if (e.code === "Space") { e.preventDefault(); togglePlay(); }
       if (e.key === "ArrowRight") seekTo(position() + 10);
       if (e.key === "ArrowLeft") seekTo(position() - 10);
@@ -23133,12 +24579,23 @@
           }
         };
       }
+      if ($("npTrackTitle")) {
+        $("npTrackTitle").onclick = (e) => {
+          e.stopPropagation();
+          const ov = $("npDetailOverlay");
+          if (ov && ov.classList.contains("open")) {
+            closeNativeSubOverlay("npDetailOverlay");
+          } else {
+            openNativeDetailOverlay();
+          }
+        };
+      }
       if ($("npTrackArtist")) {
         $("npTrackArtist").onclick = (e) => {
           e.stopPropagation();
           const t = current();
           if (t) {
-            closeNativePlayer();
+            closeNativePlayer({ skipHistoryBack: true });
             openArtistFromTrack(t);
           }
         };
@@ -23324,7 +24781,14 @@
       c.style.height = h + "px";
     }
     resize();
-    window.addEventListener("resize", resize);
+    let sparkResizeTimer = 0;
+    window.addEventListener("resize", () => {
+      clearTimeout(sparkResizeTimer);
+      sparkResizeTimer = setTimeout(() => {
+        resize();
+        scheduleMarqueeSync();
+      }, 120);
+    }, { passive: true });
     const ambient = ["♪", "♫", "♡", "♩", "♬"];
     function spawnAmbient(anywhere) {
       if (sparkBits.length > 16) return;
@@ -23451,6 +24915,7 @@
       flushUserLibraryPush();
     } else if (document.visibilityState === "visible") {
       updateWakeLock();
+      if (IS_NATIVE) hydrateFromNativeSnapshot();
       updateProgress();
       if (state.view === "now") restartWaveLoop();
       if (state.auth && state.auth.signedIn && Date.now() - lastLibrarySyncTime > 10000) {
@@ -23518,6 +24983,9 @@
   } else if (state.prefs.resume && state.recents.length) {
     state.queue = state.recents.slice(0, 24);
     state.index = 0;
+  }
+  if (IS_NATIVE) {
+    hydrateFromNativeSnapshot();
   }
   if (!state.prefs.github || /Muchi-music(?:-New)?\/?$/i.test(state.prefs.github)) {
     state.prefs.github = "https://github.com/Kaibshshdheueejw/Muchi";

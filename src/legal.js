@@ -15,36 +15,19 @@ export const PRIVACY_HTML = `<!doctype html>
   <meta property="og:url" content="https://muchi.twiarimascord.workers.dev/privacy.html">
   <meta property="og:type" content="website">
   <link rel="icon" type="image/png" href="/logo.png?v=53">
-  <style>
-    :root { color-scheme: dark; --bg:#101413; --panel:#18201f; --text:#edf7f3; --muted:#b5c6c1; --accent:#a7f3d0; --line:#34433f; }
-    * { box-sizing:border-box; }
-    body { margin:0; background:radial-gradient(circle at 15% 0%,#1d3932 0,transparent 38%),var(--bg); color:var(--text); font:16px/1.65 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:break-word; }
-    main { width:min(860px,calc(100% - 32px)); margin:0 auto; padding:48px 0 72px; }
-    header, section { background:#18201f; background:color-mix(in srgb,var(--panel) 94%,transparent); border:1px solid var(--line); border-radius:20px; padding:24px 26px; margin:16px 0; box-shadow:0 16px 45px rgba(0,0,0,.16); }
-    h1 { margin:0 0 6px; font-size:clamp(26px,5.5vw,42px); letter-spacing:-0.8px; line-height:1.2; }
-    h2 { margin:0 0 10px; font-size:20px; color:var(--accent); line-height:1.3; }
-    p, ul { margin:10px 0; } li { margin:6px 0; }
-    .date, .muted { color:var(--muted); }
-    a { color:var(--accent); } code { color:#ffe8a8; }
-    .notice { border-left:4px solid #f7d78e; background:#3a321c; padding:12px 14px; border-radius:10px; color:#fff4ca; }
-    footer { color:var(--muted); text-align:center; padding:18px 0; font-size:14px; }
-    @media (max-width: 600px) {
-      main { width:calc(100% - 24px); padding:24px 0 48px; }
-      header, section { padding:18px 16px; border-radius:16px; margin:12px 0; }
-    }
-  </style>
+  <link rel="stylesheet" href="/legal.css">
 </head>
 <body>
 <main>
   <header>
     <h1>Muchi Privacy Policy</h1>
-    <p class="date">Last updated: September 29, 2026</p>
+    <p class="date">Last updated: September 22, 2026</p>
     <p>This Privacy Policy explains how Muchi collects, uses, stores, and shares information when you use the Muchi website, progressive web app, or Muchi mobile application.</p>
   </header>
 
   <section>
     <h2>1. Who operates Muchi</h2>
-    <p>Muchi is operated by <strong>Mochi</strong>. Questions about privacy can be sent to <a href="mailto:twiarimascord@gmail.com">twiarimascord@gmail.com</a>.</p>
+    <p>Muchi is operated by <strong>Mochi</strong>. Questions about privacy can be sent through the <a href="https://github.com/Kaibshshdheueejw/Muchi" target="_blank" rel="noopener noreferrer">Muchi GitHub Support Page</a>.</p>
   </section>
 
   <section>
@@ -100,7 +83,7 @@ export const PRIVACY_HTML = `<!doctype html>
       <li>You may use Muchi without connecting YouTube.</li>
       <li>You may disconnect YouTube from Muchi settings or revoke Muchi from your Google Account security settings.</li>
       <li>You may sign out of Muchi and clear local browser or device storage.</li>
-      <li>You may request access, correction, or deletion of personal information by contacting <a href="mailto:twiarimascord@gmail.com">twiarimascord@gmail.com</a>.</li>
+      <li>You may request access, correction, or deletion of personal information through the <a href="https://github.com/Kaibshshdheueejw/Muchi" target="_blank" rel="noopener noreferrer">Muchi GitHub Support Page</a>.</li>
     </ul>
   </section>
 
@@ -122,11 +105,12 @@ export const PRIVACY_HTML = `<!doctype html>
   <section>
     <h2>11. Contact</h2>
     <p>Privacy questions, deletion requests, and Google/YouTube data questions:</p>
-    <p><a href="mailto:twiarimascord@gmail.com">twiarimascord@gmail.com</a></p>
+    <p><a href="https://github.com/Kaibshshdheueejw/Muchi" target="_blank" rel="noopener noreferrer">Muchi GitHub Support Page</a></p>
   </section>
 
-  <footer><a href="/">Back to Muchi</a> · <a href="/terms.html">Terms of Service</a></footer>
+  <footer><a href="/" id="backToMuchi">Back to Muchi</a> · <a href="/terms.html">Terms of Service</a></footer>
 </main>
+<script src="/legal-nav.js" defer></script>
 </body>
 </html>`;
 
@@ -144,30 +128,13 @@ export const TERMS_HTML = `<!doctype html>
   <meta property="og:url" content="https://muchi.twiarimascord.workers.dev/terms.html">
   <meta property="og:type" content="website">
   <link rel="icon" type="image/png" href="/logo.png?v=53">
-  <style>
-    :root { color-scheme: dark; --bg:#101413; --panel:#18201f; --text:#edf7f3; --muted:#b5c6c1; --accent:#a7f3d0; --line:#34433f; }
-    * { box-sizing:border-box; }
-    body { margin:0; background:radial-gradient(circle at 15% 0%,#1d3932 0,transparent 38%),var(--bg); color:var(--text); font:16px/1.65 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overflow-wrap:break-word; }
-    main { width:min(860px,calc(100% - 32px)); margin:0 auto; padding:48px 0 72px; }
-    header, section { background:#18201f; background:color-mix(in srgb,var(--panel) 94%,transparent); border:1px solid var(--line); border-radius:20px; padding:24px 26px; margin:16px 0; box-shadow:0 16px 45px rgba(0,0,0,.16); }
-    h1 { margin:0 0 6px; font-size:clamp(26px,5.5vw,42px); letter-spacing:-0.8px; line-height:1.2; }
-    h2 { margin:0 0 10px; font-size:20px; color:var(--accent); line-height:1.3; }
-    p, ul { margin:10px 0; } li { margin:6px 0; }
-    .date, .muted { color:var(--muted); }
-    a { color:var(--accent); } code { color:#ffe8a8; }
-    .notice { border-left:4px solid #f7d78e; background:#3a321c; padding:12px 14px; border-radius:10px; color:#fff4ca; }
-    footer { color:var(--muted); text-align:center; padding:18px 0; font-size:14px; }
-    @media (max-width: 600px) {
-      main { width:calc(100% - 24px); padding:24px 0 48px; }
-      header, section { padding:18px 16px; border-radius:16px; margin:12px 0; }
-    }
-  </style>
+  <link rel="stylesheet" href="/legal.css">
 </head>
 <body>
 <main>
   <header>
     <h1>Muchi Terms of Service</h1>
-    <p class="date">Last updated: September 29, 2026</p>
+    <p class="date">Last updated: September 22, 2026</p>
     <p>These Terms of Service govern your use of the Muchi website, progressive web app, mobile application, and related services.</p>
   </header>
 
@@ -245,10 +212,11 @@ export const TERMS_HTML = `<!doctype html>
 
   <section>
     <h2>13. Contact</h2>
-    <p>Questions about these Terms can be sent to <a href="mailto:twiarimascord@gmail.com">twiarimascord@gmail.com</a>.</p>
+    <p>Questions about these Terms can be sent through the <a href="https://github.com/Kaibshshdheueejw/Muchi" target="_blank" rel="noopener noreferrer">Muchi GitHub Support Page</a>.</p>
   </section>
 
-  <footer><a href="/">Back to Muchi</a> · <a href="/privacy.html">Privacy Policy</a></footer>
+  <footer><a href="/" id="backToMuchi">Back to Muchi</a> · <a href="/privacy.html">Privacy Policy</a></footer>
 </main>
+<script src="/legal-nav.js" defer></script>
 </body>
 </html>`;

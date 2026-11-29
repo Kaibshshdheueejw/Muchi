@@ -1,6 +1,6 @@
 {
   "name": "muchi",
-  "version": "1.10.2",
+  "version": "1.10.3",
   "private": true,
   "description": "MUCHI — YouTube Music + Spotify-style player on Cloudflare Workers (D1 + KV). Official YouTube playback, Audius independent artists, live radio. Web (PWA) + Android + iOS (Capacitor).",
   "type": "module",
@@ -19,10 +19,12 @@
     "mobile:sync:ios": "cap sync ios",
     "mobile:add": "cap add android && cap add ios",
     "native:check": "node scripts/sync-native-bundle.mjs --check",
-    "native:sync": "node scripts/sync-native-bundle.mjs"
+    "native:sync": "node scripts/sync-native-bundle.mjs",
+    "desktop:check": "node --check desktop/main.cjs && node --check desktop/preload.cjs && node desktop/scripts/make-ico.mjs --check"
   },
   "dependencies": {
     "@capacitor/app": "^8.0.0",
+    "@capacitor/browser": "^8.0.0",
     "@capacitor/core": "^8.0.0",
     "@capacitor/haptics": "^8.0.2",
     "@capacitor/local-notifications": "^8.0.0",

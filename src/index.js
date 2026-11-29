@@ -17,7 +17,7 @@
 // signal only; the real metric is per-invocation CPU in the Cloudflare
 // dashboard, which must stay < 10 ms on the free plan).
 
-import { corsHeaders, json, rateLimit } from "./util.js";
+import { corsHeaders, corsOnlyHeaders, ensureSecurityHeaders, json, rateLimit } from "./util.js";
 import { handleHealth, handleMoods, handleGeo, handleAppIcon, handleManifest } from "./direct.js";
 import {
   handleAuthStatus, handleAuthUrl, handleGoogleCallback, handleYoutubeCallback,
@@ -26,7 +26,7 @@ import {
 import {
   handleHome, handleShelf, handleSearch, handleYoutubeSearch, handleYtPlaylist,
   handleArtist, handleRadio, handleRadioClick, handleDiscover, handleRelated,
-  handleLyrics, handleYtStream, handleItunesSearch, handleDeezerProxy,
+  handleLyrics, handleSimilarArtists, handleYtStream, handleItunesSearch, handleDeezerProxy,
 } from "./aggregate.js";
 import { handleStream, handleImg, handleAudiusStream, handleAudiusFile, handleDownload } from "./stream.js";
 import { handleSpotifyResolve } from "./spotify.js";
@@ -79,24 +79,31 @@ export default {
         await maybeSweep(env);
         response = await handleApi(request, env, url);
         if (response) {
-          const cors = corsHeaders(request, env);
+          const cors = corsOnlyHeaders(request, env);
+          const h = new Headers(response.headers);
           if (cors["Access-Control-Allow-Origin"]) {
             for (const [k, v] of Object.entries(cors)) {
-              response.headers.set(k, v);
+              h.set(k, v);
             }
           } else {
             // Some endpoint helpers default to wildcard CORS when called
             // without a Request. Never let that wildcard survive for a
             // disallowed origin.
-            response.headers.delete("Access-Control-Allow-Origin");
-            response.headers.delete("Access-Control-Allow-Credentials");
+            h.delete("Access-Control-Allow-Origin");
+            h.delete("Access-Control-Allow-Credentials");
           }
+          response = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: h,
+          });
         }
       } else {
         // Non-/api paths: served by Workers Static Assets (run_worker_first
         // sends only /api/* here; this fallback covers manual routing).
         response = await env.ASSETS.fetch(request);
       }
+      response = ensureSecurityHeaders(response, request);
       const isDev = (env && env.NODE_ENV === "development") || (typeof process !== "undefined" && process.env.NODE_ENV === "development");
       const debugEnabled = isDev || (env && env.MUCHI_DEBUG === "1");
       if (debugEnabled && url.searchParams.get("debug") === "1" && response) {
@@ -121,7 +128,7 @@ function rateLimitForPath(request, url) {
   if (p === "/api/stream" || p === "/api/img" || p.startsWith("/api/audius/file/")) {
     return rateLimit(request, "media-proxy", 180, 60 * 1000);
   }
-  if (p.includes("search") || p === "/api/home" || p === "/api/shelf" || p === "/api/radio" || p === "/api/discover" || p === "/api/for-you" || p === "/api/related" || p === "/api/lyrics") {
+  if (p.includes("search") || p === "/api/home" || p === "/api/shelf" || p === "/api/radio" || p === "/api/discover" || p === "/api/for-you" || p === "/api/related" || p === "/api/lyrics" || p === "/api/similar-artists") {
     return rateLimit(request, "provider", 120, 60 * 1000);
   }
   if (p.startsWith("/api/user/") || p.startsWith("/api/youtube/")) {
@@ -258,10 +265,11 @@ async function handleApi(request, env, url) {
   if (p.startsWith("/api/audius/stream/")) return handleAudiusStream(url);
   if (p.startsWith("/api/audius/file/")) return handleAudiusFile(request, url);
   if (p === "/api/download") return handleDownload(request, url);
-  if (p === "/api/img") return handleImg(url);
+  if (p === "/api/img") return handleImg(request, url);
   if (p === "/api/discover" || p === "/api/for-you") return handleDiscover(url);
   if (p === "/api/related") return handleRelated(url);
   if (p === "/api/lyrics") return handleLyrics(url);
+  if (p === "/api/similar-artists") return handleSimilarArtists(url);
 
   return json(404, { error: "Not found" });
 }

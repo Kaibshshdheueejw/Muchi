@@ -85,15 +85,5 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception ignored) {}
         }
         super.onDestroy();
-        if (finishing) {
-            try {
-                Intent stopIntent = new Intent(this, MuchiAudioService.class);
-                stopIntent.setAction(MuchiAudioService.ACTION_STOP);
-                startService(stopIntent);
-            } catch (Exception ignored) {}
-            try {
-                stopService(new Intent(this, MuchiAudioService.class));
-            } catch (Exception ignored) {}
-        }
     }
 }

@@ -2,7 +2,7 @@
 // Same shapes as server.js lines 1455–1466 and 1660–1664.
 
 import { APP_NAME, APP_VERSION, authConfig } from "./config.js";
-import { json, cached, fetchJSON } from "./util.js";
+import { json, cached, fetchJSON, securityHeaders } from "./util.js";
 import { regionCode, moodsForCountry } from "./data.js";
 
 // The repo that hosts our releases (env-overridable; the Worker reads GitHub
@@ -193,8 +193,10 @@ export function handleAppIcon(url) {
   return new Response(svg, {
     status: 200,
     headers: {
+      ...securityHeaders(),
       "Content-Type": "image/svg+xml; charset=utf-8",
       "Cache-Control": "public, max-age=86400",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
       "Access-Control-Allow-Origin": "*",
     },
   });
@@ -225,6 +227,7 @@ export function handleManifest(url) {
   }), {
     status: 200,
     headers: {
+      ...securityHeaders(),
       "Content-Type": "application/manifest+json; charset=utf-8",
       "Cache-Control": "no-cache",
       "Access-Control-Allow-Origin": "*",

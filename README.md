@@ -1,113 +1,63 @@
-# MUCHI — Cloudflare-native music app
+# Muchi
 
-MUCHI is a YouTube-Music-style player with official YouTube playback,
-Audius independent artists, and live radio — **designed for and deployed on
-Cloudflare Workers** (backend) + Cloudflare D1 (sessions/OAuth state) + KV
-(caches), serving the complete Liquid Glass PWA and the Capacitor
-Android/iOS apps.
+**Muchi** is a modern music discovery and playback experience built by **Mochi**, available both on **Muchi Web** and as the **Muchi Mobile App** for Android and iOS. Designed with a fluid dark and light Material-inspired interface, Muchi brings song search, personalized mixes, synced lyrics, artist profiles, live radio, and personal library management together in one clean music player.
 
-This repository is the **authoritative, Cloudflare-first** MUCHI project:
-the Worker is the only backend. The former Render deployment
-(`muchi-music.onrender.com`) is a separate, independent fallback — it is not
-part of this repository.
+---
 
-## What's inside
+## Screenshots
 
-```
-src/                       Cloudflare Worker backend (all 23 route groups)
-  index.js                 Worker entry + router + OPTIONS + debug + assets
-  direct.js                /api/health, /api/version, /api/moods
-  oauth.js                 Google sign-in, YouTube auth, sessions (D1)
-  aggregate.js             home, shelf, search, discover, for-you, related,
-                           artist, radio, lyrics, yt/playlist
-  stream.js                /api/stream, /api/img, /api/audius/*
-  providers.js             YouTube Music, iTunes, Audius, Radio Browser, LRCLIB
-  parse.js                 YouTube innerTube response parsers (verbatim port)
-  data.js                  moods/shelves/charts tables (verbatim port)
-  db.js                    D1 sessions + oauth_state, expiry sweep
-  ssrf.js                  SSRF guard (IPv4/IPv6 blocklist)
-  auth.js, util.js, config.js   HMAC tokens, caches, env config
-migrations/0001_initial.sql     D1 schema (sessions + oauth_state)
-public/                    The complete MUCHI web app (Liquid Glass PWA)
-android/                   Capacitor Android app (WebView audio + media notification/lock-screen controls)
-ios/                       Capacitor iOS app (background audio, lock screen)
-capacitor.config.ts        Shared Capacitor config (webDir: public)
-.github/workflows/         GitHub Actions:
-  deploy.yml               test → D1 migrate → deploy → smoke (Cloudflare)
-  android-capacitor.yml    Android APK/AAB build + signing
-  ios-capacitor.yml        iOS archive build
-scripts/setup.mjs          Creates D1 + KV, patches wrangler.toml, prints secrets
-test/smoke.mjs             137-check suite (pure + live-worker)
-wrangler.toml              Worker config (prod + staging envs)
-docs/                      Setup, migration, testing, cutover, API config, audit
-```
+### Muchi Web (Dark Mode)
 
-## Quickstart (local)
+![Muchi Web Dark Mode](.github/screenshots/muchi-web-dark.png)
 
-```bash
-npm ci
-npm run dev                  # local Node adapter: http://localhost:3000
-npm test                     # offline smoke and focused integration checks
-# Optional live checks require a running service and reachable upstreams:
-npm run test:live            # targets http://127.0.0.1:3000
-# For the Cloudflare Worker and D1 setup, follow docs/CUTOVER.md / docs/TESTING.md.
-```
+### Muchi App (Dark Mode)
 
-## Deploy (summary — full steps in docs/CUTOVER.md)
+![Muchi App Dark Mode](.github/screenshots/muchi-native-dark.png)
 
-1. Create the new GitHub repository and push this project.
-2. Cloudflare: create an API token (Workers/R2/KV/D1 Edit + Account Settings
-   Read); add `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` as the only
-   GitHub secrets.
-3. `npm run setup` — creates D1 `muchi` + `muchi-staging`, KV
-   `muchi-cache` + `muchi-staging-cache`, patches `wrangler.toml`.
-4. `npx wrangler secret put GOOGLE_CLIENT_ID` (+ SECRET, REDIRECT_URI,
-   MUCHI_SESSION_SECRET) — secrets live only in Cloudflare, never in Git.
-5. Push a branch → the workflow deploys the **staging** Worker
-   (`muchi-staging.<account>.workers.dev`); merge to `main` for
-   **production** (`muchi.<account>.workers.dev`).
+---
 
-## Mobile
+## Features
 
-`android/` and `ios/` are standard Capacitor projects. Their filtered UI entry
-files live in `native-shell/`; `npm run native:sync` updates the native bundles
-and `npm run native:check` verifies them. If Capacitor's `npm run mobile:sync`
-is needed, run `npm run native:sync` afterward to restore the filtered entries.
-Native features: background
-playback (Android Media3 service via `capacitor-music-controls-plugin` +
-WebKit media session on iOS), lock-screen/notification controls,
-`muchi://` deep-link OAuth. The single API configuration point is
-`MUCHI_API_BASE_FALLBACK` in `public/app.js` — see `docs/API-CONFIG.md`.
+### Discovery & Home Experience
+- **Personalized Onboarding**: Taste setup lets you choose your preferred music languages, moods, genres, and favorite artists from day one.
+- **Smart Mood Mix & Genres**: Instant mood and genre tiles—including Pop, Indie, Hip-Hop, R&B, Rock, Dance, Lo-Fi Focus, Workout, and Late Night vibes—plus a Discovery Mix switcher.
+- **For You & Trending Shelves**: Tailored daily mixes, country-aware regional charts, viral playlists, global picks, and independent artist highlights.
+- **Explore Hub**: Browse dedicated discovery shelves, mood playlists, and curated sound explorations in one view.
 
-## Documentation
+### Playback & Audio Experience
+- **Seamless Audio Playback**: Play tracks smoothly across search results, playlists, artist pages, and personalized shelves with full queue controls (shuffle, repeat, previous, next, seek).
+- **Explicit Track Badges**: Clear `E` explicit indicators shown alongside track names across song lists, the player bar, full-screen mobile player, and lyrics views.
+- **Active Playing Indicator**: Live animated visualizer badge highlights the exact song currently playing across playlists, search results, liked tracks, and custom folders.
+- **Audio Customization & Equalizer**: Built-in sound stage, equalizer presets, playback speed control, audio quality selection, sleep timer, and a clean Mute/Volume slider on Muchi Web.
+- **Live Radio**: Listen to live global radio stations searchable by name, genre, and country alongside your music catalog.
 
-| Doc | Purpose |
-|---|---|
-| `docs/CUTOVER.md` | Staging → production → rollback procedure |
-| `docs/API-CONFIG.md` | The one API-base config point per platform |
-| `docs/TESTING.md` | Deployed-Worker test checklist (real-internet items) |
-| `docs/MOBILE.md` | Android/iOS build, auth, background audio, real-device tests |
-| `docs/CLOUDFLARE-GITHUB.md` | GitHub↔Cloudflare connection research + decisions |
-| `docs/AUDIT.md` | Final two-pass audit: features, tests, removals, PENDING items |
-| `MIGRATION.md` | Render→Cloudflare port details (route table, decisions) |
+### Lyrics & Now Playing
+- **Timed & Plain Lyrics**: Read real-time synchronized lyrics that follow playback line-by-line with tap-to-seek support.
+- **Immersive Web Lyrics & Show Artwork View**: Opening lyrics on Muchi Web smoothly expands the lyrics canvas; toggling **Show Artwork** reveals the album cover, artist bio, albums, singles, and collaborations in an expandable panel.
+- **Full Mobile Now Playing Sheet**: On Muchi App, open an interactive full-screen player featuring quick access to Lyrics, Up Next queue, Song Details, audio output info, and playback actions, plus cached instant replay for previously played tracks.
 
-## Muchi 1.10.2 integration
+### Artist Profiles & Song Details
+- **Rich Artist Pages**: View artist banners, bios, top tracks, albums, singles, collaborations, and follow artists to stay updated.
+- **Accurate Similar Artists**: Explore genre-accurate related artists complete with artist portraits directly from Track Details and Artist Profiles.
+- **Release Notifications Drawer**: Receive silent updates when followed artists drop new music; tapping a release opens detailed track metadata (album, release date, artist bio, and instant play).
 
-The release metadata is synchronized across the Web, Android, and iOS projects.
-The native WebView entry files are maintained in `native-shell/`; run
-`npm run native:sync` to update packaged assets and `npm run native:check` to verify them.
-Authentication and administration fail closed without deployment configuration:
+### Search & Music Links
+- **Unified Search**: Search across songs, artists, albums, playlists, and live radio stations with instant keyboard shortcut (`/`) support on Web.
+- **Playlist & Link Import**: Import shared playlists and track links directly into your library.
 
-- Supply a strong `MUCHI_SESSION_SECRET` of at least 32 characters and the
-  `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` values
-  required for OAuth. Do not reuse the session secret for another purpose.
-- Configure `ADMIN_EMAILS` for verified session administrators, or supply
-  `MUCHI_ADMIN_KEY` (the legacy `ADMIN_KEY` alias is also supported) for API
-  administration. A previously stored admin role alone no longer grants access.
-- Configure a dedicated `WEBHOOK_SECRET`, `GITHUB_WEBHOOK_SECRET`, or
-  `MUCHI_WEBHOOK_SECRET`; webhooks return 503 when none is configured.
+### Personal Library & Account Options
+- **Liked Songs, Downloads & Playlists**: Save favorite songs, manage offline-saved tracks where supported, organize custom playlists with custom covers and banners, pin folders to the top, and switch between list or compact grid views.
+- **Optional Google Sign-In & YouTube Library**: Sign in with Google to sync your personal library across devices, and optionally connect YouTube to view liked videos and playlists or add songs directly to a playlist.
+- **Custom Themes, Icons & Dedicated About View**: Switch between Dark and Light modes, pick custom app icon styles, and view app details, legal documents, and app update checks inside Settings → About.
 
-The Node adapter may create `.muchi-cloud-db.json` for local sessions and
-library data. Treat it as private, back it up only in an appropriate secure
-location, and never commit it, credentials, or signing material. A fresh
-installation does not seed a signed-in user or an administrator.
+---
+
+## Legal & License
+
+- **License**: Protected under the [Muchi Reference License (Version 1.0)](LICENSE).
+- **Privacy Policy**: Read the [Muchi Privacy Policy](public/privacy.html).
+- **Terms of Service**: Read the [Muchi Terms of Service](public/terms.html).
+
+---
+
+*Muchi, created by Mochi.*

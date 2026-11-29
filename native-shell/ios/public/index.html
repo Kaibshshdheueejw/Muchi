@@ -2,30 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <script>
-      window.addEventListener("error", function (e) {
-        if (!e) return;
-        if (e.message === "Script error." || e.message === "Script error" || (e.filename && !e.filename.includes(location.host) && !e.filename.startsWith("/"))) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          return true;
-        }
-      }, true);
-      window.addEventListener("unhandledrejection", function (e) {
-        if (!e) return;
-        const msg = e.reason && (e.reason.message || String(e.reason));
-        if (msg && (msg.includes("Script error") || msg.includes("ResizeObserver loop") || msg.includes("AbortError"))) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-        }
-      });
-      window.onerror = function (msg, url, line, col, error) {
-        if (msg === "Script error." || msg === "Script error" || (url && !url.includes(location.host) && !url.startsWith("/"))) {
-          return true;
-        }
-      };
-    </script>
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <script src="/error-guard.js"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <meta name="google-site-verification" content="K3tyeWx1iy8F1NaPmGRwbM1AQiwsztVv5Dgq49nnv8c" />
     <meta name="application-name" content="Muchi" />
     <meta name="apple-mobile-web-app-title" content="Muchi" />
@@ -46,211 +24,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wght@8..144,400;8..144,500;8..144,600;8..144,700&display=swap" rel="stylesheet" />
     <meta http-equiv="Cache-Control" content="no-store" />
     <script src="/icons-shim.js?v=1"></script>
-    <link rel="stylesheet" href="/styles.css?v=116" />
-    <style>
-      /* Critical anti-FOUT and anti-ligature overflow defense:
-         When network is slow/offline, web font ligatures ('play_arrow', 'skip_previous', 'library_music')
-         must NEVER spill out as raw overflowing text strings! */
-      .material-symbols-outlined {
-        font-family: 'Material Symbols Outlined', sans-serif;
-        font-weight: normal;
-        font-style: normal;
-        font-size: 24px;
-        line-height: 1;
-        letter-spacing: normal;
-        text-transform: none;
-        display: inline-flex !important;
-        align-items: center !important;
-        justify-content: center !important;
-        white-space: nowrap !important;
-        word-wrap: normal !important;
-        direction: ltr !important;
-        -webkit-font-feature-settings: 'liga';
-        -webkit-font-smoothing: antialiased;
-        text-rendering: optimizeLegibility;
-        font-feature-settings: 'liga';
-        font-display: block;
-        width: 24px;
-        height: 24px;
-        min-width: 24px;
-        min-height: 24px;
-        max-width: 24px;
-        max-height: 24px;
-        overflow: hidden !important;
-        text-overflow: clip !important;
-        contain: layout paint;
-        vertical-align: middle;
-      }
-      .m-svg-ico, .m-ico {
-        width: 24px;
-        height: 24px;
-        min-width: 24px;
-        min-height: 24px;
-        fill: currentColor;
-        display: block;
-        pointer-events: none;
-      }
-      .fab .m-svg-ico, .np-play-fab .m-svg-ico,
-      .fab .material-symbols-outlined, .np-play-fab .material-symbols-outlined {
-        width: 32px !important;
-        height: 32px !important;
-        min-width: 32px !important;
-        min-height: 32px !important;
-        max-width: 32px !important;
-        max-height: 32px !important;
-        font-size: 32px !important;
-      }
-      /* Spotify-style smooth seek bar (zero wiggle, clean progress) */
-      .seek-box {
-        position: relative !important;
-        display: flex !important;
-        align-items: center !important;
-        width: 100% !important;
-        height: 16px !important;
-        cursor: pointer !important;
-      }
-      #seekWave {
-        display: none !important;
-      }
-      #seek, #npSeek {
-        -webkit-appearance: none !important;
-        appearance: none !important;
-        width: 100% !important;
-        height: 4px !important;
-        background: linear-gradient(
-          to right,
-          var(--song-primary, #ffffff) 0%,
-          var(--song-primary, #ffffff) var(--seek-pct, 0%),
-          rgba(255, 255, 255, 0.22) var(--seek-pct, 0%),
-          rgba(255, 255, 255, 0.22) 100%
-        ) !important;
-        border-radius: 2px !important;
-        outline: none !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        cursor: pointer !important;
-        transition: height 0.15s ease !important;
-      }
-      html[data-theme="light"] #seek, html[data-theme="light"] #npSeek {
-        background: linear-gradient(
-          to right,
-          var(--song-primary, #006b56) 0%,
-          var(--song-primary, #006b56) var(--seek-pct, 0%),
-          rgba(0, 0, 0, 0.18) var(--seek-pct, 0%),
-          rgba(0, 0, 0, 0.18) 100%
-        ) !important;
-      }
-      .seek-box:hover #seek, .np-seek-bar-box:hover #npSeek {
-        height: 6px !important;
-      }
-      #seek::-webkit-slider-thumb, #npSeek::-webkit-slider-thumb {
-        -webkit-appearance: none !important;
-        appearance: none !important;
-        width: 12px !important;
-        height: 12px !important;
-        border-radius: 50% !important;
-        background: #ffffff !important;
-        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4) !important;
-        cursor: pointer !important;
-        transition: transform 0.15s cubic-bezier(0.2, 0, 0, 1), opacity 0.15s ease !important;
-        opacity: 0 !important;
-        transform: scale(0.6) !important;
-      }
-      .seek-box:hover #seek::-webkit-slider-thumb,
-      .seek-box:active #seek::-webkit-slider-thumb,
-      .np-seek-bar-box:hover #npSeek::-webkit-slider-thumb,
-      .np-seek-bar-box:active #npSeek::-webkit-slider-thumb,
-      #seek:active::-webkit-slider-thumb,
-      #npSeek:active::-webkit-slider-thumb {
-        opacity: 1 !important;
-        transform: scale(1) !important;
-      }
-      #seek::-moz-range-thumb, #npSeek::-moz-range-thumb {
-        width: 12px !important;
-        height: 12px !important;
-        border-radius: 50% !important;
-        background: #ffffff !important;
-        border: none !important;
-        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4) !important;
-        cursor: pointer !important;
-        opacity: 0 !important;
-        transform: scale(0.6) !important;
-        transition: transform 0.15s ease, opacity 0.15s ease !important;
-      }
-      .seek-box:hover #seek::-moz-range-thumb,
-      .np-seek-bar-box:hover #npSeek::-moz-range-thumb {
-        opacity: 1 !important;
-        transform: scale(1) !important;
-      }
-      /* Reverted classic red heart like button */
-      .like-btn {
-        position: relative;
-        display: inline-flex !important;
-        align-items: center !important;
-        justify-content: center !important;
-      }
-      .like-btn .heart-icon {
-        width: 24px;
-        height: 24px;
-        display: block;
-        fill: none;
-        stroke: var(--md-sys-color-on-surface-variant, #b5b6be);
-        stroke-width: 2;
-        transition: transform 0.18s cubic-bezier(0.175, 0.885, 0.32, 1.275), stroke 0.15s ease, fill 0.15s ease;
-      }
-      .like-btn:hover .heart-icon {
-        stroke: var(--md-sys-color-on-surface, #ffffff);
-        transform: scale(1.08);
-      }
-      .like-btn[aria-pressed="true"] .heart-icon,
-      .like-btn.liked .heart-icon {
-        fill: #ef4444 !important;
-        stroke: #ef4444 !important;
-        transform: scale(1.15);
-      }
-      .like-btn:active .heart-icon {
-        transform: scale(0.9);
-      }
-      /* Beat stale cached CSS: nothing overlayed may steal clicks */
-      [hidden], #scrim, #queuePanel, #toast, #modal, #eqBars {
-        display: none !important;
-        pointer-events: none !important;
-      }
-      #cropWrap:not(.show) {
-        display: none !important;
-        pointer-events: none !important;
-      }
-      #scrim.show, #queuePanel.show, #toast.show, #ytWrap.show, #modal.show, #cropWrap.show {
-        pointer-events: auto !important;
-      }
-      #scrim.show { display: block !important; z-index: 36 !important; }
-      #queuePanel.show, #modal.show, #cropWrap.show { display: flex !important; }
-      #queuePanel.show {
-        z-index: 42 !important;
-        pointer-events: auto !important;
-      }
-      #queuePanel.show #closeQueue,
-      #queuePanel.show #clearQueue,
-      #queuePanel.show .qp-actions {
-        pointer-events: auto !important;
-        position: relative;
-        z-index: 3;
-      }
-      #toast.show, #eqBars.show { display: flex !important; }
-      #ytWrap:not(.show) {
-        display: block !important;
-        position: fixed !important;
-        left: 0 !important;
-        bottom: 0 !important;
-        width: 360px !important;
-        height: 202px !important;
-        opacity: 0 !important;
-        pointer-events: none !important;
-        z-index: 0 !important;
-        overflow: hidden !important;
-      }
-      #ytWrap.show { display: flex !important; }
-    </style>
+    <link rel="stylesheet" href="/styles.css?v=117" />
   </head>
   <body>
     <canvas id="sparkLayer" aria-hidden="true"></canvas>
@@ -339,7 +113,7 @@
       <div class="player-wash" id="playerWash"></div>
       <div class="now">
         <button class="cover-btn" id="openNow" title="Now playing">
-          <img id="coverArt" src="/cover-default.jpg" alt="" onerror="if(window.handleImgErr)handleImgErr(this);else this.src='/cover-default.jpg'" />
+          <img id="coverArt" src="/cover-default.jpg" alt="" data-err="img-err" />
           <span class="eq" id="eqBars" hidden><i></i><i></i><i></i></span>
         </button>
         <div class="meta">
@@ -449,12 +223,12 @@
         </header>
 
         <div class="np-art-wrap" id="npArtWrap">
-          <img id="npCoverArt" src="/cover-default.jpg" alt="" onerror="if(window.handleNpCoverErr)handleNpCoverErr(this);else if(window.handleImgErr)handleImgErr(this);else this.src='/cover-default.jpg'" />
+          <img id="npCoverArt" src="/cover-default.jpg" alt="" data-err="np-cover" />
         </div>
 
         <div class="np-info-row">
           <div class="np-info-meta">
-            <strong id="npTrackTitle" class="np-track-title">Nothing playing</strong>
+            <button type="button" id="npTrackTitle" class="np-track-title" title="View song details">Nothing playing</button>
             <button type="button" id="npTrackArtist" class="np-track-artist artist-link">Pick a song to begin</button>
           </div>
           <div class="np-info-actions">
@@ -510,65 +284,65 @@
             <span>Details</span>
           </button>
         </footer>
+      </div>
 
-        <!-- In-Player Animated Overlays -->
-        <div id="npLyricsOverlay" class="np-sub-overlay" hidden>
-          <div class="np-sub-head">
-            <div class="np-sub-title-row">
-              <span class="material-symbols-outlined">lyrics</span>
-              <strong>Lyrics</strong>
-            </div>
-            <button type="button" class="icon-btn" id="npCloseLyrics" title="Close lyrics">
-              <span class="material-symbols-outlined">close</span>
-            </button>
+      <!-- In-Player Animated Overlays -->
+      <div id="npLyricsOverlay" class="np-sub-overlay" hidden>
+        <div class="np-sub-head">
+          <div class="np-sub-title-row">
+            <span class="material-symbols-outlined">lyrics</span>
+            <strong>Lyrics</strong>
           </div>
-          <div id="npLyricsBody" class="np-sub-body ly-scroll">
-            <p class="np-empty-state">No lyrics loaded yet.</p>
-          </div>
+          <button type="button" class="icon-btn" id="npCloseLyrics" title="Close lyrics">
+            <span class="material-symbols-outlined">close</span>
+          </button>
         </div>
+        <div id="npLyricsBody" class="np-sub-body ly-scroll">
+          <p class="np-empty-state">No lyrics loaded yet.</p>
+        </div>
+      </div>
 
-        <div id="npQueueOverlay" class="np-sub-overlay" hidden>
-          <div class="np-sub-head">
-            <div class="np-sub-title-row">
-              <span class="material-symbols-outlined">queue_music</span>
-              <strong>Up Next</strong>
-            </div>
-            <button type="button" class="icon-btn" id="npCloseQueue" title="Close queue">
-              <span class="material-symbols-outlined">close</span>
-            </button>
+      <div id="npQueueOverlay" class="np-sub-overlay" hidden>
+        <div class="np-sub-head">
+          <div class="np-sub-title-row">
+            <span class="material-symbols-outlined">queue_music</span>
+            <strong>Up Next</strong>
           </div>
-          <div id="npQueueBody" class="np-sub-body">
-            <div class="np-empty-state">Queue is empty</div>
-          </div>
+          <button type="button" class="icon-btn" id="npCloseQueue" title="Close queue">
+            <span class="material-symbols-outlined">close</span>
+          </button>
         </div>
+        <div id="npQueueBody" class="np-sub-body">
+          <div class="np-empty-state">Queue is empty</div>
+        </div>
+      </div>
 
-        <div id="npDetailOverlay" class="np-sub-overlay" hidden>
-          <div class="np-sub-head">
-            <div class="np-sub-title-row">
-              <span class="material-symbols-outlined">info</span>
-              <strong>Track Details</strong>
-            </div>
-            <button type="button" class="icon-btn" id="npCloseDetail" title="Close details">
-              <span class="material-symbols-outlined">close</span>
-            </button>
+      <div id="npDetailOverlay" class="np-sub-overlay" hidden>
+        <div class="np-sub-head">
+          <div class="np-sub-title-row">
+            <span class="material-symbols-outlined">info</span>
+            <strong>Track Details</strong>
           </div>
-          <div id="npDetailBody" class="np-sub-body">
-            <div class="np-empty-state">Loading details…</div>
-          </div>
+          <button type="button" class="icon-btn" id="npCloseDetail" title="Close details">
+            <span class="material-symbols-outlined">close</span>
+          </button>
         </div>
+        <div id="npDetailBody" class="np-sub-body">
+          <div class="np-empty-state">Loading details…</div>
+        </div>
+      </div>
 
-        <div id="npOptionsOverlay" class="np-sub-overlay" hidden>
-          <div class="np-sub-head">
-            <div class="np-sub-title-row">
-              <span class="material-symbols-outlined">more_vert</span>
-              <strong>Song Options</strong>
-            </div>
-            <button type="button" class="icon-btn" id="npCloseOptions" title="Close options">
-              <span class="material-symbols-outlined">close</span>
-            </button>
+      <div id="npOptionsOverlay" class="np-sub-overlay" hidden>
+        <div class="np-sub-head">
+          <div class="np-sub-title-row">
+            <span class="material-symbols-outlined">more_vert</span>
+            <strong>Song Options</strong>
           </div>
-          <div id="npOptionsBody" class="np-sub-body np-options-list"></div>
+          <button type="button" class="icon-btn" id="npCloseOptions" title="Close options">
+            <span class="material-symbols-outlined">close</span>
+          </button>
         </div>
+        <div id="npOptionsBody" class="np-sub-body np-options-list"></div>
       </div>
     </div>
 
@@ -606,9 +380,10 @@
     </div>
     <div id="toast" class="toast" hidden></div>
 
-    <script src="https://www.youtube.com/iframe_api" async onerror="console.warn('YouTube iframe API failed to load')"></script>
+    <script src="https://www.youtube.com/iframe_api" async data-yt-api="1"></script>
     <script src="/meta.js?v=1"></script>
     <script src="/lottie.min.js"></script>
-    <script src="/app.js?v=120"></script>
+    <script src="/muchi-core.js?v=1"></script>
+    <script src="/app.js?v=121"></script>
   </body>
 </html>

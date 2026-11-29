@@ -30,8 +30,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
-        // Stop native audio playback cleanly when the app is terminated/closed by the user.
-        MuchiAudioPlugin.sharedInstance?.stopOnAppClose()
+        if let plugin = MuchiAudioPlugin.sharedInstance {
+            if plugin.hasActivePlayback() {
+                plugin.persistQueueSnapshotSync()
+            } else {
+                plugin.stopOnAppClose()
+            }
+        }
     }
 
     func application(_ application: UIApplication,

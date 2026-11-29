@@ -1,0 +1,118 @@
+MUCHI REFERENCE LICENSE
+Version 1.0
+
+Copyright (c) 2026 Mochi
+Muchi was created by Mochi.
+
+Thank you for taking an interest in Muchi. This license is intended to make
+Muchi welcoming to learn from and discuss while keeping Muchi's original code,
+creative work, and identity with its creator.
+
+This is a reference license rather than a conventional open-source
+redistribution license.
+
+1. Definitions
+
+"Muchi" means the Muchi music application and project.
+
+"Muchi Code and Original Work" means the original source code, object code, software
+architecture and implementation, documentation, text, designs, user-interface
+work, artwork, logos, icons, animations, media, configuration, build files,
+and other materials created for Muchi and identified as part of Muchi.
+
+"You" means the person or organization viewing, studying, or receiving Muchi
+Materials.
+
+Third-party software, fonts, artwork, media, services, and other components
+included with or used by Muchi are not Muchi Code and Original Work for purposes of this
+license. They remain subject to their own licenses and notices.
+
+2. Learning and reference permission
+
+Mochi gives You a limited, non-exclusive permission to view, read, study, and
+discuss the Muchi Code and Original Work. You may use Muchi as a reference for personal
+learning, research, design exploration, or the creation of an independently
+written implementation.
+
+You may identify Muchi as:
+
+"Muchi, created by Mochi."
+
+3. Keeping independent work separate
+
+To respect the original work and keep projects clearly attributed, please keep
+Muchi Code and Original Work separate from your own project. Unless Mochi gives you written
+permission, please do not:
+
+(a) copy or reproduce Muchi's original source code or other Muchi Code and Original Work;
+
+(b) modify, adapt, translate, port, fork, or build a derivative version of
+Muchi;
+
+(c) include Muchi source code, object code, recognizable code sequences,
+substantial implementation details, text, artwork, designs, or other creative
+materials in another project;
+
+(d) redistribute, re-host, package, sell, or provide a modified version of
+Muchi;
+
+(e) use Muchi's name, logos, icons, or branding in a way that suggests that
+Mochi made, approved, or endorses another project; or
+
+(f) remove or obscure copyright, attribution, license, or ownership notices.
+
+If you would like to reuse a particular part of Muchi, collaborate, or request
+an exception, please contact Mochi through the project's published contact
+channel.
+
+4. Independent implementations and general ideas
+
+You are welcome to write an independent implementation that explores similar
+functionality or is informed by general ideas, concepts, techniques, or
+publicly known principles. The independent implementation should be written
+from scratch and should not copy, incorporate, adapt, or redistribute Muchi
+Materials.
+
+This license does not claim ownership over ideas or other subject matter that
+applicable law does not protect as copyrightable expression.
+
+5. Ownership and identity
+
+Mochi retains all rights, title, and interest in the Muchi Code and Original Work except for
+the limited permissions expressly described in this license. Muchi and its
+related names, logos, icons, and branding are not licensed as trademarks by
+this license.
+
+You must not suggest that Mochi authored, approved, sponsored, or endorses an
+independent implementation unless Mochi has given separate written permission.
+
+6. Third-party components
+
+This license does not change or replace any license that applies to a
+third-party component. Please review and follow the applicable third-party
+license and attribution requirements before using any such component.
+
+7. Ending the permission
+
+The permissions in this license end if You materially breach its terms. After
+a breach, You should stop using the Muchi Code and Original Work and remove copies that You
+control, except where retention is required by applicable law.
+
+8. No warranty
+
+Muchi Code and Original Work are provided "as is" to the maximum extent permitted by
+applicable law. Mochi makes no warranties or conditions, express or implied,
+including warranties of merchantability, fitness for a particular purpose,
+title, non-infringement, accuracy, or availability.
+
+9. Limitation of liability
+
+To the maximum extent permitted by applicable law, Mochi is not liable for
+indirect, incidental, special, consequential, or other damages arising from or
+relating to the Muchi Code and Original Work or this license.
+
+10. Other rights
+
+Any permission not expressly described in this license remains with Mochi.
+This license does not grant patent, trademark, publicity, privacy, or other
+rights beyond the permissions described above.

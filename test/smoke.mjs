@@ -795,12 +795,13 @@ ok("parseLyricsHit empty → null", parseLyricsHit({}) === null);
     stylesCssCheck.includes('.playlist-nav[data-layout="grid"]') &&
     stylesCssCheck.includes('aspect-ratio: 1 / 1')
   );
-  ok("library UI: Muchi brand is visible above Home and Liked/Downloads retain sidebar counts",
+  ok("library UI: Muchi brand is visible above Home and Liked/Downloads retain conditional sidebar counts",
     indexHtmlCheck.includes('id="sidebarBrandIcon"') &&
     indexHtmlCheck.includes('<strong>Muchi</strong>') &&
     !stylesCssCheck.includes('html:not([data-native="1"]) .sidebar .brand { display: none !important; }') &&
     appJsCheck.includes('item("data-open-liked", "favorite", "Liked songs", state.liked.length,') &&
     appJsCheck.includes('item("data-open-downloads", "download_for_offline", "Downloads", state.downloads.length,') &&
+    appJsCheck.includes('Array.isArray(state.downloads) && state.downloads.length > 0') &&
     appJsCheck.includes('count === null || count === undefined || count === ""')
   );
   ok("Web Library sidebar: custom playlist counts are hidden while opened-folder counts remain",
@@ -809,8 +810,13 @@ ok("parseLyricsHit empty → null", parseLyricsHit({}) === null);
     appJsCheck.includes('<p class="lib-stats">${trackStats(p.tracks)}</p>') &&
     appJsCheck.includes('<p class="lib-stats">${trackStats(state.liked)}</p>')
   );
-  ok("library buttons: layout, sort, pin, playlist, Spotify, release and error feedback remain wired",
-    appJsCheck.includes('toast(state.prefs.libLayout === "grid" ? "Squares view (Spotify style)" : "List view")') &&
+  ok("library buttons: layout (no toast/Spotify wording), sort, context/long-press pin, playlist, Spotify import, release and error feedback remain wired",
+    !appJsCheck.includes('Squares view (Spotify style)') &&
+    !appJsCheck.includes('like Spotify') &&
+    !appJsCheck.includes('id="libPinManageBtn"') &&
+    !androidAmbientAppCheck.includes('id="libPinManageBtn"') &&
+    !iosAmbientAppCheck.includes('id="libPinManageBtn"') &&
+    appJsCheck.includes('openLibFolderContextMenu') &&
     appJsCheck.includes('toast(`Sorted: ${b.querySelector("span:nth-child(2)").textContent}`)') &&
     appJsCheck.includes('toast(`Sorted: ${next === "oldest" ? "Old to New" : (next === "alpha" ? "A to Z" : "New to Old")}`)') &&
     androidAmbientAppCheck.includes('toast(`Sorted: ${b.querySelector("span:nth-child(2)").textContent}`)') &&
@@ -827,24 +833,27 @@ ok("parseLyricsHit empty → null", parseLyricsHit({}) === null);
     appJsCheck.includes('toast(`Added "${newPl.name}" (${newPl.tracks.length} songs) to Library!`, true, "success")') &&
     androidAmbientAppCheck.includes('libGridToggle.addEventListener') &&
     androidAmbientAppCheck.includes('openLibSortModal') &&
-    androidAmbientAppCheck.includes('openPinFoldersModal') &&
+    androidAmbientAppCheck.includes('openPinFolderActionModal') &&
     androidAmbientAppCheck.includes('openSpotifyImportModal') &&
     androidAmbientAppCheck.includes('newPlaylist') &&
     [appJsCheck, androidAmbientAppCheck, iosAmbientAppCheck].every((source) =>
+      !source.includes('Squares view (Spotify style)') &&
+      !source.includes('like Spotify') &&
+      !source.includes('id="libPinManageBtn"') &&
+      source.includes('openPinFolderActionModal') &&
       source.includes('toast("Folder pinned to top")') &&
       source.includes('toast("Folder unpinned")') &&
       source.includes('toast("Playlist updated")') &&
       source.includes('toast(created.tracks.length ? `Added to ${name}` : "Playlist ready")') &&
       source.includes('toast(`Added "${newPl.name}" (${newPl.tracks.length} songs) to Library!`, true, "success")') &&
-      source.includes('toast(`New release from ${f.name}: "${latest.title}"`, true, "info")') &&
+      source.includes('<span>New release</span>') &&
       source.includes('if (show === false) return;') &&
       source.includes('kind === "error" ? "error" : "check"') &&
-      source.includes('toast(state.prefs.libLayout === "grid" ? "Squares view (Spotify style)" : "List view")') &&
       source.includes('toast(`Sorted: ${b.querySelector("span:nth-child(2)").textContent}`)') &&
       source.includes('toast(`Sorted: ${next === "oldest" ? "Old to New" : (next === "alpha" ? "A to Z" : "New to Old")}`)')
     )
   );
-  ok("native Library folder rows: hides custom folder subtitles while preserving Liked/Downloads and detail counts",
+  ok("native Library folder rows: hides custom folder subtitles while preserving Liked/conditional Downloads and detail counts",
     (() => {
       const rows = [androidAmbientAppCheck, iosAmbientAppCheck];
       const hiddenOuterCounts = [
@@ -858,6 +867,7 @@ ok("parseLyricsHit empty → null", parseLyricsHit({}) === null);
         source.includes('<div class="t-sub">Playlist · ${trackStats(state.downloads)}</div>') &&
         source.includes('<button data-open-liked>Liked songs · ${state.liked.length}</button>') &&
         source.includes('<button data-open-downloads>Downloads · ${state.downloads.length}</button>') &&
+        source.includes('Array.isArray(state.downloads) && state.downloads.length > 0') &&
         source.includes('`<button data-pl="${i}">${escapeHTML(p.name)}</button>`') &&
         source.includes('<p class="lib-stats">${trackStats(state.liked)}</p>') &&
         source.includes('<p class="lib-stats">${trackStats(tracks)}${tracks.length ? ` · ${withLyricsCount}/${tracks.length} with synced lyrics` : ""}</p>') &&
@@ -904,7 +914,7 @@ ok("parseLyricsHit empty → null", parseLyricsHit({}) === null);
   ok("web navigation: Discovery is visibly Explore with the Explore icon while retaining the discovery route",
     indexHtmlCheck.includes('data-view="discovery"') &&
     indexHtmlCheck.includes('material-symbols-outlined">explore</span>') &&
-    indexHtmlCheck.includes("\n            Explore\n") &&
+    indexHtmlCheck.includes('<span class="nav-label">Explore</span>') &&
     appJsCheck.includes("function openDiscoveryView()") &&
     appJsCheck.includes('state.activePlaylist = "discovery"')
   );
@@ -1129,7 +1139,8 @@ ok("parseLyricsHit empty → null", parseLyricsHit({}) === null);
     appJsCheck.includes('placeholder="Search by artists, songs or albums"') &&
     stylesCssCheck.includes('body[data-view="home"] #view > .home-bar') &&
     stylesCssCheck.includes('background: rgba(14,16,16,.62)') &&
-    stylesCssCheck.includes('width: calc(100vw - var(--desktop-sidebar) - var(--desktop-rail))') &&
+    stylesCssCheck.includes('left: 0;') &&
+    stylesCssCheck.includes('right: 0;') &&
     stylesCssCheck.includes('max-width: none') &&
     stylesCssCheck.includes('home-bar-profile-wrap > .avatar-btn')
   );
@@ -1325,7 +1336,7 @@ ok("parseLyricsHit empty → null", parseLyricsHit({}) === null);
     !iosLyricsCssCheck.includes("view-transition-name: muchi-view")
   );
   ok("Web directional route transition: forward, back, and lateral intent share the guarded Web path",
-    appJsCheck.includes("const TAB_INDEX = { home: 0, search: 1, radio: 2, library: 3 };") &&
+    appJsCheck.includes("const TAB_INDEX = { home: 0, search: 1, explore: 2, radio: 3, library: 4 };") &&
     appJsCheck.includes("root.dataset.webNavDirection = dir") &&
     appJsCheck.includes("cleanup: clearTransitionContext") &&
     stylesCssCheck.includes('data-web-nav-direction="right"]::view-transition-new(muchi-view)') &&
@@ -1623,7 +1634,7 @@ await (async () => {
   const iosPlugin = readFileSync("ios/App/App/MuchiAudioPlugin.swift", "utf8");
   const iosPbxproj = readFileSync("ios/App/App.xcodeproj/project.pbxproj", "utf8");
 
-  ok("version: APP_VERSION is 1.10.2", APP_VERSION === "1.10.2" && appJs.includes('const APP_VERSION = "1.10.2"'));
+  ok("version: APP_VERSION is 1.10.3", APP_VERSION === "1.10.3" && appJs.includes('const APP_VERSION = "1.10.3"'));
   {
     const javaFiles = [
       ["MainActivity.java", androidMainActivity],
@@ -2660,10 +2671,16 @@ await (async () => {
         api.state.playing === true;
 
       // Step 9 (v1.8.6): Native Cloudflare Backend Stream Resolution + Player Timer UI & Sleep Timer UI E2E
+      const isValidNativePlayUrl = (u) => {
+        const s = String(u || "");
+        return s.startsWith("https://") || s.startsWith("yt:");
+      };
       const cloudflareStreamConnected =
-        Boolean(firstPlay && String(firstPlay.url).startsWith("https://")) &&
-        Boolean(catalogPlayCall && String(catalogPlayCall.url).startsWith("https://")) &&
-        Boolean(deezerPlayCall && String(deezerPlayCall.url).startsWith("https://"));
+        Boolean(firstPlay && isValidNativePlayUrl(firstPlay.url)) &&
+        Boolean(catalogPlayCall && isValidNativePlayUrl(catalogPlayCall.url)) &&
+        Boolean(deezerPlayCall && isValidNativePlayUrl(deezerPlayCall.url)) &&
+        catalogList[0].videoId === "4NRXx6U8ABQ" &&
+        deezerCatalog[1].videoId === "V9PVRfjEBTI";
 
       // Verify Player Timer UI elements (#curTime, #durTime, #seek) update accurately during native playback
       progressListeners.forEach((cb) => cb({ position: 65, duration: 210, playing: true }));
@@ -2700,10 +2717,10 @@ await (async () => {
         sleepExpiredPausedOk;
 
       // Step 10 (v1.9.1+ Old-is-Gold Pure YouTube/Piped Native Audio & Anti-Remix E2E):
-      // (a) When YouTube search returns a remix candidate first followed by Official Audio, resolveYouTubePlay
-      //     rejects the remix candidate and selects the official videoId ("TUVcZfQe-Kw", never "remixDJ9999").
-      // (b) When a track has a stale SoundCloud/Audius remix streamUrl persisted from an older session,
-      //     playCurrent strips it immediately and plays the genuine YouTube stream instead.
+      // (a) When a track has a stale SoundCloud/Audius remix streamUrl persisted from an older session,
+      //     playCurrent strips it immediately and dispatches a clean 0ms native handoff (never sndcdn/audius).
+      // (b) Background resolveYouTubePlay + getWarmStream rejects remixDJ9999 and resolves exact Official Audio
+      //     videoId ("TUVcZfQe-Kw") + Cloudflare googlevideo.com stream, so warm replay uses them synchronously.
       calls.length = 0;
       const antiRemixList = [
         {
@@ -2717,15 +2734,22 @@ await (async () => {
         },
       ];
       api.playFromList(antiRemixList, 0);
-      await new Promise((r) => setTimeout(r, 25));
-      const levPlayCall = calls.find((c) => c.method === "play" && c.title === "Levitating");
+      await new Promise((r) => setTimeout(r, 30));
+      const levColdCall = calls.find((c) => c.method === "play" && c.title === "Levitating");
+      calls.length = 0;
+      api.playCurrent(true);
+      await new Promise((r) => setTimeout(r, 15));
+      const levWarmCall = calls.find((c) => c.method === "play" && c.title === "Levitating");
       const antiRemixE2EOk =
-        Boolean(levPlayCall) &&
-        levPlayCall.videoId === "TUVcZfQe-Kw" &&
-        !String(levPlayCall.url).includes("sndcdn.com") &&
-        !String(levPlayCall.url).includes("audius.co") &&
-        !String(levPlayCall.candidates || "").includes("remixDJ9999") &&
-        String(levPlayCall.url).includes("googlevideo.com");
+        Boolean(levColdCall) &&
+        !String(levColdCall.url).includes("sndcdn.com") &&
+        !String(levColdCall.url).includes("audius.co") &&
+        Boolean(levWarmCall) &&
+        levWarmCall.videoId === "TUVcZfQe-Kw" &&
+        !String(levWarmCall.url).includes("sndcdn.com") &&
+        !String(levWarmCall.url).includes("audius.co") &&
+        !String(levWarmCall.candidates || "").includes("remixDJ9999") &&
+        String(levWarmCall.url).includes("googlevideo.com");
 
       return { step1Ok, step2Ok, step3Ok, nextOk, prevOk, endedOk, errRecoveryOk, cacheReplayOk, zeroJumpOk, itunesDeezerFullPlayOk, timerAndCloudflareOk, antiRemixE2EOk };
     }
@@ -2787,9 +2811,10 @@ await (async () => {
       appJs.includes("function warmTrack(t, nativeNextSequence = 0)") &&
       appJs.includes("clearTimeout(secondaryRaceTimer)")
     );
-    ok("v1.8.2 native background tap-out: hookSound skips WebView AudioContext on IS_NATIVE, ExoPlayer setAudioAttributes(..., false) avoids WebView focus loss, and appStateChange resumes/hands off native audio",
+    ok("v1.8.2 native background tap-out: hookSound skips WebView AudioContext on IS_NATIVE, ExoPlayer setAudioAttributes(..., true) + WAKE_MODE_NETWORK manages OS focus cleanly, and appStateChange resumes/hands off native audio",
       appJs.includes("if (IS_NATIVE) return;") &&
-      androidService.includes(".build(),\n                        false);") &&
+      androidService.includes(".setWakeMode(C.WAKE_MODE_NETWORK)") &&
+      androidService.includes(".build(),\n                        true);") &&
       appJs.includes("let nativeAppInBackground = false;") &&
       appJs.includes("if (!isStaleStartJump) npSeenPlaying = true;") &&
       appJs.includes("if ((document.hidden || nativeAppInBackground) && wantPlay && state.prefs.bgPlay !== false)")
@@ -3005,13 +3030,17 @@ await (async () => {
   );
   ok(
     "v1.8.5 native playback stability: no competing googlevideo disk-cache download during active playback, mid-song recovery at pos > 1.5s, qKey cache invalidation, and native duration verification",
-    androidSvc.includes('if (streamUrl.contains("googlevideo.com")') &&
+    androidSvc.includes("boolean isGoogleStream = streamUrl.contains(\"googlevideo.com\")") &&
+    androidSvc.includes("CLOUDFLARE_BACKEND_BASE + \"/api/download?allowPreview=0\"") &&
+    androidSvc.includes("alt.url.toLowerCase(java.util.Locale.ROOT).contains(\"googlevideo.com\")") &&
     androidSvc.includes("private void recoverMidSongStream(final long resumePosMs)") &&
     androidSvc.includes("invalidateResolvedCacheForTrack(currentVideoId, trackTitle, trackArtist, currentUrl);") &&
     androidSvc.includes("private static boolean isDurationAcceptableStatic(long gotDurationMs, long expectedDurationMs)") &&
     androidSvc.includes("long minFullSongBytes = currentDurationMs >= 90000L") &&
     androidSvc.includes(": MIN_UNCAPPED_AUDIO_CACHE_BYTES;") &&
-    iosPlug.includes('if rawUrl.contains("googlevideo.com") || rawUrl.contains("c=IOS") || rawUrl.contains("c=ANDROID&")') &&
+    iosPlug.includes("let isGoogleStream = rawUrl.contains(\"googlevideo.com\") || lowerRawUrl.contains(\"googlevideo.com\")") &&
+    iosPlug.includes("cloudflareBackendBase)/api/download") &&
+    iosPlug.includes("!alt.url.lowercased().contains(\"googlevideo.com\")") &&
     iosPlug.includes("private func recoverMidSongStream(resumeMs: Double)") &&
     iosPlug.includes("Self.invalidateResolvedCacheForTrack(videoId: self.currentVideoId, title: self.currentTitle, artist: self.currentArtist, failedUrl: self.currentUrl)") &&
     iosPlug.includes("private static func isDurationAcceptable(gotDurationMs: Double, expectedDurationMs: Double) -> Bool") &&
@@ -3098,8 +3127,8 @@ await (async () => {
     androidSvc.includes('new File(dir, ".v193_clean")') &&
     androidSvc.includes("private static boolean isVideoTitleAcceptableStatic(String gotTitle, String expectedTitle)") &&
     androidSvc.includes("private static boolean isVideoMetadataAcceptableStatic(") &&
-    androidSvc.includes("stopPlaybackInternal(true);") &&
-    androidMainActivity.includes("stopService(new Intent(this, MuchiAudioService.class));") &&
+    androidSvc.includes("if (isPlaybackActiveNow()) {") &&
+    androidSvc.includes("persistQueueSnapshotAsync(true);") &&
     androidSvc.includes('String safeRawQ = (cleanQ + " official audio")') &&
     iosPlug.includes('appendingPathComponent(".v193_clean")') &&
     iosPlug.includes("private static func isVideoTitleAcceptable(gotTitle: String?, expectedTitle: String?) -> Bool") &&
@@ -3416,17 +3445,32 @@ await (async () => {
       const androidPlugSrc = readFileSync("android/app/src/main/java/app/muchi/music/MuchiAudioPlugin.java", "utf8");
       const iosAppDelSrc = readFileSync("ios/App/App/AppDelegate.swift", "utf8");
       const iosSceneDelSrc = readFileSync("ios/App/App/SceneDelegate.swift", "utf8");
+      const androidShellApp = readFileSync("native-shell/android/public/app.js", "utf8");
+      const iosShellApp = readFileSync("native-shell/ios/public/app.js", "utf8");
       ok(
-        "v1.9.3 native lifecycle & search resilience: Android (onTaskRemoved + MainActivity.onDestroy + MuchiAudioPlugin.handleOnDestroy) & iOS (AppDelegate + SceneDelegate) stop audio on app close, and runSearch has fast online fallback + top-3 pre-warming",
+        "Spotify-grade native lifecycle, full native queue, & search resilience: Android (onTaskRemoved keeps active playback alive + MainActivity preserves service + MuchiAudioService queue/refill/snapshot) & iOS (AppDelegate + SceneDelegate persist active queue & MuchiAudioPlugin queue/refill/snapshot), plus runSearch fast online fallback",
         androidSvc.includes("public void onTaskRemoved(Intent rootIntent)") &&
-          androidSvc.includes("stopPlaybackInternal(true);") &&
-          mainActSrc.includes("MuchiAudioService.ACTION_STOP") &&
+          androidSvc.includes("if (isPlaybackActiveNow()) {") &&
+          androidSvc.includes("muchi_native_queue.json") &&
           mainActSrc.includes("boolean finishing = isFinishing();") &&
-          androidPlugSrc.includes("if (activityFinishing)") &&
-          androidPlugSrc.includes("service.stopAll();") &&
+          !mainActSrc.includes("stopService(new Intent(this, MuchiAudioService.class));") &&
+          androidPlugSrc.includes("public void setQueue(PluginCall call)") &&
+          androidPlugSrc.includes("public void updateQueuePrefs(PluginCall call)") &&
+          androidPlugSrc.includes("public void getPlaybackSnapshot(PluginCall call)") &&
+          androidPlugSrc.includes("public void onStateSync(String stateJson)") &&
+          iosPlugin.includes("public func hasActivePlayback() -> Bool") &&
           iosPlugin.includes("public func stopOnAppClose()") &&
-          iosAppDelSrc.includes("MuchiAudioPlugin.sharedInstance?.stopOnAppClose()") &&
-          iosSceneDelSrc.includes("MuchiAudioPlugin.sharedInstance?.stopOnAppClose()") &&
+          iosPlugin.includes("public func setQueue(_ call: CAPPluginCall)") &&
+          iosPlugin.includes("public func updateQueuePrefs(_ call: CAPPluginCall)") &&
+          iosPlugin.includes("public func getPlaybackSnapshot(_ call: CAPPluginCall)") &&
+          iosAppDelSrc.includes("if plugin.hasActivePlayback()") &&
+          iosAppDelSrc.includes("plugin.persistQueueSnapshotSync()") &&
+          iosSceneDelSrc.includes("plugin.persistQueueSnapshotSync()") &&
+          appJs.includes("function syncNativeQueue()") &&
+          appJs.includes("function hydrateFromNativeSnapshot()") &&
+          !appJs.includes("libSortChipBtn") &&
+          !androidShellApp.includes("libSortChipBtn") &&
+          !iosShellApp.includes("libSortChipBtn") &&
           appJs.includes('/api/youtube/search?q=${encodeURIComponent(qTrim)}&fast=1') &&
           appJs.includes("const topPool = [...((data.youtube || []).slice(0, 1)), ...((data.apple || []).slice(0, 1))];")
       );

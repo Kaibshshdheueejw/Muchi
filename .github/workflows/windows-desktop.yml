@@ -1,0 +1,75 @@
+name: Build Muchi Windows Desktop (.exe)
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "public/**"
+      - "src/**"
+      - "server.js"
+      - "package.json"
+      - ".github/workflows/windows-desktop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install root dependencies and run test suite
+        run: |
+          npm ci
+          npm test
+          npm run desktop:check
+
+      - name: Install desktop packaging dependencies
+        run: npm --prefix desktop install --no-audit --no-fund
+
+      - name: Build Windows NSIS installer (.exe)
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: npm --prefix desktop run dist:win
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $exeFiles = Get-ChildItem -Path "desktop/dist" -Filter "*.exe" -File
+          if (-not $exeFiles) { throw "Expected Windows .exe installer in desktop/dist" }
+          $lines = foreach ($f in $exeFiles) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $lines | Out-File -FilePath "desktop/dist/Muchi-Windows-SHA256SUMS.txt" -Encoding utf8
+          Get-Content "desktop/dist/Muchi-Windows-SHA256SUMS.txt"
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: muchi-windows-desktop
+          path: |
+            desktop/dist/*.exe
+            desktop/dist/Muchi-Windows-SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Attach Windows installer to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: |
+            desktop/dist/*.exe
+            desktop/dist/Muchi-Windows-SHA256SUMS.txt
+          fail_on_unmatched_files: false

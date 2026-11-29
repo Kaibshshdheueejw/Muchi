@@ -74,6 +74,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Allow Muchi to choose photos for playlist banners, covers, and your profile picture.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

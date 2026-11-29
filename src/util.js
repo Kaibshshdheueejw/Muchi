@@ -52,35 +52,22 @@ function isAllowedOrigin(origin, reqOrOrigin, env) {
   return false;
 }
 
-export function securityHeaders(reqOrOrigin) {
-  const headers = {
+export function securityHeaders(_reqOrOrigin) {
+  return {
     "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "SAMEORIGIN",
     "X-XSS-Protection": "1; mode=block",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-    // Compatible baseline policy: dynamic UI still needs inline styles and the
-    // existing YouTube player, but objects, framing, and unknown connections
-    // are restricted. This is deliberately not a claim of a strict CSP.
-    "Content-Security-Policy": "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https: wss:; font-src 'self' data: https:; style-src 'self' 'unsafe-inline' https:; script-src 'self' 'unsafe-inline' https://www.youtube.com https://www.gstatic.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; worker-src 'self' blob:;",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "Content-Security-Policy": "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.usercontent.goog; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https:; font-src 'self' data: https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; style-src-elem 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; script-src 'self' https://www.youtube.com https://www.gstatic.com; script-src-elem 'self' https://www.youtube.com https://www.gstatic.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; worker-src 'self' blob:; form-action 'self';",
   };
-  let protocol = "";
-  try {
-    if (reqOrOrigin && typeof reqOrOrigin.url === "string") protocol = new URL(reqOrOrigin.url).protocol;
-    else if (typeof reqOrOrigin === "string" && /^https?:/i.test(reqOrOrigin)) protocol = new URL(reqOrOrigin).protocol;
-  } catch {}
-  if (protocol === "https:") {
-    headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
-  }
-  return headers;
 }
 
-export function corsHeaders(reqOrOrigin, env) {
+export function corsOnlyHeaders(reqOrOrigin, env) {
   const origin = requestOrigin(reqOrOrigin);
   const headers = {
     "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Admin-Key, X-Hub-Signature-256, X-Webhook-Signature, X-Webhook-Timestamp",
-    ...securityHeaders(reqOrOrigin),
   };
   if (origin) {
     headers["Vary"] = "Origin";
@@ -94,6 +81,32 @@ export function corsHeaders(reqOrOrigin, env) {
     headers["Access-Control-Allow-Origin"] = "*";
   }
   return headers;
+}
+
+export function corsHeaders(reqOrOrigin, env) {
+  return {
+    ...securityHeaders(reqOrOrigin),
+    ...corsOnlyHeaders(reqOrOrigin, env),
+  };
+}
+
+export function ensureSecurityHeaders(response, reqOrOrigin) {
+  if (!response) return response;
+  const sec = securityHeaders(reqOrOrigin);
+  const h = new Headers(response.headers);
+  let changed = false;
+  for (const [k, v] of Object.entries(sec)) {
+    if (!h.has(k)) {
+      h.set(k, v);
+      changed = true;
+    }
+  }
+  if (!changed) return response;
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: h,
+  });
 }
 
 export function json(status, obj, reqOrOrigin, env) {

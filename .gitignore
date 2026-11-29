@@ -64,6 +64,12 @@ preview-router.cjs
 
 # AI/development planning artifacts are not product source.
 .aistudio/
+.playwright-cli/
+
+# Windows desktop build output and local Electron deps
+desktop/dist/
+desktop/out/
+desktop/node_modules/
 
 # Kotlin compiler session markers are generated build state.
 android/.kotlin/sessions/
