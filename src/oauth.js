@@ -547,7 +547,7 @@ export async function handleYoutubeData(request, env, url, path) {
         const pages = [];
         let pageToken = "";
         for (let i = 0; i < 4; i++) {
-          const q = new URLSearchParams({ part: "snippet,contentDetails", myRating: "like", maxResults: "50" });
+          const q = new URLSearchParams({ part: "snippet,contentDetails,topicDetails", myRating: "like", maxResults: "50" });
           if (pageToken) q.set("pageToken", pageToken);
           const j = await ytApi(s, env, "videos?" + q.toString());
           if (!j) break;
@@ -586,7 +586,7 @@ export async function handleYoutubeData(request, env, url, path) {
       }
       return json(200, { playlists: cache.playlists.items });
     }
-    // /api/youtube/playlist?id=…
+    // /api/youtube/playlist?id=… (strictly read-only: preserves every item and tags isMusic for non-destructive UI hiding)
     const plId = url.searchParams.get("id") || "";
     if (!plId) return json(400, { error: "Missing playlist id" });
     let det = cache.detail.get(plId);
@@ -602,7 +602,45 @@ export async function handleYoutubeData(request, env, url, path) {
         pageToken = j.nextPageToken || "";
         if (!pageToken) break;
       }
-      const tracks = pages.map((it) => ytTrack(it, `ytpl:${plId}:`)).filter(Boolean);
+      // Batch-fetch video categoryId, duration, tags & topicDetails (50 IDs/call)
+      // identically to YouTube Music classification, without modifying the playlist.
+      const videoMetaById = new Map();
+      const uniqueVideoIds = Array.from(new Set(
+        pages
+          .map((it) => (it && it.contentDetails && it.contentDetails.videoId) || (it && it.snippet && it.snippet.resourceId && it.snippet.resourceId.videoId) || "")
+          .filter(Boolean)
+      ));
+      for (let offset = 0; offset < uniqueVideoIds.length; offset += 50) {
+        const chunk = uniqueVideoIds.slice(offset, offset + 50);
+        const vq = new URLSearchParams({ part: "snippet,contentDetails,topicDetails", id: chunk.join(",") });
+        const vj = await ytApi(s, env, "videos?" + vq.toString());
+        if (vj && Array.isArray(vj.items)) {
+          for (const v of vj.items) {
+            if (v && v.id) videoMetaById.set(String(v.id), v);
+          }
+        }
+      }
+      const tracks = pages.map((it) => {
+        const vid = (it && it.contentDetails && it.contentDetails.videoId) || (it && it.snippet && it.snippet.resourceId && it.snippet.resourceId.videoId) || "";
+        const vm = vid ? videoMetaById.get(String(vid)) : null;
+        if (!vm) return ytTrack(it, `ytpl:${plId}:`);
+        const merged = {
+          ...it,
+          snippet: {
+            ...(vm.snippet || {}),
+            ...(it.snippet || {}),
+            categoryId: (vm.snippet && vm.snippet.categoryId) || (it.snippet && it.snippet.categoryId) || "",
+            tags: (vm.snippet && vm.snippet.tags) || (it.snippet && it.snippet.tags),
+            description: (vm.snippet && vm.snippet.description) || (it.snippet && it.snippet.description) || "",
+          },
+          contentDetails: {
+            ...(it.contentDetails || {}),
+            ...(vm.contentDetails || {}),
+          },
+          topicDetails: vm.topicDetails || it.topicDetails,
+        };
+        return ytTrack(merged, `ytpl:${plId}:`);
+      }).filter(Boolean);
       det = { tracks, truncated: !!pageToken, at: Date.now() };
       cache.detail.set(plId, det);
     }

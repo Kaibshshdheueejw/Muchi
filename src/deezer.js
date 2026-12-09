@@ -1125,3 +1125,29 @@ export async function deezerSearch(query, { limit = 75, includeExtra = true, cou
   }
   return out;
 }
+
+/**
+ * Fetches real-time global or country chart tracks from Deezer (/chart/{id}/tracks).
+ */
+export async function deezerChartTracks(limit = 50, countryId = 0) {
+  const n = Math.max(10, Math.min(100, Number(limit) || 50));
+  const cid = Number(countryId) || 0;
+  try {
+    const res = await dzFetch(`/chart/${cid}/tracks?limit=${n}`, 4000);
+    const rows = Array.isArray(res && res.data) ? res.data : [];
+    const out = [];
+    for (let i = 0; i < rows.length; i++) {
+      const d = rows[i];
+      const track = normalizeDeezerTrack(d);
+      if (!track) continue;
+      track.chartRank = i + 1;
+      if (d && d.release_date && !track.releaseDate) {
+        track.releaseDate = String(d.release_date);
+      }
+      out.push(track);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}

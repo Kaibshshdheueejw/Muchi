@@ -235,6 +235,7 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     private var pendingSeekMs: Double = 0
     private var pendingSeekSetAt: CFAbsoluteTime = 0
     private var lastKnownPositionMs: Double = 0
+    private var artworkLoadSeq: Int = 0
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
 
     private func beginAudioBackgroundTask() {
@@ -552,17 +553,18 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
-        let volPct = call.getDouble("volume") ?? 100.0
-        let normalize = call.getBool("normalize") ?? false
-        let normGain = normalize ? 0.86 : 1.0
-        prefVolume = Float(min(1.0, max(0.0, (volPct / 100.0) * normGain)))
-
         if let spd = call.getDouble("speed"), spd >= 0.25 && spd <= 3.0 {
             prefSpeed = Float(spd)
         }
         if let sp = call.getString("spatial"), !sp.isEmpty {
             prefSpatial = sp
         }
+
+        let volPct = call.getDouble("volume") ?? 100.0
+        let normalize = call.getBool("normalize") ?? false
+        let normGain = normalize ? 0.86 : 1.0
+        let spatialBoost: Double = (prefSpatial == "phone") ? 1.0 : 0.96
+        prefVolume = Float(min(1.0, max(0.0, (volPct / 100.0) * normGain * spatialBoost)))
 
         let isrc = call.getString("isrc") ?? ""
         playTrackDirect(
@@ -583,6 +585,7 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         // A replacement invalidates the previous stream's delayed cache start
         // and any stale replacement state before its new load sequence is published.
         cancelPendingCacheStart()
+        MuchiLocalRangeProxy.shared.startIfNeeded()
         configureAudioSession()
         beginAudioBackgroundTask()
 
@@ -740,7 +743,11 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
-        guard let streamUrl = URL(string: effectiveUrl) else {
+        guard let streamUrl = URL(string: effectiveUrl) ?? effectiveUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap({ URL(string: $0) }) else {
+            resolvingOnDevice = false
+            triedOnDeviceResolve = false
+            errorSent = true
+            emitControls("error", positionMs: Int(lastKnownPositionMs))
             return
         }
         resolvingOnDevice = false
@@ -944,8 +951,12 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         }
         if resolvedUrlStr.isEmpty && !rawUrl.isEmpty && !rawUrl.lowercased().hasPrefix("yt:") {
-            resolvedUrlStr = rawUrl
-            resolvedUa = Self.userAgentForStreamUrl(rawUrl)
+            if Self.isStreamUrlNearExpiry(rawUrl) {
+                Self.invalidateResolvedCacheForTrack(videoId: vid, title: title, artist: artist, failedUrl: rawUrl)
+            } else {
+                resolvedUrlStr = rawUrl
+                resolvedUa = Self.userAgentForStreamUrl(rawUrl)
+            }
         }
         if resolvedUrlStr.isEmpty {
             let syncQKey = Self.queryCacheKey(title: title, artist: artist)
@@ -1661,6 +1672,8 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func updateNowPlaying(title: String, artist: String, artwork: String, durationMs: Double, elapsedMs: Double = 0) {
+        artworkLoadSeq += 1
+        let artSeq = artworkLoadSeq
         var info: [String: Any] = [:]
         info[MPMediaItemPropertyTitle] = title
         if !artist.isEmpty { info[MPMediaItemPropertyArtist] = artist }
@@ -1674,21 +1687,25 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
                           Bundle.main.path(forResource: "cover-default", ofType: "jpg") {
                 if let img = UIImage(contentsOfFile: path) {
                     DispatchQueue.main.async { [weak self] in
-                        self?.updateArtwork(img)
+                        guard let self = self, self.artworkLoadSeq == artSeq else { return }
+                        self.updateArtwork(img)
                     }
                 }
             }
         }
 
-        if !artwork.isEmpty,
-           !artwork.contains("localhost"),
-           !artwork.contains("cover-default"),
-           let artUrl = URL(string: artwork),
+        let trimmedArt = artwork.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedArt = trimmedArt.hasPrefix("/api/") ? "\(Self.cloudflareBackendBase)\(trimmedArt)" : trimmedArt
+        if !normalizedArt.isEmpty,
+           !normalizedArt.contains("localhost"),
+           !normalizedArt.contains("cover-default"),
+           let artUrl = URL(string: normalizedArt),
            artUrl.scheme == "http" || artUrl.scheme == "https" {
             URLSession.shared.dataTask(with: artUrl) { [weak self] data, _, _ in
                 if let data = data, let img = UIImage(data: data) {
                     DispatchQueue.main.async {
-                        self?.updateArtwork(img)
+                        guard let self = self, self.artworkLoadSeq == artSeq else { return }
+                        self.updateArtwork(img)
                     }
                 } else {
                     applyDefaultArtworkFallback()
@@ -2164,6 +2181,7 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             "shuffle": shuf,
             "repeat": rep,
             "playing": isPlaying,
+            "resolving": resolvingOnDevice,
             "active": currentItem != nil || resolvingOnDevice || !currentTitle.isEmpty,
             "positionMs": Int64(max(0, posMs)),
             "durationMs": Int64(max(0, durMs)),
@@ -2957,13 +2975,25 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         cacheLock.unlock()
     }
 
+    private static func isStreamUrlNearExpiry(_ url: String) -> Bool {
+        let low = url.lowercased()
+        if !low.contains("googlevideo.com") && !low.contains("expire=") { return false }
+        if let regex = try? NSRegularExpression(pattern: "(?:[?&]|%26)expire(?:=|%3D)([0-9]+)"),
+           let match = regex.firstMatch(in: url, range: NSRange(url.startIndex..., in: url)),
+           let r = Range(match.range(at: 1), in: url),
+           let urlExpireSec = Double(url[r]) {
+            return urlExpireSec > 0 && (urlExpireSec * 1000.0) <= (Date().timeIntervalSince1970 * 1000.0 + 30000.0)
+        }
+        return false
+    }
+
     private static func getCachedStream(_ videoId: String) -> ResolvedStream? {
         let key = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return nil }
         cacheLock.lock()
         defer { cacheLock.unlock() }
         guard let hit = resolvedCache[key] else { return nil }
-        if hit.expiresAt <= Date() {
+        if hit.expiresAt <= Date() || isStreamUrlNearExpiry(hit.stream.url) {
             resolvedCache.removeValue(forKey: key)
             return nil
         }
@@ -3414,10 +3444,11 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             .components(separatedBy: .whitespaces)
             .filter { !$0.isEmpty && !["the", "and", "for", "with", "from", "official", "audio", "lyric", "lyrics"].contains($0) }
         let safeLyricQ = "\(effCleanQ) lyrics".replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let webQueries = (safeRawQ == safeCleanQ) ? [safeRawQ, safeLyricQ] : [safeRawQ, safeLyricQ, safeCleanQ]
         let webGroup = DispatchGroup()
         let webLock = NSLock()
         var webBuckets: [Int: [String]] = [:]
-        for (qIdx, webQuery) in [safeRawQ, safeLyricQ].enumerated() {
+        for (qIdx, webQuery) in webQueries.enumerated() {
             guard let url = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false") else { continue }
             var req = URLRequest(url: url, timeoutInterval: 2.2)
             req.httpMethod = "POST"
@@ -3475,7 +3506,7 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             }.resume()
         }
         _ = webGroup.wait(timeout: .now() + 2.4)
-        for qIdx in [0, 1] {
+        for qIdx in 0..<webQueries.count {
             if let chunk = webBuckets[qIdx] {
                 for vid in chunk where !out.contains(vid) && out.count < 8 {
                     out.append(vid)
@@ -3661,72 +3692,80 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         let wantTitle = cleanTitle.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
         let wantCore = coreTitle.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+        let audiusHosts = ["https://discoveryprovider.audius.co", "https://api.audius.co"]
         for q in queries {
-            guard let encodedQ = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-                  let url = URL(string: "https://discoveryprovider.audius.co/v1/tracks/search?query=\(encodedQ)&app_name=MUCHI") else {
+            guard let encodedQ = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
                 continue
             }
-            var req = URLRequest(url: url, timeoutInterval: 3.5)
-            req.setValue(defaultUA, forHTTPHeaderField: "User-Agent")
-            var found: ResolvedStream?
-            let sem = DispatchSemaphore(value: 0)
-            URLSession.shared.dataTask(with: req) { data, response, _ in
-                defer { sem.signal() }
-                guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                      let data = data,
-                      let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                      let items = root["data"] as? [[String: Any]] else { return }
-                for item in items {
-                    if (item["is_delete"] as? Bool) == true || (item["is_streamable"] as? Bool) == false { continue }
-                    if let access = item["access"] as? [String: Any], (access["stream"] as? Bool) == false { continue }
-                    guard let id = item["id"] as? String, !id.isEmpty else { continue }
-                    let durSec = (item["duration"] as? Double) ?? Double((item["duration"] as? Int) ?? 0)
-                    if durSec < 45 { continue }
-                    let rawItemTitle = (item["title"] as? String) ?? ""
-                    let gotTitle = rawItemTitle.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let strippedTitle = rawItemTitle.replacingOccurrences(
-                        of: "\\s*[\\[(][^)\\]]*(?:feat\\.?|ft\\.?|featuring|with|from\\b|official|video|audio|lyric|remaster|version|hd|hq|4k|\\d+kbps|[A-Za-z0-9_-]{11})[^)\\]]*[)\\]]",
-                        with: "",
-                        options: [.regularExpression, .caseInsensitive]
-                    ).replacingOccurrences(
-                        of: "\\s+(?:feat\\.?|ft\\.?|featuring)\\s+.*$",
-                        with: "",
-                        options: [.regularExpression, .caseInsensitive]
-                    ).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let gotCore = strippedTitle.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let dashSegments = strippedTitle.components(separatedBy: " - ")
-                    let userDict = item["user"] as? [String: Any]
-                    let rawArtist = "\((userDict?["name"] as? String) ?? "") \((userDict?["handle"] as? String) ?? "")"
-                    let gotArtist = rawArtist.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let combinedArtistText = "\(gotArtist) \(gotTitle)".trimmingCharacters(in: .whitespacesAndNewlines)
-                    var titleMatch = (!wantTitle.isEmpty && !gotTitle.isEmpty && (gotTitle == wantTitle || gotTitle.hasPrefix(wantTitle + " ")))
-                        || (!wantCore.isEmpty && !gotCore.isEmpty && (gotCore == wantCore || gotCore.hasPrefix(wantCore + " ")))
-                    if !titleMatch {
-                        for seg in dashSegments {
-                            let cleanSeg = seg.replacingOccurrences(of: "\\s+(?:feat\\.?|ft\\.?|featuring)\\s+.*$", with: "", options: [.regularExpression, .caseInsensitive])
-                                .lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !cleanSeg.isEmpty && ((!wantTitle.isEmpty && (cleanSeg == wantTitle || cleanSeg.hasPrefix(wantTitle + " ")))
-                                || (!wantCore.isEmpty && (cleanSeg == wantCore || cleanSeg.hasPrefix(wantCore + " ")))) {
-                                titleMatch = true
+            for audiusHost in audiusHosts {
+                guard let url = URL(string: "\(audiusHost)/v1/tracks/search?query=\(encodedQ)&app_name=MUCHI") else {
+                    continue
+                }
+                var req = URLRequest(url: url, timeoutInterval: 3.5)
+                req.setValue(defaultUA, forHTTPHeaderField: "User-Agent")
+                var found: ResolvedStream?
+                var gotHttp200 = false
+                let sem = DispatchSemaphore(value: 0)
+                URLSession.shared.dataTask(with: req) { data, response, _ in
+                    defer { sem.signal() }
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                          let data = data,
+                          let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                          let items = root["data"] as? [[String: Any]] else { return }
+                    gotHttp200 = true
+                    for item in items {
+                        if (item["is_delete"] as? Bool) == true || (item["is_streamable"] as? Bool) == false { continue }
+                        if let access = item["access"] as? [String: Any], (access["stream"] as? Bool) == false { continue }
+                        guard let id = item["id"] as? String, !id.isEmpty else { continue }
+                        let durSec = (item["duration"] as? Double) ?? Double((item["duration"] as? Int) ?? 0)
+                        if durSec < 45 { continue }
+                        let rawItemTitle = (item["title"] as? String) ?? ""
+                        let gotTitle = rawItemTitle.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let strippedTitle = rawItemTitle.replacingOccurrences(
+                            of: "\\s*[\\[(][^)\\]]*(?:feat\\.?|ft\\.?|featuring|with|from\\b|official|video|audio|lyric|remaster|version|hd|hq|4k|\\d+kbps|[A-Za-z0-9_-]{11})[^)\\]]*[)\\]]",
+                            with: "",
+                            options: [.regularExpression, .caseInsensitive]
+                        ).replacingOccurrences(
+                            of: "\\s+(?:feat\\.?|ft\\.?|featuring)\\s+.*$",
+                            with: "",
+                            options: [.regularExpression, .caseInsensitive]
+                        ).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let gotCore = strippedTitle.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let dashSegments = strippedTitle.components(separatedBy: " - ")
+                        let userDict = item["user"] as? [String: Any]
+                        let rawArtist = "\((userDict?["name"] as? String) ?? "") \((userDict?["handle"] as? String) ?? "")"
+                        let gotArtist = rawArtist.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let combinedArtistText = "\(gotArtist) \(gotTitle)".trimmingCharacters(in: .whitespacesAndNewlines)
+                        var titleMatch = (!wantTitle.isEmpty && !gotTitle.isEmpty && (gotTitle == wantTitle || gotTitle.hasPrefix(wantTitle + " ")))
+                            || (!wantCore.isEmpty && !gotCore.isEmpty && (gotCore == wantCore || gotCore.hasPrefix(wantCore + " ")))
+                        if !titleMatch {
+                            for seg in dashSegments {
+                                let cleanSeg = seg.replacingOccurrences(of: "\\s+(?:feat\\.?|ft\\.?|featuring)\\s+.*$", with: "", options: [.regularExpression, .caseInsensitive])
+                                    .lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !cleanSeg.isEmpty && ((!wantTitle.isEmpty && (cleanSeg == wantTitle || cleanSeg.hasPrefix(wantTitle + " ")))
+                                    || (!wantCore.isEmpty && (cleanSeg == wantCore || cleanSeg.hasPrefix(wantCore + " ")))) {
+                                    titleMatch = true
+                                    break
+                                }
+                            }
+                        }
+                        let wantIsRemix = wantTitle.range(of: "\\b(remix|bootleg|flip|mashup|cover|sped up|slowed|edit)\\b", options: .regularExpression) != nil
+                        let gotIsRemix = gotTitle.range(of: "\\b(remix|bootleg|flip|mashup|cover|sped up|slowed|edit|karaoke|instrumental)\\b", options: .regularExpression) != nil
+                        if !wantIsRemix && gotIsRemix { continue }
+                        let artistMatch = artistTokens.isEmpty || artistTokens.contains(where: { combinedArtistText.contains($0) || (!gotArtist.isEmpty && $0.contains(gotArtist)) })
+                        if titleMatch && artistMatch && durSec >= 60 {
+                            if let encId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
+                                let streamUrl = "\(audiusHost)/v1/tracks/\(encId)/stream?app_name=MUCHI"
+                                found = ResolvedStream(url: streamUrl, userAgent: defaultUA, durationMs: durSec * 1000.0, mimeType: "audio/mpeg")
                                 break
                             }
                         }
                     }
-                    let wantIsRemix = wantTitle.range(of: "\\b(remix|bootleg|flip|mashup|cover|sped up|slowed|edit)\\b", options: .regularExpression) != nil
-                    let gotIsRemix = gotTitle.range(of: "\\b(remix|bootleg|flip|mashup|cover|sped up|slowed|edit|karaoke|instrumental)\\b", options: .regularExpression) != nil
-                    if !wantIsRemix && gotIsRemix { continue }
-                    let artistMatch = artistTokens.isEmpty || artistTokens.contains(where: { combinedArtistText.contains($0) || (!gotArtist.isEmpty && $0.contains(gotArtist)) })
-                    if titleMatch && artistMatch && durSec >= 60 {
-                        if let encId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
-                            let streamUrl = "https://discoveryprovider.audius.co/v1/tracks/\(encId)/stream?app_name=MUCHI"
-                            found = ResolvedStream(url: streamUrl, userAgent: defaultUA, durationMs: durSec * 1000.0, mimeType: "audio/mpeg")
-                            break
-                        }
-                    }
-                }
-            }.resume()
-            _ = sem.wait(timeout: .now() + 3.8)
-            if let f = found { return f }
+                }.resume()
+                _ = sem.wait(timeout: .now() + 3.8)
+                if let f = found { return f }
+                if gotHttp200 { break }
+            }
         }
         return nil
     }
@@ -3876,48 +3915,133 @@ private final class MuchiLocalRangeProxy {
                         conn.cancel()
                         return
                     }
-                    var upReq = URLRequest(url: upstreamUrl, timeoutInterval: 20.0)
+                    var upReq = URLRequest(url: upstreamUrl, timeoutInterval: 60.0)
                     for (k, v) in info.headers { upReq.setValue(v, forHTTPHeaderField: k) }
                     let tailRange = reqEnd >= headCount ? "bytes=\(headCount)-\(reqEnd)" : "bytes=\(headCount)-"
                     upReq.setValue(tailRange, forHTTPHeaderField: "Range")
-                    URLSession.shared.dataTask(with: upReq) { tailData, _, _ in
-                        if let tailData = tailData, !tailData.isEmpty {
-                            conn.send(content: tailData, completion: .contentProcessed { _ in conn.cancel() })
-                        } else {
-                            conn.cancel()
-                        }
-                    }.resume()
+                    StreamingRangeRelay.stream(request: upReq, to: conn, sendResponseHeaders: false, contentType: entry.contentType, isHead: false)
                 })
                 return
             }
 
-            var upReq = URLRequest(url: upstreamUrl, timeoutInterval: 20.0)
+            var upReq = URLRequest(url: upstreamUrl, timeoutInterval: 60.0)
             upReq.httpMethod = method == "HEAD" ? "HEAD" : "GET"
             for (k, v) in info.headers { upReq.setValue(v, forHTTPHeaderField: k) }
             if hasRange {
                 let rangeStr = reqEnd >= reqStart ? "bytes=\(reqStart)-\(reqEnd)" : "bytes=\(reqStart)-"
                 upReq.setValue(rangeStr, forHTTPHeaderField: "Range")
             }
-            URLSession.shared.dataTask(with: upReq) { upData, upResp, _ in
-                guard let http = upResp as? HTTPURLResponse else {
-                    conn.cancel()
-                    return
-                }
-                var hdr = "HTTP/1.1 \(http.statusCode) OK\r\nContent-Type: \(entry.contentType)\r\nAccept-Ranges: bytes\r\nConnection: close\r\n"
-                if let cr = http.value(forHTTPHeaderField: "Content-Range") {
-                    hdr += "Content-Range: \(cr)\r\n"
-                }
-                let bodyLen = upData?.count ?? 0
-                if method != "HEAD" {
-                    hdr += "Content-Length: \(bodyLen)\r\n"
-                }
-                hdr += "\r\n"
-                var payload = hdr.data(using: .utf8) ?? Data()
-                if method != "HEAD", let upData = upData {
-                    payload.append(upData)
-                }
-                conn.send(content: payload, completion: .contentProcessed { _ in conn.cancel() })
-            }.resume()
+            StreamingRangeRelay.stream(request: upReq, to: conn, sendResponseHeaders: true, contentType: entry.contentType, isHead: method == "HEAD")
         }
+    }
+}
+
+private final class StreamingRangeRelay: NSObject, URLSessionDataDelegate {
+    private let conn: NWConnection
+    private let sendResponseHeaders: Bool
+    private let contentType: String
+    private let isHead: Bool
+    private let relayQueue = DispatchQueue(label: "muchi.local.range.relay")
+    private var session: URLSession?
+    private var headersSent = false
+    private var cancelled = false
+
+    private init(conn: NWConnection, sendResponseHeaders: Bool, contentType: String, isHead: Bool) {
+        self.conn = conn
+        self.sendResponseHeaders = sendResponseHeaders
+        self.contentType = contentType
+        self.isHead = isHead
+    }
+
+    static func stream(request: URLRequest, to conn: NWConnection, sendResponseHeaders: Bool, contentType: String, isHead: Bool) {
+        let relay = StreamingRangeRelay(conn: conn, sendResponseHeaders: sendResponseHeaders, contentType: contentType, isHead: isHead)
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 60.0
+        cfg.timeoutIntervalForResource = 300.0
+        let delegateQueue = OperationQueue()
+        delegateQueue.underlyingQueue = relay.relayQueue
+        delegateQueue.maxConcurrentOperationCount = 1
+        let sess = URLSession(configuration: cfg, delegate: relay, delegateQueue: delegateQueue)
+        relay.session = sess
+        conn.stateUpdateHandler = { state in
+            if case .cancelled = state {
+                relay.abort()
+            } else if case .failed(_) = state {
+                relay.abort()
+            }
+        }
+        sess.dataTask(with: request).resume()
+    }
+
+    private func abort() {
+        relayQueue.async { [weak self] in
+            guard let self = self, !self.cancelled else { return }
+            self.cancelled = true
+            self.session?.invalidateAndCancel()
+            self.session = nil
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard !cancelled else {
+            completionHandler(.cancel)
+            return
+        }
+        guard let http = response as? HTTPURLResponse else {
+            cancelled = true
+            conn.cancel()
+            session.invalidateAndCancel()
+            self.session = nil
+            completionHandler(.cancel)
+            return
+        }
+        if sendResponseHeaders && !headersSent {
+            headersSent = true
+            let statusLine = http.statusCode == 206 ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 \(http.statusCode) OK"
+            let mime = http.value(forHTTPHeaderField: "Content-Type") ?? contentType
+            var hdr = "\(statusLine)\r\nContent-Type: \(mime)\r\nAccept-Ranges: bytes\r\nConnection: close\r\n"
+            if let cr = http.value(forHTTPHeaderField: "Content-Range") {
+                hdr += "Content-Range: \(cr)\r\n"
+            }
+            if http.expectedContentLength > 0 {
+                hdr += "Content-Length: \(http.expectedContentLength)\r\n"
+            } else if let cl = http.value(forHTTPHeaderField: "Content-Length") {
+                hdr += "Content-Length: \(cl)\r\n"
+            }
+            hdr += "\r\n"
+            conn.send(content: hdr.data(using: .utf8), completion: .contentProcessed { [weak self] err in
+                if err != nil {
+                    self?.abort()
+                    self?.conn.cancel()
+                }
+            })
+        }
+        if isHead {
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !cancelled, !isHead, !data.isEmpty else { return }
+        conn.send(content: data, completion: .contentProcessed { [weak self] err in
+            if err != nil {
+                self?.abort()
+                self?.conn.cancel()
+            }
+        })
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        session.finishTasksAndInvalidate()
+        self.session = nil
+        if cancelled {
+            conn.cancel()
+            return
+        }
+        conn.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
+            self?.conn.cancel()
+        })
     }
 }

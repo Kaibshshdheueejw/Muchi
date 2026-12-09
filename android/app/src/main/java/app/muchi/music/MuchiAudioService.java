@@ -255,6 +255,7 @@ public class MuchiAudioService extends Service {
     private String trackArtworkUrl = "";
     private String trackIsrc = "";
     private Bitmap artworkBitmap;
+    private volatile int artworkLoadSeq = 0;
     private String currentUrl;
     private String currentRequestedUrl;
     private String currentVideoId = "";
@@ -672,6 +673,12 @@ public class MuchiAudioService extends Service {
         trackIsrc = isrc != null ? isrc.trim() : "";
         currentDurationMs = Math.max(0L, durationMs);
         mirrorMode = false;
+        String incomingArtwork = artwork != null ? artwork.trim() : "";
+        if (!incomingArtwork.equals(trackArtworkUrl)) {
+            artworkLoadSeq++;
+            trackArtworkUrl = incomingArtwork;
+            artworkBitmap = null;
+        }
 
         // Promote to a foreground service IMMEDIATELY (with full MediaStyle
         // notification and session) before any network/prepare work so Android
@@ -710,6 +717,14 @@ public class MuchiAudioService extends Service {
         if (title != null && !title.isEmpty()) trackTitle = title;
         if (artist != null) trackArtist = artist;
 
+        String nextArtwork = artwork != null ? artwork.trim() : "";
+        boolean artworkChanged = !nextArtwork.equals(trackArtworkUrl);
+        if (artworkChanged) {
+            artworkLoadSeq++;
+            trackArtworkUrl = nextArtwork;
+            artworkBitmap = null;
+        }
+
         ensureSession();
         session.setMetadata(buildMetadata(mirrorDurationMs));
         updatePlaybackState(mirrorPlaying, mirrorPositionMs);
@@ -717,9 +732,8 @@ public class MuchiAudioService extends Service {
         showNotification();
         updateLocks(mirrorPlaying);
 
-        if (artwork != null && !artwork.isEmpty() && !artwork.equals(trackArtworkUrl)) {
-            trackArtworkUrl = artwork;
-            fetchArtwork(artwork);
+        if (artworkChanged || artworkBitmap == null) {
+            fetchArtwork(nextArtwork);
         }
         ticker.removeCallbacks(tick);
         if (mirrorPlaying) ticker.postDelayed(tick, 1000);
@@ -1033,9 +1047,12 @@ public class MuchiAudioService extends Service {
             }
         }
         if (resolvedNextUri.isEmpty() && rawUrl != null && !rawUrl.isEmpty() && !rawUrl.startsWith("yt:")
-                && !isOneMinuteCappedGoogleVideoUrl(rawUrl)) {
+                && !isOneMinuteCappedGoogleVideoUrl(rawUrl)
+                && !isStreamUrlNearExpiry(rawUrl)) {
             resolvedNextUri = rawUrl;
             resolvedUa = userAgentForStreamUrl(rawUrl);
+        } else if (rawUrl != null && !rawUrl.isEmpty() && isStreamUrlNearExpiry(rawUrl)) {
+            invalidateResolvedCacheForTrack(vid, title, artist, rawUrl);
         }
         if (resolvedNextUri.isEmpty()) {
             String syncQKey = queryCacheKey(title, artist);
@@ -1142,10 +1159,12 @@ public class MuchiAudioService extends Service {
             if (currentDurationMs <= 0 && !newStreamUrl.isEmpty()) {
                 currentDurationMs = extractDurationMsFromUrl(newStreamUrl);
             }
-            if (chosen.artwork != null && !chosen.artwork.isEmpty() && !chosen.artwork.equals(trackArtworkUrl)) {
-                trackArtworkUrl = chosen.artwork;
+            String nextArt = chosen.artwork != null ? chosen.artwork.trim() : "";
+            if (!nextArt.equals(trackArtworkUrl) || artworkBitmap == null) {
+                artworkLoadSeq++;
+                trackArtworkUrl = nextArt;
                 artworkBitmap = null;
-                fetchArtwork(chosen.artwork);
+                fetchArtwork(nextArt);
             }
         } else {
             queuedNextTrack = null;
@@ -1155,10 +1174,12 @@ public class MuchiAudioService extends Service {
             currentVideoId = fallbackInfo.videoId;
             currentCandidates = fallbackInfo.candidates;
             currentDurationMs = Math.max(0L, fallbackInfo.durationMs);
-            if (fallbackInfo.artwork != null && !fallbackInfo.artwork.isEmpty() && !fallbackInfo.artwork.equals(trackArtworkUrl)) {
-                trackArtworkUrl = fallbackInfo.artwork;
+            String nextArt = fallbackInfo.artwork != null ? fallbackInfo.artwork.trim() : "";
+            if (!nextArt.equals(trackArtworkUrl) || artworkBitmap == null) {
+                artworkLoadSeq++;
+                trackArtworkUrl = nextArt;
                 artworkBitmap = null;
-                fetchArtwork(fallbackInfo.artwork);
+                fetchArtwork(nextArt);
             }
         }
 
@@ -1244,7 +1265,6 @@ public class MuchiAudioService extends Service {
                 maybeRefillQueueNativelyAsync(false);
             }
             persistQueueSnapshotAsync(true);
-            emitStateSync();
             emitControls("auto-advance", 0L);
             currentSource = chosen.source != null ? chosen.source : "";
             loadTrack(resolveStreamUrlForTrack(chosen), chosen.videoId, chosen.candidates, chosen.title, chosen.artist, chosen.artwork, chosen.durationMs, 0L, chosen.isrc);
@@ -1302,7 +1322,6 @@ public class MuchiAudioService extends Service {
             queuedNextTrack = null;
             preloadUpcomingFromQueue();
             persistQueueSnapshotAsync(true);
-            emitStateSync();
             emitControls("auto-advance", 0L);
             currentSource = prev.source != null ? prev.source : "";
             loadTrack(resolveStreamUrlForTrack(prev), prev.videoId, prev.candidates, prev.title, prev.artist, prev.artwork, prev.durationMs, 0L, prev.isrc);
@@ -2106,15 +2125,18 @@ public class MuchiAudioService extends Service {
                     player.seekTo(startPosMs);
                 }
             }
+            String dedupArt = artwork != null ? artwork.trim() : "";
+            if ((!dedupArt.equals(trackArtworkUrl) && !dedupArt.isEmpty()) || artworkBitmap == null) {
+                artworkLoadSeq++;
+                if (!dedupArt.isEmpty()) trackArtworkUrl = dedupArt;
+                artworkBitmap = null;
+                fetchArtwork(dedupArt.isEmpty() ? trackArtworkUrl : dedupArt);
+            }
             ensureSession();
             session.setMetadata(buildMetadata(currentDurationMs));
             showNotification();
             ticker.removeCallbacks(tick);
             ticker.post(tick);
-            if (artwork != null && !artwork.isEmpty() && !artwork.equals(trackArtworkUrl)) {
-                trackArtworkUrl = artwork;
-                fetchArtwork(artwork);
-            }
             return;
         }
 
@@ -2153,7 +2175,6 @@ public class MuchiAudioService extends Service {
             }
         }
         persistQueueSnapshotAsync(true);
-        emitStateSync();
 
         currentRequestedUrl = url;
         currentUrl = url;
@@ -2185,23 +2206,22 @@ public class MuchiAudioService extends Service {
         queuedExoNextTrack = null;
         queuedExoNextInfo = null;
         queuedExoNextUrl = "";
+
+        String nextArtwork = artwork != null ? artwork.trim() : "";
+        boolean artChanged = !nextArtwork.equals(trackArtworkUrl);
+        if (artChanged || artworkBitmap == null) {
+            artworkLoadSeq++;
+            trackArtworkUrl = nextArtwork;
+            artworkBitmap = null;
+            fetchArtwork(nextArtwork);
+        }
+
         ensureSession();
         session.setMetadata(buildMetadata(currentDurationMs));
         updatePlaybackState(true, pendingSeekMs);
         startInForeground();
         showNotification();
         updateLocks(true);
-
-        if (artwork != null && !artwork.isEmpty()) {
-            if (!artwork.equals(trackArtworkUrl)) {
-                trackArtworkUrl = artwork;
-                artworkBitmap = null;
-                fetchArtwork(artwork);
-            }
-        } else {
-            trackArtworkUrl = "";
-            artworkBitmap = null;
-        }
 
         // Instant App Audio Cache Hit: If this song has already been played and cached in
         // muchi_audio_cache on disk, play the local cached audio file immediately in 0ms
@@ -2267,6 +2287,7 @@ public class MuchiAudioService extends Service {
             }
             triedOnDeviceResolve = true;
             resolvingOnDevice = true;
+            emitStateSync();
             ticker.removeCallbacks(tick);
             ticker.post(tick);
             final String vid = currentVideoId;
@@ -2275,10 +2296,14 @@ public class MuchiAudioService extends Service {
             final String tArtist = trackArtist;
             final String tIsrc = trackIsrc;
             final String tSrc = currentSource;
+            final long expectedDurMs = currentDurationMs;
             resolveExecutor.execute(() -> {
                 ResolvedStream rs = resolveYoutubeStreamOnDevice(vid, cands, tTitle, tArtist, tIsrc);
                 if (rs == null && !"radio".equalsIgnoreCase(tSrc) && !tTitle.isEmpty()) {
                     rs = probeAudiusForTitleStatic(tTitle, tArtist);
+                }
+                if (rs == null && !"radio".equalsIgnoreCase(tSrc) && !tTitle.isEmpty()) {
+                    rs = probeSoundCloudForTitleStatic(tTitle, tArtist, expectedDurMs);
                 }
                 final ResolvedStream finalRs = rs;
                 ticker.post(() -> {
@@ -2388,6 +2413,7 @@ public class MuchiAudioService extends Service {
 
         ticker.removeCallbacks(tick);
         ticker.post(tick);
+        emitStateSync();
     }
 
     private void recoverMidSongStream(final long resumePosMs) {
@@ -2411,10 +2437,14 @@ public class MuchiAudioService extends Service {
         final String tArtist = trackArtist;
         final String tIsrc = trackIsrc;
         final String tSrc = currentSource;
+        final long expectedDurMs = currentDurationMs;
         resolveExecutor.execute(() -> {
             ResolvedStream rs = resolveYoutubeStreamOnDevice(vid, cands, tTitle, tArtist, tIsrc);
             if (rs == null && !"radio".equalsIgnoreCase(tSrc) && !tTitle.isEmpty()) {
                 rs = probeAudiusForTitleStatic(tTitle, tArtist);
+            }
+            if (rs == null && !"radio".equalsIgnoreCase(tSrc) && !tTitle.isEmpty()) {
+                rs = probeSoundCloudForTitleStatic(tTitle, tArtist, expectedDurMs);
             }
             final ResolvedStream finalRs = rs;
             ticker.post(() -> {
@@ -2704,6 +2734,20 @@ public class MuchiAudioService extends Service {
         if (!low.contains("googlevideo.com")) return false;
         return low.contains("&c=ios&") || low.contains("?c=ios&") || low.endsWith("&c=ios")
                 || low.contains("&c=android&") || low.contains("?c=android&") || low.endsWith("&c=android");
+    }
+
+    private static boolean isStreamUrlNearExpiry(String url) {
+        if (url == null || url.isEmpty()) return false;
+        String low = url.toLowerCase(java.util.Locale.ROOT);
+        if (!low.contains("googlevideo.com") && !low.contains("expire=")) return false;
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?:[?&]|%26)expire(?:=|%3D)([0-9]+)").matcher(url);
+            if (m.find()) {
+                long urlExpireSec = Long.parseLong(m.group(1));
+                return urlExpireSec > 0 && (urlExpireSec * 1000L) <= (System.currentTimeMillis() + 30000L);
+            }
+        } catch (Exception ignored) {}
+        return false;
     }
 
     private static File getAudioCacheDir(Context ctx) {
@@ -3319,7 +3363,7 @@ public class MuchiAudioService extends Service {
         String key = videoId.trim();
         CachedStream cs = resolvedCache.get(key);
         if (cs == null) return null;
-        if (cs.expiresAt <= System.currentTimeMillis()) {
+        if (cs.expiresAt <= System.currentTimeMillis() || (cs.stream != null && isStreamUrlNearExpiry(cs.stream.url))) {
             resolvedCache.remove(key);
             return null;
         }
@@ -3935,7 +3979,9 @@ public class MuchiAudioService extends Service {
             }
         }
         String safeLyricQ = (cleanQ + " lyrics").replace("\\", "\\\\").replace("\"", "\\\"");
-        String[] webQueries = new String[] { safeRawQ, safeLyricQ };
+        String[] webQueries = safeRawQ.equals(safeCleanQ)
+                ? new String[] { safeRawQ, safeLyricQ }
+                : new String[] { safeRawQ, safeLyricQ, safeCleanQ };
         List<java.util.concurrent.Future<List<String>>> webSearchFutures = new ArrayList<>();
         for (final String webQuery : webQueries) {
             webSearchFutures.add(sharedResolvePool.submit(() -> {
@@ -4342,10 +4388,12 @@ public class MuchiAudioService extends Service {
         }
         String wantTitle = cleanTitle.toLowerCase().replaceAll("[^a-z0-9]+", " ").trim();
         String wantCore = coreTitle.toLowerCase().replaceAll("[^a-z0-9]+", " ").trim();
+        String[] audiusHosts = new String[] { "https://discoveryprovider.audius.co", "https://api.audius.co" };
         for (String q : queryList) {
+            for (String audiusHost : audiusHosts) {
             HttpURLConnection con = null;
             try {
-                String url = "https://discoveryprovider.audius.co/v1/tracks/search?query="
+                String url = audiusHost + "/v1/tracks/search?query="
                         + java.net.URLEncoder.encode(q, "UTF-8") + "&app_name=MUCHI";
                 con = (HttpURLConnection) new URL(url).openConnection();
                 con.setConnectTimeout(3000);
@@ -4402,15 +4450,17 @@ public class MuchiAudioService extends Service {
                             }
                         }
                         if (titleMatch && artistMatch && durSec >= 60L) {
-                            String streamUrl = "https://discoveryprovider.audius.co/v1/tracks/"
+                            String streamUrl = audiusHost + "/v1/tracks/"
                                     + java.net.URLEncoder.encode(id, "UTF-8") + "/stream?app_name=MUCHI";
                             return new ResolvedStream(streamUrl, DEFAULT_UA, durSec * 1000L, "audio/mpeg");
                         }
                     }
+                    break;
                 }
             } catch (Exception ignored) {
             } finally {
                 if (con != null) con.disconnect();
+            }
             }
         }
         return null;
@@ -4456,6 +4506,7 @@ public class MuchiAudioService extends Service {
             session = null;
         }
         resolvingOnDevice = false;
+        artworkLoadSeq++;
         artworkBitmap = null;
         trackArtworkUrl = "";
         currentUrl = null;
@@ -4627,11 +4678,17 @@ public class MuchiAudioService extends Service {
     }
 
     /** Download notification/session artwork off the main thread with asset fallback. */
-    private void fetchArtwork(String artworkUrl) {
+    private void fetchArtwork(String rawArtworkUrl) {
+        final int artSeq = ++artworkLoadSeq;
+        String trimmed = rawArtworkUrl != null ? rawArtworkUrl.trim() : "";
+        if (trimmed.startsWith("/api/")) {
+            trimmed = CLOUDFLARE_BACKEND_BASE + trimmed;
+        }
+        final String artworkUrl = trimmed;
         io.execute(() -> {
             Bitmap bmp = null;
             // 1. Fast path: use the bundled default for missing, local, or relative artwork.
-            if (artworkUrl == null || artworkUrl.isEmpty()
+            if (artworkUrl.isEmpty()
                     || artworkUrl.contains("localhost")
                     || artworkUrl.contains("cover-default")
                     || artworkUrl.startsWith("/")) {
@@ -4641,8 +4698,7 @@ public class MuchiAudioService extends Service {
             }
 
             // 2. Remote artwork is cosmetic and stays off the playback thread.
-            if (bmp == null && artworkUrl != null
-                    && (artworkUrl.startsWith("http://") || artworkUrl.startsWith("https://"))) {
+            if (bmp == null && (artworkUrl.startsWith("http://") || artworkUrl.startsWith("https://"))) {
                 HttpURLConnection con = null;
                 try {
                     con = (HttpURLConnection) new URL(artworkUrl).openConnection();
@@ -4660,7 +4716,18 @@ public class MuchiAudioService extends Service {
                             total += n;
                         }
                         in.close();
-                        bmp = BitmapFactory.decodeByteArray(out.toByteArray(), 0, out.size());
+                        byte[] rawBytes = out.toByteArray();
+                        BitmapFactory.Options bounds = new BitmapFactory.Options();
+                        bounds.inJustDecodeBounds = true;
+                        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, bounds);
+                        int sampleSize = 1;
+                        int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+                        while (maxDim / sampleSize > 512) {
+                            sampleSize *= 2;
+                        }
+                        BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                        decodeOpts.inSampleSize = sampleSize;
+                        bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, decodeOpts);
                     }
                 } catch (Exception ignored) {
                     // Remote artwork failed — fall back to the bundled cover.
@@ -4678,7 +4745,7 @@ public class MuchiAudioService extends Service {
 
             final Bitmap finalBmp = bmp;
             ticker.post(() -> {
-                if (finalBmp == null) return;
+                if (finalBmp == null || artSeq != artworkLoadSeq) return;
                 artworkBitmap = finalBmp;
                 long dur = mirrorMode ? mirrorDurationMs : (player != null ? Math.max(0L, player.getDuration()) : currentDurationMs);
                 if (session != null) session.setMetadata(buildMetadata(dur));
