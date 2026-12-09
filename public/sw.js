@@ -1,5 +1,5 @@
-const CACHE = "muchi-shell-v195";
-const SHELL = ["/", "/index.html", "/terms.html", "/privacy.html", "/legal.css", "/legal-nav.js", "/error-guard.js", "/styles.css?v=195", "/muchi-core.js?v=1", "/app.js?v=195", "/assets/mood-doodles-v1.webp", "/meta.js", "/lottie.min.js", "/apple-watch-lottie-data.js", "/apple-watch-like.json", "/logo.png?v=53", "/cover-default.jpg", "/manifest.json"];
+const CACHE = "muchi-shell-v196";
+const SHELL = ["/", "/index.html", "/terms.html", "/privacy.html", "/legal.css", "/legal-nav.js", "/error-guard.js", "/styles.css?v=196", "/muchi-core.js?v=1", "/app.js?v=196", "/assets/mood-doodles-v1.webp", "/meta.js", "/lottie.min.js", "/apple-watch-lottie-data.js", "/apple-watch-like.json", "/logo.png?v=53", "/cover-default.jpg", "/manifest.json"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

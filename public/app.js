@@ -175,7 +175,7 @@
     state.prefs.theme = "dark";
   }
   if (!state.prefs.appearance) state.prefs.appearance = "system";
-  const APP_VERSION = "1.10.3";
+  const APP_VERSION = "1.10.4";
 
   const COUNTRIES = [
     ["IN", "India"], ["US", "United States"], ["GB", "United Kingdom"], ["CA", "Canada"],
@@ -19470,6 +19470,14 @@
      It now shows a lightweight in-app modal listing what changed in the
      current release, so the user never leaves the app for a changelog. */
   const WHATS_NEW = [
+    {
+      ver: "1.10.4",
+      title: "Muchi 1.10.4",
+      notes: [
+        "Maintenance release with version metadata synchronized across Web, Android, iOS, and desktop.",
+        "No core playback, discovery, or library features were changed.",
+      ],
+    },
     {
       ver: "1.10.3",
       title: "Muchi 1.10.3",

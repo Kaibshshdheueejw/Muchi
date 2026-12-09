@@ -1,6 +1,6 @@
 # Muchi for Windows Desktop
 
-Package Muchi as a standalone Windows desktop app (`Muchi-Setup-1.10.3-x64.exe`) powered by Electron + the local Express/Worker backend over `127.0.0.1` (ephemeral port).
+Package Muchi as a standalone Windows desktop app (`Muchi-Setup-1.10.4-x64.exe`) powered by Electron + the local Express/Worker backend over `127.0.0.1` (ephemeral port).
 
 ## Local Build (Windows 10 / 11 x64)
 
@@ -9,7 +9,7 @@ npm --prefix desktop install
 npm --prefix desktop run dist:win
 ```
 
-Output installer is written to `desktop/dist/Muchi-Setup-1.10.3-x64.exe` (`asInvoker`, per-user install in `%LocalAppData%\Programs\Muchi`, optional install path selection, Desktop & Start Menu shortcuts). User session/library data is stored under `%APPDATA%\muchi-desktop\muchi-cloud-db.json`.
+Output installer is written to `desktop/dist/Muchi-Setup-1.10.4-x64.exe` (`asInvoker`, per-user install in `%LocalAppData%\Programs\Muchi`, optional install path selection, Desktop & Start Menu shortcuts). User session/library data is stored under `%APPDATA%\muchi-desktop\muchi-cloud-db.json`.
 
 ## Windows Defender & SmartScreen Notes
 
