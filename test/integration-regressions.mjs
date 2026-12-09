@@ -2334,7 +2334,7 @@ test("security headers are present without duplicates across Worker, Express, an
   assert.equal(load("public/terms.html").trim(), TERMS_HTML.trim());
 });
 
-test("1.10.3: legal GitHub support links, strict CSP, version sync, and Web/Native NPE safety", async () => {
+test("1.10.4: legal GitHub support links, strict CSP, version sync, and Web/Native NPE safety", async () => {
   const GITHUB_SUPPORT_URL = "https://github.com/Kaibshshdheueejw/Muchi";
   const legalSurfaceFiles = [
     "public/privacy.html",
@@ -2393,23 +2393,23 @@ test("1.10.3: legal GitHub support links, strict CSP, version sync, and Web/Nati
     assert.equal(/\bonerror\s*=\s*"/i.test(js), false, `${jsRel} templates must use data-err instead of inline onerror=`);
   }
 
-  // Version 1.10.3 & What's New parity
+  // Version 1.10.4 & What's New parity
   const pkg = JSON.parse(load("package.json"));
   const lock = JSON.parse(load("package-lock.json"));
   const gradle = load("android/app/build.gradle");
   const pbxproj = load("ios/App/App.xcodeproj/project.pbxproj");
-  assert.equal(pkg.version, "1.10.3");
-  assert.equal(lock.version, "1.10.3");
-  assert.equal(lock.packages[""].version, "1.10.3");
-  assert.ok(/versionCode\s+56\b/.test(gradle), "Android versionCode must be 56");
-  assert.ok(/versionName\s+"1\.10\.3"/.test(gradle), "Android versionName must be 1.10.3");
-  assert.equal((pbxproj.match(/CURRENT_PROJECT_VERSION = 49;/g) || []).length, 2, "iOS CURRENT_PROJECT_VERSION must be 49 in Debug and Release");
-  assert.equal((pbxproj.match(/MARKETING_VERSION = 1\.10\.3;/g) || []).length, 2, "iOS MARKETING_VERSION must be 1.10.3 in Debug and Release");
+  assert.equal(pkg.version, "1.10.4");
+  assert.equal(lock.version, "1.10.4");
+  assert.equal(lock.packages[""].version, "1.10.4");
+  assert.ok(/versionCode\s+57\b/.test(gradle), "Android versionCode must be 57");
+  assert.ok(/versionName\s+"1\.10\.4"/.test(gradle), "Android versionName must be 1.10.4");
+  assert.equal((pbxproj.match(/CURRENT_PROJECT_VERSION = 50;/g) || []).length, 2, "iOS CURRENT_PROJECT_VERSION must be 50 in Debug and Release");
+  assert.equal((pbxproj.match(/MARKETING_VERSION = 1\.10\.4;/g) || []).length, 2, "iOS MARKETING_VERSION must be 1.10.4 in Debug and Release");
 
   for (const jsRel of rendererPaths) {
     const js = load(jsRel);
-    assert.ok(js.includes('const APP_VERSION = "1.10.3";'), `${jsRel} must define APP_VERSION 1.10.3`);
-    assert.ok(/const WHATS_NEW = \[\s*\{\s*ver:\s*"1\.10\.3"/.test(js), `${jsRel} must list 1.10.3 first in WHATS_NEW`);
+    assert.ok(js.includes('const APP_VERSION = "1.10.4";'), `${jsRel} must define APP_VERSION 1.10.4`);
+    assert.ok(/const WHATS_NEW = \[\s*\{\s*ver:\s*"1\.10\.4"/.test(js), `${jsRel} must list 1.10.4 first in WHATS_NEW`);
     const openWn = between(js, "function openWhatsNew()", "function legalDocumentBody");
     assert.ok(openWn.includes("if (!modal || !card) return;"), `${jsRel} openWhatsNew must guard missing DOM nodes`);
     assert.ok(openWn.includes("if (cancelBtn)"), `${jsRel} openWhatsNew must guard cancelBtn`);
