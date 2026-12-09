@@ -143,18 +143,20 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
         }
     }
 
-    private void startService(Intent i) {
+    private boolean startService(Intent i) {
         Context ctx = getContext();
         if (Build.VERSION.SDK_INT >= 26) {
             try {
                 ctx.startForegroundService(i);
-                return;
+                return true;
             } catch (Exception ignored) {
             }
         }
         try {
             ctx.startService(i);
+            return true;
         } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -221,7 +223,9 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
         if (service != null) {
             try {
                 if (!service.isForegroundStarted()) {
-                    startService(i);
+                    if (!startService(i)) {
+                        service.playIntent(i);
+                    }
                 } else {
                     service.playIntent(i);
                 }

@@ -16,8 +16,15 @@
 // NOTE: durations/artwork are illustrative; tracks play a short local tone in
 // the preview only, and the sample title set below is real song metadata.
 
-import { FY_MOOD_PROFILES, regionCode, utcWeekKey, weekSeedOffset } from "./data.js";
+import { FY_MOOD_PROFILES, VIRAL_QUERIES, curatedForYouTracksForMood, curatedViralTracksForTaste, regionCode, utcWeekKey, weekSeedOffset } from "./data.js";
 import { curateCountryTrendingPlaylists } from "./aggregate.js";
+import {
+  risingEpoch3d,
+  curateIndependentItunesPlaylists,
+  curateUndergroundDeezerPlaylists,
+  curateCountryRisingPlaylists,
+  resolveRisingPlaylistById,
+} from "./rising-playlists.js";
 
 // ── Curated catalog (real English hits, mood-tagged) ─────────────────────
 // [title, artist, duration, moodTags...] — a track belongs to the moods it is
@@ -476,9 +483,12 @@ export function previewHome(gl, taste) {
   // as they keep listening.
   // Each card gets its own DISJOINT 20-song pool from fyMoodPools(), so the 10
   // playlists never share a song and each is a genuinely different mood.
-  const pools = fyMoodPools(20);
+  const wk = utcWeekKey();
+  const pools = fyMoodPools(20, wk);
   let cards = FY_MOODS.map((m, i) => {
     const card = fyPlaylistFrom(m, pools[i]);
+    card.week = wk;
+    card.country = regionCode(gl || "IN");
     card.tracks = withMixedSources(card.tracks);
     return card;
   });
@@ -501,6 +511,30 @@ export function previewHome(gl, taste) {
       previewUrl: t.previewUrl || `/api/preview/audio?dur=${t.duration || 30}`,
     })),
   }));
+  const attachPreviewAudio = (pl) => ({
+    ...pl,
+    tracks: (pl.tracks || []).map((t) => ({
+      ...t,
+      streamUrl: t.streamUrl || `/api/preview/audio?dur=${t.duration || 30}`,
+      previewUrl: t.previewUrl || `/api/preview/audio?dur=${t.duration || 30}`,
+    })),
+  });
+  const ep3d = risingEpoch3d();
+  const curatedIt = curateIndependentItunesPlaylists([], 20, taste, ep3d);
+  const independentPlaylists = curatedIt.playlists.map(attachPreviewAudio);
+  const undergroundPlaylists = curateUndergroundDeezerPlaylists([], curatedIt.usedSigs, 20, taste, ep3d).map(attachPreviewAudio);
+  const countryRisingPlaylists = curateCountryRisingPlaylists(cc, [], [], curatedIt.usedSigs, 20, taste, ep3d).map(attachPreviewAudio);
+
+  const previewSongSig = (t) => `${String((t && t.title) || "").toLowerCase().replace(/[^a-z0-9]+/g, "")}__${String((t && t.artist) || "").toLowerCase().split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0].replace(/[^a-z0-9]+/g, "")}`;
+  const fySigs = new Set();
+  for (const c of cards) {
+    for (const t of c.tracks || []) {
+      const sig = previewSongSig(t);
+      if (sig) fySigs.add(sig);
+    }
+  }
+  const previewViralPlaylists = buildPreviewViralPlaylists(cc, wk, fySigs, taste);
+
   const countryTop25 = (curatedCountryPlaylists[0] && curatedCountryPlaylists[0].tracks.length)
     ? [
         ...curatedCountryPlaylists[0].tracks,
@@ -511,6 +545,8 @@ export function previewHome(gl, taste) {
   return {
     country: cc,
     day: new Date().toISOString().slice(0, 10),
+    week: wk,
+    risingEpoch: ep3d,
     localQuery: "popular songs",
     moods,
     shelves,
@@ -525,15 +561,106 @@ export function previewHome(gl, taste) {
     }),
     // 10 curated "Made for you" cards, each with its first song's art + 20 songs.
     forYouPlaylists: cards,
-    viralPlaylists: cards.map((c) => ({ ...c, tracks: withMixedSources(c.tracks) })),
+    // 10 distinct "Viral & trending this week" cards, strictly disjoint from Made for you.
+    viralPlaylists: previewViralPlaylists,
+    independentPlaylists: independentPlaylists.slice(0, 10),
+    undergroundPlaylists: undergroundPlaylists.slice(0, 10),
+    countryRisingPlaylists: countryRisingPlaylists.slice(0, 10),
     audius: [],
     underground: mixedPool.slice(0, 8),
     radio: [],
   };
 }
 
+function buildPreviewViralPlaylists(gl, weekKey = "", excludeSigs = null, taste = null) {
+  const cc = regionCode(gl || "US");
+  const wk = weekKey || utcWeekKey();
+  const used = new Set(excludeSigs instanceof Set ? excludeSigs : []);
+  const sigOf = (t) => `${String((t && t.title) || "").toLowerCase().replace(/[^a-z0-9]+/g, "")}__${String((t && t.artist) || "").toLowerCase().split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0].replace(/[^a-z0-9]+/g, "")}`;
+  const cooldownArr = taste && Array.isArray(taste.cooldown) ? taste.cooldown : [];
+  const cooldownSet = new Set(cooldownArr.map((s) => String(s || "").toLowerCase().trim()).filter(Boolean));
+  return VIRAL_QUERIES.map((f, i) => {
+    const rawTracks = curatedViralTracksForTaste(f.taste, wk, 24, used);
+    const ordered = cooldownSet.size
+      ? rawTracks.slice().sort((a, b) => (cooldownSet.has(sigOf(a)) ? 1 : 0) - (cooldownSet.has(sigOf(b)) ? 1 : 0))
+      : rawTracks;
+    const tracks = withMixedSources(ordered.slice(0, 20).map((t) => ({
+      ...t,
+      streamUrl: t.streamUrl || `/api/preview/audio?dur=${t.duration || 185}`,
+      previewUrl: t.previewUrl || `/api/preview/audio?dur=${t.duration || 185}`,
+    })));
+    for (const t of tracks) {
+      const s = sigOf(t);
+      if (s) used.add(s);
+    }
+    return {
+      id: `viral-${i}`,
+      title: f.title,
+      subtitle: f.subtitle,
+      artwork: (tracks[0] && tracks[0].artwork) || ARTWORK,
+      playlistId: "",
+      query: f.query,
+      taste: f.taste,
+      week: wk,
+      country: cc,
+      kind: "yt",
+      tracks,
+    };
+  });
+}
+
+export function previewViral(gl, targetTaste = "", weekKey = "", taste = null) {
+  const cc = regionCode(gl || "US");
+  const wk = weekKey || utcWeekKey();
+  const fyExclude = new Set();
+  const sigOf = (t) => `${String((t && t.title) || "").toLowerCase().replace(/[^a-z0-9]+/g, "")}__${String((t && t.artist) || "").toLowerCase().split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0].replace(/[^a-z0-9]+/g, "")}`;
+  for (const m of FY_MOODS) {
+    const tag = m.tags[0] === "throw" ? "throwback" : m.tags[0];
+    for (const c of curatedForYouTracksForMood(tag, wk, 24)) {
+      const s = sigOf(c);
+      if (s) fyExclude.add(s);
+    }
+  }
+  const playlists = buildPreviewViralPlaylists(cc, wk, fyExclude, taste);
+  const cleanTaste = String(targetTaste || "").toLowerCase().trim();
+  if (cleanTaste) {
+    const match = playlists.find((p) => p.taste === cleanTaste);
+    if (match) {
+      return {
+        week: wk,
+        country: cc,
+        taste: match.taste,
+        playlistTitle: match.title,
+        tracks: match.tracks,
+        playlists,
+      };
+    }
+  }
+  return { week: wk, country: cc, playlists };
+}
+
 // ── /api/shelf ───────────────────────────────────────────────────────────
 export function previewShelf(id, q, gl) {
+  if (id && (String(id).startsWith("hgem-") || String(id).startsWith("ugem-") || String(id).startsWith("cgem:"))) {
+    const matched = resolveRisingPlaylistById(String(id), gl || "IN", [], [], risingEpoch3d());
+    if (matched) {
+      return {
+        id: matched.id || id,
+        title: matched.title || q || "Hidden Gems",
+        subtitle: matched.subtitle || "",
+        description: matched.description || "",
+        providerMode: matched.providerMode || "",
+        curatedCollection: true,
+        risingEpoch: matched.risingEpoch || risingEpoch3d(),
+        query: matched.query || q || "",
+        tracks: (matched.tracks || []).map((t) => ({
+          ...t,
+          streamUrl: t.streamUrl || `/api/preview/audio?dur=${t.duration || 30}`,
+          previewUrl: t.previewUrl || `/api/preview/audio?dur=${t.duration || 30}`,
+        })),
+      };
+    }
+  }
   if (id && String(id).startsWith("ctrend:")) {
     const parts = String(id).split(":");
     const cc = regionCode(parts[1] || gl || "IN");
@@ -752,11 +879,50 @@ export function previewRelated(title, artist = "", opts = {}) {
 // PROMOTE songs by artists the user has been listening to (from the taste
 // profile), then gradually explore related tracks without back-to-back artist repeats.
 export function previewDiscover(gl, taste) {
+  const cc = regionCode(gl || "US");
+  const wk = (taste && taste.week) || utcWeekKey();
   const pool = allTracks();
   const artists = taste && taste.artists ? taste.artists.map((x) => (Array.isArray(x) ? x[0] : x)).filter(Boolean) : [];
   const skipArr = taste && Array.isArray(taste.skip) ? taste.skip : [];
+  const cooldownArr = taste && Array.isArray(taste.cooldown) ? taste.cooldown : [];
   const skipSet = new Set(skipArr.map((s) => String(s || "").toLowerCase().trim()).filter(Boolean));
+  const cooldownSet = new Set(cooldownArr.map((s) => String(s || "").toLowerCase().trim()).filter(Boolean));
   const artistSet = new Set(artists.map((x) => String(x).toLowerCase().trim()));
+  const targetMood = String((taste && taste.mood) || "").toLowerCase().replace(/^mod:/, "").trim();
+  const sigOf = (t) => `${String((t && t.title) || "").toLowerCase().replace(/[^a-z0-9]+/g, "")}__${String((t && t.artist) || "").toLowerCase().split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0].replace(/[^a-z0-9]+/g, "")}`;
+
+  const pools = fyMoodPools(20, wk);
+  const playlists = FY_MOODS.map((m, i) => {
+    const card = fyPlaylistFrom(m, pools[i]);
+    const ordered = cooldownSet.size
+      ? (card.tracks || []).slice().sort((a, b) => (cooldownSet.has(sigOf(a)) ? 1 : 0) - (cooldownSet.has(sigOf(b)) ? 1 : 0))
+      : (card.tracks || []);
+    return {
+      ...card,
+      week: wk,
+      country: cc,
+      tracks: withMixedSources(ordered.map((t) => ({
+        ...t,
+        streamUrl: t.streamUrl || `/api/preview/audio?dur=${t.duration || 185}`,
+        previewUrl: t.previewUrl || `/api/preview/audio?dur=${t.duration || 185}`,
+      }))),
+    };
+  });
+
+  if (targetMood) {
+    const matched = playlists.find((p) => p.mood === targetMood || (targetMood === "throw" && p.mood === "throwback"));
+    if (matched) {
+      return {
+        week: wk,
+        country: cc,
+        title: "Discovery Mix",
+        mood: matched.mood,
+        playlistTitle: matched.title,
+        tracks: matched.tracks,
+        playlists,
+      };
+    }
+  }
 
   const seenSongs = new Set();
   const scored = [];
@@ -765,10 +931,12 @@ export function previewDiscover(gl, taste) {
     const tNorm = String(t.title || "").toLowerCase().trim();
     const aNorm = String(t.artist || "").toLowerCase().trim();
     const sig = `${tNorm}__${aNorm}`;
+    const cSig = sigOf(t);
     if (seenSongs.has(sig) || skipSet.has(sig)) continue;
     seenSongs.add(sig);
     const isFavArtist = artistSet.has(aNorm);
-    scored.push({ track: t, artistNorm: aNorm, score: isFavArtist ? 40 : 15 });
+    const sc = (isFavArtist ? 40 : 15) - (cSig && cooldownSet.has(cSig) ? 25 : 0);
+    scored.push({ track: t, artistNorm: aNorm, score: sc });
   }
   scored.sort((a, b) => b.score - a.score);
 
@@ -787,7 +955,7 @@ export function previewDiscover(gl, taste) {
     artistCounts.set(picked.artistNorm, (artistCounts.get(picked.artistNorm) || 0) + 1);
   }
 
-  return { week: "preview", title: "Discovery Mix", tracks: withMixedSources(sequenced.map((x) => x.track)) };
+  return { week: wk, country: cc, title: "Discovery Mix", tracks: withMixedSources(sequenced.map((x) => x.track)), playlists };
 }
 
 // ── /api/radio ───────────────────────────────────────────────────────────

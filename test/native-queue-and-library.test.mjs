@@ -57,9 +57,10 @@ function loadAppRuntime(filePath, platform = "android") {
     async setAudioPrefs() {},
   };
 
+  const coreCode = readFileSync("public/muchi-core.js", "utf8");
   const instrumented = code.replace(
     "  loadHome();\n  loadTasteRecommendations();",
-    "  window.__unitTestApi = { state, serializeTrackForNative, trackFromNativeSnapshot, applyNativeStateSnapshot, getNp: () => ({ npActive, npPlaying, npPos, npDur, nativeAppliedStateVersion }) };\n"
+    "  window.__unitTestApi = { state, serializeTrackForNative, trackFromNativeSnapshot, applyNativeStateSnapshot, absArt, nativeHandleControls, setWantPlay, syncPlayingTrackRows, resolveFallbackStreamUrl, resolveTrackIdentityViaCatalog, buildTrackPlayQueries, setNpCmdUntil: (ms) => { npCmdUntil = Date.now() + ms; }, getNp: () => ({ npActive, npPlaying, npPos, npDur, nativeAppliedStateVersion, wantPlay, npCmdUntil }) };\n"
   );
 
   const doc = {
@@ -166,7 +167,10 @@ function loadAppRuntime(filePath, platform = "android") {
   sandbox.self = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  vm.runInContext(coreCode, sandbox);
   vm.runInContext(instrumented, sandbox);
+  sandbox.__unitTestApi.bridgeCalls = bridgeCalls;
+  sandbox.__unitTestApi.setFetch = (fn) => { sandbox.fetch = fn; };
   return sandbox.__unitTestApi;
 }
 
@@ -432,6 +436,297 @@ test("Native Spotify-speed playback pipeline enforces 512KB head prebuffer, gapl
   assert.equal(androidSvc.includes("player.clearMediaItems();\n            } catch (Exception ignored) {}\n        }"), true);
   assert.equal(iosPlug.includes("p.replaceCurrentItem(with: item)"), true);
 });
+
+test("Native premature resolving/npCmdUntil snapshots keep state.playing true, absArt resolves /api/ paths, and sorted playlists align Play & clicks", () => {
+  for (const [file, plat] of [
+    ["native-shell/android/public/app.js", "android"],
+    ["native-shell/ios/public/app.js", "ios"],
+  ]) {
+    const api = loadAppRuntime(file, plat);
+    const track = {
+      id: "apple:777",
+      title: "Midnight",
+      artist: "Luna",
+      artwork: "/api/artwork?id=777",
+      source: "apple",
+      duration: 210,
+    };
+    api.state.queue = [track];
+    api.state.index = 0;
+    api.state.playing = true;
+    api.setWantPlay(true);
+    api.setNpCmdUntil(4000);
+
+    // 1. Premature resolving snapshot during pending play must NOT clear state.playing or wipe .row-eq
+    const appliedResolving = api.applyNativeStateSnapshot({
+      active: true,
+      playing: false,
+      resolving: true,
+      version: 2,
+      index: 0,
+      queue: [{ id: "apple:777", title: "Midnight", artist: "Luna", artwork: "/api/artwork?id=777" }],
+    }, false);
+    assert.equal(appliedResolving, true, `${file}: resolving snapshot applies`);
+    assert.equal(api.state.playing, true, `${file}: resolving snapshot must keep state.playing true`);
+    assert.equal(api.getNp().npActive, true, `${file}: resolving snapshot must keep npActive true`);
+
+    // 2. When npCmdUntil has expired and resolving is false, genuine pause snapshot sets state.playing = false
+    api.setNpCmdUntil(-50);
+    api.setWantPlay(false);
+    const appliedPaused = api.applyNativeStateSnapshot({
+      active: true,
+      playing: false,
+      resolving: false,
+      version: 3,
+      index: 0,
+      queue: [{ id: "apple:777", title: "Midnight", artist: "Luna", artwork: "/api/artwork?id=777" }],
+    }, false);
+    assert.equal(appliedPaused, true);
+    assert.equal(api.state.playing, false, `${file}: idle paused snapshot must pause cleanly`);
+
+    // 3. absArt resolves /api/ paths with remote Cloudflare API_BASE rather than capacitor://localhost
+    const art = api.absArt(track);
+    assert.match(art, /^https:\/\/muchi\.twiarimascord\.workers\.dev\/api\/artwork\?id=777$/, `${file}: absArt resolves /api/ paths`);
+
+    // 4. Liked & Custom Playlist Play buttons and click handlers use sortSongsList(...)
+    const src = readFileSync(file, "utf8");
+    assert.equal(src.includes("if (playLiked) playLiked.addEventListener(\"click\", () => { const list = sortSongsList(state.liked);"), true, `${file}: playLiked sorts`);
+    assert.equal(src.includes("const list = p ? sortSongsList(p.tracks) : [];"), true, `${file}: playPl sorts`);
+    assert.equal(src.includes("if (state.view === \"library\" && state.activePlaylist === \"liked\") list = sortSongsList(state.liked);"), true, `${file}: liked click sorts`);
+    assert.equal(src.includes("else if (state.view === \"library\" && typeof state.activePlaylist === \"number\") list = sortSongsList(state.playlists[state.activePlaylist].tracks);"), true, `${file}: custom playlist click sorts`);
+  }
+});
+
+test("nativeHandleControls('error') reliably reaches Stage 2 allowAudius=1 rescue after Stage 1 failure and advances to Stage 3 yt: without flag deadlock", async () => {
+  for (const [file, plat] of [
+    ["native-shell/android/public/app.js", "android"],
+    ["native-shell/ios/public/app.js", "ios"],
+  ]) {
+    const api = loadAppRuntime(file, plat);
+    const calls = [];
+    api.setFetch(async (u) => {
+      const url = String(u);
+      calls.push(url);
+      if (url.includes("/api/yt/stream") && url.includes("allowAudius=1")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, url: "https://discoveryprovider.audius.co/v1/tracks/444/stream", isPreview: false, duration: 195 }),
+          text: async () => "{}",
+        };
+      }
+      if (url.includes("/api/yt/stream")) {
+        throw new Error("yt refresh down");
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => "{}" };
+    });
+
+    const track = {
+      id: "itunes:555",
+      title: "Midnight Echoes (Live)",
+      artist: "Neon Sky & Guest",
+      videoId: "badvid12345",
+      _ytCandidates: ["badvid12345", "altvid99999"],
+      source: "itunes",
+      streamUrl: "https://expired.example/stream",
+      _playingViaAudio: true,
+      duration: 195,
+    };
+    api.state.queue = [track];
+    api.state.index = 0;
+    api.state.playing = true;
+    api.setWantPlay(true);
+
+    // Trigger error -> Stage 1 (/api/yt/stream&refresh=1) fails -> automatically chains Stage 2 (cleanTitle -> allowAudius=1)
+    api.nativeHandleControls({ message: "error", position: 0 });
+    await new Promise((r) => setTimeout(r, 120));
+
+    assert.equal(track._nativeRefreshTried, true, `${file}: Stage 1 ran`);
+    assert.equal(track._nativeRefreshFailed, true, `${file}: Stage 1 failure recorded`);
+    assert.equal(track._nativeFallbackTried, true, `${file}: Stage 2 ran automatically after Stage 1 failed`);
+    assert.equal(track._nativeFallbackInFlight, false, `${file}: _nativeFallbackInFlight must reset when Stage 2 succeeds`);
+    assert.equal(calls.some((u) => u.includes("allowAudius=1")), true, `${file}: Stage 2 called secondary allowAudius=1 rescue`);
+    assert.equal(api.bridgeCalls.some((c) => c.m === "play" && String(c.url || "").includes("audius.co")), true, `${file}: Stage 2 handed Audius stream to native bridge`);
+
+    // If that rescued stream errors later in native player, Stage 3 (yt:) must NOT be deadlocked
+    api.state.playing = true;
+    api.setWantPlay(true);
+    api.nativeHandleControls({ message: "error", position: 0 });
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.equal(track._nativeOnDeviceTried, true, `${file}: Stage 3 yt: fallback reachable after Stage 2`);
+    assert.equal(api.bridgeCalls.some((c) => c.m === "play" && c.url === "yt:badvid12345"), true, `${file}: Stage 3 launched native yt: resolution`);
+  }
+});
+
+test("Native Android & iOS services guard artwork sequencing, stream expiry, fallbacks, DSP parity, and brace balance", () => {
+  const androidSvc = readFileSync("android/app/src/main/java/app/muchi/music/MuchiAudioService.java", "utf8");
+  const androidPlug = readFileSync("android/app/src/main/java/app/muchi/music/MuchiAudioPlugin.java", "utf8");
+  const iosPlug = readFileSync("ios/App/App/MuchiAudioPlugin.swift", "utf8");
+
+  // Android artwork sequence guard, downsampling, SoundCloud & Audius fallback, stream expiry, ForegroundService fallback
+  assert.equal(androidSvc.includes("private volatile int artworkLoadSeq = 0;"), true);
+  assert.equal(androidSvc.includes("if (finalBmp == null || artSeq != artworkLoadSeq) return;"), true);
+  assert.equal(androidSvc.includes("BitmapFactory.Options decodeOpts"), true);
+  assert.equal(androidSvc.includes("isStreamUrlNearExpiry(String url)"), true);
+  assert.equal(androidSvc.includes("probeSoundCloudForTitleStatic(tTitle, tArtist, expectedDurMs)"), true);
+  assert.equal(androidSvc.includes("https://api.audius.co"), true);
+  assert.equal(androidPlug.includes("private boolean startService(Intent i)"), true);
+  assert.equal(androidPlug.includes("service.playIntent(i)"), true);
+
+  // iOS artwork sequence guard, /api/ base normalization, spatialBoost DSP parity, resolving snapshot, stream expiry, StreamingRangeRelay
+  assert.equal(iosPlug.includes("private var artworkLoadSeq: Int = 0"), true);
+  assert.equal(iosPlug.includes("guard let self = self, self.artworkLoadSeq == artSeq else { return }"), true);
+  assert.equal(iosPlug.includes("trimmedArt.hasPrefix(\"/api/\") ? \"\\(Self.cloudflareBackendBase)\\(trimmedArt)\" : trimmedArt"), true);
+  assert.equal(iosPlug.includes("\"resolving\": resolvingOnDevice,"), true);
+  assert.equal(iosPlug.includes("let spatialBoost: Double = (prefSpatial == \"phone\") ? 1.0 : 0.96"), true);
+  assert.equal(iosPlug.includes("private static func isStreamUrlNearExpiry(_ url: String) -> Bool"), true);
+  assert.equal(iosPlug.includes("https://api.audius.co"), true);
+  assert.equal(iosPlug.includes("private final class StreamingRangeRelay: NSObject, URLSessionDataDelegate"), true);
+
+  // Basic delimiter/brace balance check (stripping comments and strings) on native files
+  function checkBraceBalance(src, label) {
+    let depth = 0;
+    let inLineComment = false;
+    let inBlockComment = false;
+    let inString = null;
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      const next = src[i + 1];
+      if (inLineComment) {
+        if (ch === "\n") inLineComment = false;
+        continue;
+      }
+      if (inBlockComment) {
+        if (ch === "*" && next === "/") { inBlockComment = false; i++; }
+        continue;
+      }
+      if (inString) {
+        if (ch === "\\") { i++; continue; }
+        if (ch === inString) inString = null;
+        continue;
+      }
+      if (ch === "/" && next === "/") { inLineComment = true; i++; continue; }
+      if (ch === "/" && next === "*") { inBlockComment = true; i++; continue; }
+      if (ch === '"' || ch === "'") {
+        // Avoid Swift multi-line """ edge if encountered: toggling "" opens/closes empty, 3rd opens multiline; good enough unless uneven
+        inString = ch;
+        continue;
+      }
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        assert.ok(depth >= 0, `${label}: unmatched closing brace at index ${i}`);
+      }
+    }
+    assert.equal(depth, 0, `${label}: unbalanced curly braces (depth=${depth})`);
+  }
+  checkBraceBalance(androidPlug, "MuchiAudioPlugin.java");
+  checkBraceBalance(androidSvc, "MuchiAudioService.java");
+  // Note Swift has string interpolation \(...) containing arbitrary strings; check balanced count via regex or skip quote pitfalls
+  assert.equal((iosPlug.match(/StreamingRangeRelay\(/g) || []).length >= 1, true);
+  assert.equal((iosPlug.match(/URLSessionDataDelegate/g) || []).length >= 1, true);
+});
+
+test("Phase 1 last-resort catalog fallback rescues unclear tracks on Android & iOS without altering display title or playing 30s previews", async () => {
+  for (const [file, platform] of [
+    ["native-shell/android/public/app.js", "android"],
+    ["native-shell/ios/public/app.js", "ios"],
+  ]) {
+    const api = loadAppRuntime(file, platform);
+    const seenUrls = [];
+    api.setFetch(async (rawUrl) => {
+      const url = String(rawUrl);
+      seenUrls.push(url);
+      if (url.includes("catalogTried=1")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            url: "/api/stream?url=https%3A%2F%2Fcdn.example.com%2Ffull-blinding.m4a",
+            videoId: "fHI8X4OXluQ",
+            duration: 200,
+            isPreview: false,
+            source: "youtube",
+          }),
+          text: async () => "{}",
+        };
+      }
+      if (url.includes("api.deezer.com/search")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: [
+              {
+                id: 901,
+                title: "Blinding Lights",
+                artist: { name: "The Weeknd" },
+                album: { title: "After Hours" },
+                duration: 200,
+                isrc: "USUG11904206",
+                preview: "https://cdns-preview.dzcdn.net/bad-30s-preview.mp3",
+              },
+            ],
+          }),
+          text: async () => "{}",
+        };
+      }
+      if (url.includes("itunes.apple.com/search")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            results: [
+              {
+                trackId: 1488408568,
+                trackName: "Blinding Lights",
+                artistName: "The Weeknd",
+                collectionName: "After Hours",
+                trackTimeMillis: 200040,
+                previewUrl: "https://audio-ssl.itunes.apple.com/bad-30s-preview.m4a",
+              },
+            ],
+          }),
+          text: async () => "{}",
+        };
+      }
+      if (url.includes("/api/yt/stream")) {
+        return { ok: true, status: 200, json: async () => ({ url: "" }), text: async () => "{}" };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => "{}" };
+    });
+
+    const noisyTrack = {
+      id: "yt:bad999",
+      title: "Blinding Lights (Official Music Video) [HD]",
+      artist: "YouTube",
+      source: "youtube",
+      duration: 200,
+    };
+    api.state.queue = [noisyTrack];
+    api.state.index = 0;
+
+    const url = await api.resolveFallbackStreamUrl(noisyTrack, false);
+    assert.ok(url.includes("full-blinding.m4a"), `${file}: rescued full-length stream URL`);
+    assert.ok(!url.includes("preview"), `${file}: never plays 30s preview URL`);
+    assert.equal(noisyTrack._isPreviewStream, false, `${file}: stream marked non-preview`);
+    assert.equal(noisyTrack.title, "Blinding Lights (Official Music Video) [HD]", `${file}: keeps original clicked display title`);
+    assert.equal(noisyTrack.artist, "YouTube", `${file}: keeps original clicked display artist`);
+    assert.equal(noisyTrack._resolvedTitle, "Blinding Lights", `${file}: stores repaired canonical title internally`);
+    assert.equal(noisyTrack._resolvedArtist, "The Weeknd", `${file}: stores repaired canonical artist internally`);
+    assert.equal(noisyTrack.isrc, "USUG11904206", `${file}: captures canonical ISRC`);
+    assert.equal(noisyTrack._catalogIdentityRetried, true, `${file}: sets single-use retry guard`);
+    assert.ok(seenUrls.some((u) => u.includes("allowPreview=0") && u.includes("catalogTried=1")), `${file}: retried with allowPreview=0&catalogTried=1`);
+
+    // Second catalog lookup on the same track must be blocked by _catalogIdentityRetried
+    const secondLookup = await api.resolveTrackIdentityViaCatalog(noisyTrack);
+    assert.equal(secondLookup, null, `${file}: catalog rescue runs at most once per track`);
+  }
+});
+
+
 
 
 

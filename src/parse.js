@@ -16,6 +16,91 @@ export function ytDurationToSec(iso) {
   return (parseInt(m[1] || "0", 10) * 3600) + (parseInt(m[2] || "0", 10) * 60) + parseInt(m[3] || "0", 10);
 }
 
+const YT_MUSIC_TOPIC_RE = /\/(?:Music|Song|Singing|Musician|Musical_ensemble|Pop_music|Rock_music|Hip_hop_music|Electronic_music|Dance_music|Disco|Funk|Soul_music|Rhythm_and_blues|Jazz|Classical_music|Country_music|Folk_music|Indie_rock|Independent_music|Alternative_rock|Heavy_metal_music|Punk_rock|Reggae|Soundtrack|Film_score|Vocal_music|Instrumental|Latin_music|Christian_music|Gospel_music|K-pop|J-pop|World_music|Opera|Music_of_)/i;
+const YT_NON_MUSIC_TOPIC_RE = /\/(?:Video_game|Action-adventure_game|Role-playing_video_game|Sports|Association_football|Basketball|Motorsport|Politics|News|Technology|Television_program|Film|Humor|Lifestyle_\(sociology\)|Food|Fashion|Health|Hobby|Vehicle|Tourism|Society|Knowledge|Pet|Physical_fitness)/i;
+const YT_SHORTS_REEL_RE = /(?:^|[\s|/(\[])(?:#?\s*(?:shorts?|reels?|youtubeshorts|fyp)\b|youtube\.com\/shorts\/)/i;
+const YT_NON_MUSIC_EXTRA_RE = /\b(full\s*podcast|podcast\s*(?:clip|episode|#\d+)|stream\s*highlights?|twitch\s*vod|livestream|live\s*stream|interview|q\s*&\s*a|mukbang|unboxing|haul|morning\s*routine|day\s*in\s*(?:the|my)\s*life|grwm|get\s*ready\s*with\s*me|storytime|house\s*tour|room\s*tour|patch\s*notes|devlog|iceberg\s*explained|news\s*report|documentary)\b/i;
+const YT_OFFICIAL_MUSIC_TITLE_RE = /\b(official\s+(?:audio|music\s+video|lyric\s+video|video|visualizer)|music\s+video|lyric\s+video|audio\s+only|lyrics?|feat\.|ft\.|remix|acoustic|unplugged|live\s+session|tiny\s+desk)\b/i;
+
+export function classifyYouTubeMusicItem(item) {
+  const sn = item && item.snippet ? item.snippet : {};
+  const cd = item && item.contentDetails ? item.contentDetails : {};
+  const td = item && item.topicDetails ? item.topicDetails : {};
+  const title = String(sn.title || (item && item.title) || "").trim();
+  const channelTitle = String(sn.channelTitle || (item && item.artist) || "").trim();
+  const categoryId = sn.categoryId != null ? String(sn.categoryId).trim() : "";
+  const description = String(sn.description || "").slice(0, 500);
+  const tags = Array.isArray(sn.tags) ? sn.tags.map((t) => String(t || "")).join(" ") : "";
+  const dur = cd.duration ? ytDurationToSec(cd.duration) : (Number(item && item.duration) || 0);
+  const topicUrls = Array.isArray(td.topicCategories) ? td.topicCategories.map((u) => String(u || "")) : [];
+
+  const isTopicChannel = /\s-\s*topic$/i.test(channelTitle) || /^various artists$/i.test(channelTitle);
+  const isMusicChannel = isTopicChannel || /(?:vevo|records|recordings|music(?:\s*official)?)$/i.test(channelTitle);
+  const isOfficialMusicTitle = YT_OFFICIAL_MUSIC_TITLE_RE.test(title);
+  const hasMusicTopic = topicUrls.some((u) => YT_MUSIC_TOPIC_RE.test(u));
+  const hasNonMusicTopicOnly = topicUrls.length > 0 && !hasMusicTopic && topicUrls.some((u) => YT_NON_MUSIC_TOPIC_RE.test(u));
+
+  // 1. Explicit YouTube Shorts / Reels markers in title, tags, or opening description
+  if (YT_SHORTS_REEL_RE.test(title) || YT_SHORTS_REEL_RE.test(tags) || YT_SHORTS_REEL_RE.test(description)) {
+    return { isMusic: false, reason: "short_or_reel" };
+  }
+
+  // 2. Duration bounds: podcasts/long streams/compilations (>20m) & micro-clips (<25s)
+  if (dur > 20 * 60) {
+    return { isMusic: false, reason: "duration_too_long" };
+  }
+  if (dur > 0 && dur < 25 && !isTopicChannel) {
+    return { isMusic: false, reason: "duration_too_short" };
+  }
+
+  // 3. Explicit non-music keywords (podcasts, gaming, trailers, recaps, vlogs, reactions, etc.)
+  const cleanArtist = channelTitle.replace(/\s*-\s*topic$/i, "").trim();
+  const blob = `${title} ${cleanArtist}`;
+  if (
+    JUNK_ARTIST.test(cleanArtist) ||
+    JUNK_TEXT.test(blob) ||
+    JUNK_TITLE.test(title) ||
+    YT_NON_MUSIC_EXTRA_RE.test(blob)
+  ) {
+    if (!isTopicChannel || /\b(podcast|gameplay|vlog|trailer|reaction|unboxing)\b/i.test(title)) {
+      return { isMusic: false, reason: "non_music_metadata" };
+    }
+  }
+
+  // 4. Short <=61s non-Music-category clips are typically YouTube Shorts / Reels
+  if (dur > 0 && dur <= 61 && categoryId && categoryId !== "10" && !isTopicChannel && !hasMusicTopic) {
+    return { isMusic: false, reason: "short_non_music_clip" };
+  }
+
+  // 5. Official YouTube categoryId + Knowledge Graph topic classification (mirrors YouTube Music)
+  if (categoryId) {
+    if (categoryId === "10") {
+      if (hasNonMusicTopicOnly && !isTopicChannel && !isOfficialMusicTitle) {
+        return { isMusic: false, reason: "non_music_topic_in_music_cat" };
+      }
+      return { isMusic: true, reason: "category_10" };
+    }
+    // Non-music YouTube category (e.g. 22 People & Blogs, 20 Gaming, 24 Entertainment, 25 News, 23 Comedy, 17 Sports, 1 Film)
+    if (isTopicChannel && (!hasNonMusicTopicOnly || hasMusicTopic)) {
+      return { isMusic: true, reason: "topic_channel_override" };
+    }
+    if (hasMusicTopic && (isOfficialMusicTitle || isMusicChannel)) {
+      return { isMusic: true, reason: "music_topic_and_signal" };
+    }
+    return { isMusic: false, reason: "non_music_category" };
+  }
+
+  // 6. Fallback when categoryId isn't present (e.g., partial playlistItems metadata)
+  if (hasMusicTopic || isTopicChannel) {
+    return { isMusic: true, reason: "topic_fallback" };
+  }
+  if (hasNonMusicTopicOnly) {
+    return { isMusic: false, reason: "non_music_topic" };
+  }
+  const heuristicOk = isLikelyMusic({ videoId: "yt", title, artist: channelTitle, duration: dur }, false);
+  return { isMusic: Boolean(heuristicOk), reason: heuristicOk ? "heuristic_music" : "heuristic_non_music" };
+}
+
 export function ytTrack(item, prefix) {
   const sn = item && item.snippet ? item.snippet : {};
   const cd = item && item.contentDetails ? item.contentDetails : {};
@@ -24,7 +109,12 @@ export function ytTrack(item, prefix) {
   // in contentDetails.videoId (or snippet.resourceId). videos.list: no
   // contentDetails.videoId, so fall back to item.id.
   const videoId = cd.videoId || rid || (item && item.id) || "";
-  if (!videoId || !sn.title || /^private video$/i.test(sn.title)) return null;
+  if (!videoId || !sn.title || /^private video$/i.test(sn.title) || /^deleted video$/i.test(sn.title)) return null;
+  const duration = cd.duration ? ytDurationToSec(cd.duration) : 0;
+  const classification = classifyYouTubeMusicItem({
+    ...item,
+    duration,
+  });
   const out = {
     id: `${prefix}${videoId}`,
     videoId,
@@ -32,8 +122,9 @@ export function ytTrack(item, prefix) {
     title: sn.title,
     artist: sn.channelTitle || "YouTube",
     artwork: ytThumb(sn.thumbnails),
-    duration: cd.duration ? ytDurationToSec(cd.duration) : 0,
+    duration,
     streamUrl: "",
+    isMusic: classification.isMusic,
   };
   if ((cd.videoId || rid) && item && item.id && String(item.id) !== String(videoId)) {
     out.playlistItemId = String(item.id);

@@ -3099,7 +3099,8 @@ await (async () => {
     readFileSync("src/deezer.js", "utf8").includes("DZ_UNRELATED_INSTRUMENTAL_RE") &&
     appJs.includes("function rankAndCurateProviderSongs(") &&
     appJs.includes("function pickBestBrowserLyricsHit(") &&
-    appJs.includes("const syncP = Math.max(0, (Number(p) || 0) + 0.22);")
+    appJs.includes("const syncP = Math.max(0, Number(p) || 0);") &&
+    !appJs.includes("(Number(p) || 0) + 0.22")
   );
   ok(
     "v1.9.0 native Legal & Privacy modal & tactile button press feel: openLegalDocument prevents WebView reload on back, and instant .is-pressed + tap-highlight removal active",
@@ -3615,7 +3616,14 @@ if (BASE) {
   ok("home shelves empty w/ ids", Array.isArray(home.body.shelves) && home.body.shelves.length === 7 && home.body.shelves[0].id === "today");
   ok("home forYou 10 fallback", home.body.forYouPlaylists.length === 10);
   ok("home viral 10 fallback", Array.isArray(home.body.viralPlaylists) && home.body.viralPlaylists.length === 10);
-  ok("home has all keys", ["youtubeCharts", "youtubeLocal", "youtubeIndia", "countryPlaylists", "globalPlaylists", "audius", "underground", "radio", "moods", "viralPlaylists"].every((k) => k in home.body));
+  ok("home has all keys", ["youtubeCharts", "youtubeLocal", "youtubeIndia", "countryPlaylists", "globalPlaylists", "independentPlaylists", "undergroundPlaylists", "countryRisingPlaylists", "audius", "underground", "radio", "moods", "viralPlaylists"].every((k) => k in home.body));
+  ok("home independentPlaylists 10 iTunes", Array.isArray(home.body.independentPlaylists) && home.body.independentPlaylists.length === 10 && home.body.independentPlaylists.every((p) => Array.isArray(p.tracks) && p.tracks.length === 20 && p.tracks.every((t) => t.source === "apple")));
+  ok("home undergroundPlaylists 10 Deezer disjoint", (() => {
+    if (!Array.isArray(home.body.undergroundPlaylists) || home.body.undergroundPlaylists.length !== 10) return false;
+    const itTitles = new Set(home.body.independentPlaylists.flatMap((p) => (p.tracks || []).map((t) => `${String(t.title || "").toLowerCase().trim()}|${String(t.artist || "").toLowerCase().trim()}`)));
+    return home.body.undergroundPlaylists.every((p) => Array.isArray(p.tracks) && p.tracks.length === 20 && p.tracks.every((t) => t.source === "deezer" && !itTitles.has(`${String(t.title || "").toLowerCase().trim()}|${String(t.artist || "").toLowerCase().trim()}`)));
+  })());
+  ok("home countryRisingPlaylists 10 combined", Array.isArray(home.body.countryRisingPlaylists) && home.body.countryRisingPlaylists.length === 10 && home.body.countryRisingPlaylists.every((p) => Array.isArray(p.tracks) && p.tracks.length === 20));
   const homeRefresh = await get("/api/home?refresh=1");
   ok("home refresh=1 still 200", homeRefresh.status === 200);
 

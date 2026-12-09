@@ -498,12 +498,14 @@ test("passive background tasks do not emit sudden popups in any renderer", async
       FALLBACK_SHELVES: [{ id: "today", title: "Today", query: "top hits" }],
       shelfQueryForCountryClient: (_id, _c, q) => q,
       glq: () => "gl=IN",
+      mondayWeekKey: () => "2026-11-30",
       savePrefs: () => {},
       paintHomeSoon: () => {},
       loadTasteRecommendations: () => {},
       hydrateShelves: () => {},
       hydrateForYouCards: () => {},
       loadForYou: () => {},
+      loadViral: () => {},
       checkFollowReleases: () => {},
       render: () => {},
       toast: (message) => messages.push(message),
@@ -2447,3 +2449,1334 @@ test("1.10.4: legal GitHub support links, strict CSP, version sync, and Web/Nati
     assert.ok(res.status >= 200 && res.status < 500, `Expected non-500 status for ${req.url}, got ${res.status}`);
   }
 });
+
+test("Web + Native Search hides filter chips and Search heading during search, animates Search back on clear, and Web Explore moves History button into Base exploration on with popup", async () => {
+  const webApp = load("public/app.js");
+  const webCss = load("public/styles.css");
+  const androidApp = load("native-shell/android/public/app.js");
+  const androidCss = load("native-shell/android/public/styles.css");
+  const iosApp = load("native-shell/ios/public/app.js");
+  const iosCss = load("native-shell/ios/public/styles.css");
+
+  const escapeHTML = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  // 1. All 3 apps removed "Start typing" prompt and define return animation CSS
+  for (const [label, js, css] of [
+    ["web", webApp, webCss],
+    ["android", androidApp, androidCss],
+    ["ios", iosApp, iosCss],
+  ]) {
+    assert.equal(js.includes("Start typing"), false, `${label}: must remove Start typing empty prompt`);
+    assert.equal(js.includes("Try “Adele”, “Heeriye”"), false, `${label}: must remove Start typing suggestion copy`);
+    assert.ok(css.includes(".hero h1.search-anim-title.search-word-enter"), `${label}: missing search-word-enter CSS`);
+    assert.ok(css.includes("@keyframes searchWordEnter"), `${label}: missing searchWordEnter keyframes`);
+
+    const searchSection = between(js, "  function searchChips() {", "\n  function artistHitHTML(");
+    const renderSearchCode = between(js, "  function renderSearch() {", "\n  function searchBody(");
+    const sandbox = {
+      state: {
+        view: "search",
+        query: "",
+        filter: "all",
+        search: null,
+        artistPage: null,
+        recents: [{ id: "yt:h1", title: "History Track", artist: "Artist H", source: "youtube", duration: 200 }],
+      },
+      Date,
+      escapeHTML,
+      escapeAttr: escapeHTML,
+      renderArtistPage: () => "<div class=\"artist-page\"></div>",
+      skeleton: () => "<div class=\"skeleton\"></div>",
+      searchBody: () => "<div class=\"search-body\"></div>",
+      rowHTML: (t) => `<div class="track-row" data-play="${escapeHTML(t.id)}">${escapeHTML(t.title)}</div>`,
+    };
+    runInNewContext(`${searchSection}\n${renderSearchCode}`, sandbox);
+
+    // Idle state: Search heading visible, no filter chips, no "Start typing"
+    const idleHtml = sandbox.renderSearch();
+    assert.ok(idleHtml.includes(">Search</h1>"), `${label}: idle search must render Search heading`);
+    assert.equal(idleHtml.includes('class="chips"'), false, `${label}: idle search must hide filter chips`);
+    assert.equal(idleHtml.includes("Start typing"), false, `${label}: idle search must not render Start typing`);
+    if (label === "web") {
+      assert.equal(idleHtml.includes("<h2>History</h2>"), false, "web: idle search must omit History section");
+      assert.equal(idleHtml.includes("History Track"), false, "web: idle search must not render recents rows");
+    } else {
+      assert.ok(idleHtml.includes("<h2>History</h2>"), `${label}: native idle search must keep History section`);
+    }
+
+    // Active search state: Search heading hidden, filter chips shown
+    sandbox.state.query = "Adele";
+    sandbox.state.search = { query: "Adele", youtube: [] };
+    const activeHtml = sandbox.renderSearch();
+    assert.equal(activeHtml.includes(">Search</h1>"), false, `${label}: active search must hide Search heading`);
+    assert.ok(activeHtml.includes('<div class="chips">'), `${label}: active search must show filter chips`);
+    if (label === "web") {
+      assert.equal(activeHtml.includes('data-filter="history"'), false, "web searchChips must not render History chip");
+    } else {
+      assert.ok(activeHtml.includes('data-filter="history"'), `${label}: native searchChips must retain History chip`);
+    }
+
+    // Cleared search state: Search heading returns with search-word-enter animation, chips hidden
+    sandbox.state.query = "";
+    sandbox.state.search = null;
+    const clearedHtml = sandbox.renderSearch();
+    assert.ok(clearedHtml.includes("search-word-enter") && clearedHtml.includes(">Search</h1>"), `${label}: cleared search must animate Search heading back`);
+    assert.equal(clearedHtml.includes('<div class="chips">'), false, `${label}: cleared search must hide filter chips`);
+  }
+
+  // 2. Web-only Explore History button inside "Base exploration on" + popup modal, absent from Native
+  assert.ok(webApp.includes('id="exploreHistoryBtn"'), "Web Explore must include #exploreHistoryBtn");
+  assert.ok(webApp.includes("function openExploreHistoryModal()"), "Web must define openExploreHistoryModal");
+  const exploreBaseRow = between(webApp, '<span class="explore-tool-label">Base exploration on</span>', "\n          </div>");
+  assert.ok(exploreBaseRow.includes('id="exploreHistoryBtn"') && exploreBaseRow.includes(">history</span>"), "History button with icon must sit inside Base exploration on");
+  assert.ok(webCss.includes("html:not([data-native=\"1\"]) .explore-history-modal"), "Web CSS must style .explore-history-modal");
+
+  for (const [label, nApp, nCss] of [
+    ["android", androidApp, androidCss],
+    ["ios", iosApp, iosCss],
+  ]) {
+    assert.equal(nApp.includes("exploreHistoryBtn"), false, `${label}: native must not include exploreHistoryBtn`);
+    assert.equal(nApp.includes("openExploreHistoryModal"), false, `${label}: native must not include openExploreHistoryModal`);
+    assert.equal(nCss.includes("explore-history-modal"), false, `${label}: native CSS must not include explore-history-modal`);
+  }
+});
+
+test("Web-only Explore Era replaces 4 preset pills with 4 icon-only controls (Year, Country, Random taste, Avoid) and filters/queries accurately", () => {
+  const webApp = load("public/app.js");
+  const webCss = load("public/styles.css");
+  const androidApp = load("native-shell/android/public/app.js");
+  const iosApp = load("native-shell/ios/public/app.js");
+
+  // 1. Old 4 Era preset labels removed from Web Explore Era controls
+  const eraRowHtml = between(webApp, '<div class="explore-era-controls-bar">', "\n        <p class=\"explore-era-status\"");
+  const exploreErasDef = between(webApp, "  const EXPLORE_ERAS = Object.freeze([", "\n  const EXPLORE_ERA_QUERY_MAP");
+  for (const oldLabel of ["2020s Fresh", "2010s Favorites", "2000s Throwbacks", "90s & Timeless"]) {
+    assert.equal(eraRowHtml.includes(oldLabel), false, `Web Explore Era row must remove old preset "${oldLabel}"`);
+    assert.equal(exploreErasDef.includes(oldLabel), false, `EXPLORE_ERAS must remove old preset "${oldLabel}"`);
+  }
+
+  // 2. Web Explore Era row contains Any Era + 4 strictly icon-only buttons (no text label inside buttons)
+  assert.ok(eraRowHtml.includes('data-explore-era="all">Any Era</button>'), "Era row must keep Any Era reset button");
+  const iconSpecs = [
+    ["exploreYearBtn", "calendar_month"],
+    ["exploreCountryBtn", "public"],
+    ["exploreRandomTasteBtn", "casino"],
+    ["exploreAvoidBtn", "block"],
+  ];
+  for (const [btnId, iconLigature] of iconSpecs) {
+    const match = eraRowHtml.match(new RegExp(`<button[^>]*id="${btnId}"[^>]*>([\\s\\S]*?)<\\/button>`));
+    assert.ok(match, `Missing #${btnId} inside Era row`);
+    assert.equal(
+      match[1].trim(),
+      `<span class="material-symbols-outlined" aria-hidden="true">${iconLigature}</span>`,
+      `#${btnId} must contain ONLY the icon span and zero text label alongside it`
+    );
+  }
+
+  // 3. Evaluate Explore state, avoid filtering, year/country/random query building, and seed playlists in VM
+  const exploreSlice = between(webApp, "  const EXPLORE_MOODS = Object.freeze([", "\n  function openViralPlaylist(");
+  const stateObj = {
+    view: "explore",
+    playlists: [],
+    liked: [],
+    recents: [],
+    following: [],
+    tasteTracks: [],
+    home: { country: "US", shelves: [], audius: [], underground: [], radio: [] },
+    prefs: { country: "US" },
+  };
+  const countryMap = { US: "United States", JP: "Japan", IN: "India", GB: "United Kingdom" };
+  const sandbox = {
+    state: stateObj,
+    COUNTRIES: Object.entries(countryMap),
+    countryName: (code) => countryMap[code] || code,
+    current: () => null,
+    isNativeApp: () => false,
+    isSaved: () => false,
+    tasteProfile: () => ({ artists: [], genres: [] }),
+    artistName: (t) => (t && t.artist) || "",
+    canonicalSongKey: (t) => (t ? `${String(t.title || "").toLowerCase()}::${String(t.artist || "").toLowerCase()}` : ""),
+    inferTrackVibeClient: () => ({ mood: "chill", style: "indie" }),
+    homeTrackPool: () => [],
+    healTrackCoverClient: () => {},
+    artUrl: () => "/cover-default.jpg",
+    safeImageUrl: (u) => u || "/cover-default.jpg",
+    escapeHTML: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+    escapeAttr: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+    trackStats: (list) => `${list.length} songs`,
+    libTrackHTML: (t) => `<div data-tid="${t.id}">${t.title}</div>`,
+    renderLibTableShell: (rows) => `<div class="lib-table">${rows}</div>`,
+    shelfRowHTML: (cards) => `<div>${cards}</div>`,
+    tastePlaylistSection: () => "",
+    forYouSection: () => "",
+    viralSection: () => "",
+    playlistSection: () => "",
+    section: () => "",
+    glq: () => "gl=US",
+    api: async () => ({}),
+    render: () => {},
+    savePrefs: () => {},
+    toast: () => {},
+    Math,
+  };
+  runInNewContext(exploreSlice, sandbox);
+
+  const ex = sandbox.exploreState();
+  assert.equal(ex.country, "ALL");
+  assert.equal(ex.year, "");
+
+  // Avoid preset ("remix", "explicit") and custom keyword ("phonk", "ArtistX")
+  ex.avoidPresets = ["remix", "explicit"];
+  ex.avoidText = "phonk, ArtistX";
+  assert.equal(sandbox.isTrackAvoidedByExplore({ title: "Midnight City (Sped Up)", artist: "M83" }), true);
+  assert.equal(sandbox.isTrackAvoidedByExplore({ title: "Starboy", artist: "The Weeknd", isExplicit: true }), true);
+  assert.equal(sandbox.isTrackAvoidedByExplore({ title: "Drift Phonk", artist: "Someone" }), true);
+  assert.equal(sandbox.isTrackAvoidedByExplore({ title: "Calm Track", artist: "ArtistX" }), true);
+  assert.equal(sandbox.isTrackAvoidedByExplore({ title: "Alive", artist: "Empire of the Sun" }), false); // word-boundary check ("live" must not match "Alive")
+
+  // Year & Country query construction + scoring boost
+  ex.year = "1998";
+  ex.country = "JP";
+  const query = sandbox.buildExploreSeedQuery({ kind: "taste", artists: ["Utada Hikaru"], genres: ["pop"] }, false);
+  assert.ok(query.includes("1998") && query.includes("Japan"), `Expected year & country in seed query, got "${query}"`);
+
+  const pool = [
+    { id: "t1", title: "Random Pop", artist: "Someone", year: "2023", source: "apple" },
+    { id: "t2", title: "Automatic", artist: "Utada Hikaru", album: "Japan 1998 Hits", year: "1998", source: "apple" },
+    { id: "t3", title: "Automatic (Remix)", artist: "Utada Hikaru", year: "1998", source: "apple" },
+  ];
+  const filtered = sandbox.filterExploreTracksByControls(pool, { kind: "taste", artists: ["Utada Hikaru"], excludeKeys: new Set() });
+  assert.equal(filtered.length, 2, "Avoided remix track must be excluded");
+  assert.equal(filtered[0].id, "t2", "1998 Japan track must rank first");
+
+  // Random taste button sets randomPick with era (1920s..present) + flavor angle, never repeating same pick twice
+  assert.ok(sandbox.getExploreRandomEras().some((e) => e.id === "1920s" && e.label === "1920s"), "Dynamic random eras must include 1920s onwards");
+  const seenRandomLabels = new Set();
+  for (let i = 0; i < 6; i++) {
+    sandbox.pickExploreRandomTaste();
+    seenRandomLabels.add(`${ex.randomPick.eraLabel}::${ex.randomPick.angle}`);
+  }
+  assert.equal(ex.era, "random");
+  assert.equal(ex.year, "");
+  assert.ok(seenRandomLabels.size >= 2, "Random taste button must vary across clicks rather than staying fixed");
+  assert.ok(ex.randomPick && ex.randomPick.eraLabel && ex.randomPick.angleLabel && ex.randomPick.queryTerms);
+
+  // Clear buttons inside Year & Country modals + auto-unselect of Random taste when choosing another option
+  assert.ok(webApp.includes('id="exploreYearClear">Clear</button>'), "Year modal must include Clear button");
+  assert.ok(webApp.includes('id="exploreCountryClear">Clear</button>'), "Country modal must include Clear button");
+  assert.ok(webApp.includes("function showExploreLiquidModal(") && webApp.includes("function syncExploreLiquidOrigin("), "Web must define origin-anchored liquid modal helpers");
+  assert.ok(webApp.includes('modal.classList.contains("explore-liquid-modal")') && webApp.includes('modal.dataset.webUtilityState = "liquid-exit"'), "hideModal must run liquid-exit back to anchor button");
+  assert.ok(webApp.includes("clearExploreRandomSelection();"), "Selecting Seed/Mood/Source/Query must auto-unselect Random taste");
+
+  // Rendered dedicated Era view uses icon-only Era controls and active summary meta
+  ex.eraViewOpen = true;
+  const renderedExplore = sandbox.renderExplore();
+  assert.ok(renderedExplore.includes('id="exploreYearBtn"') && renderedExplore.includes('id="exploreCountryBtn"'));
+  assert.ok(renderedExplore.includes('id="exploreRandomTasteBtn"') && renderedExplore.includes('id="exploreAvoidBtn"'));
+  assert.ok(renderedExplore.includes("Avoid filters on"));
+
+  // 4. Web CSS styles icon chips, hover motion, and liquid open/close animations; Native bundles stay untouched
+  assert.ok(webCss.includes('html:not([data-native="1"]) .chip.explore-icon-chip'));
+  assert.ok(webCss.includes('html:not([data-native="1"]) .chip.explore-icon-chip:hover'));
+  assert.ok(webCss.includes('@keyframes exploreLiquidCardEnter') && webCss.includes('@keyframes exploreLiquidCardExit'));
+  assert.ok(webCss.includes('html:not([data-native="1"]) .explore-tool-modal'));
+  for (const [label, nApp] of [["android", androidApp], ["ios", iosApp]]) {
+    for (const sym of ["exploreYearBtn", "exploreCountryBtn", "exploreRandomTasteBtn", "exploreAvoidBtn", "openExploreAvoidModal", "showExploreLiquidModal"]) {
+      assert.equal(nApp.includes(sym), false, `${label}: native must remain untouched (${sym})`);
+    }
+  }
+});
+
+test("Web Explore History modal and Web + Native Notification drawers include Clear icon actions", () => {
+  const webApp = load("public/app.js");
+  const webCss = load("public/styles.css");
+  const androidApp = load("native-shell/android/public/app.js");
+  const iosApp = load("native-shell/ios/public/app.js");
+  const escapeHTML = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  // 1. Web Explore History Clear icon button + CSS + Native isolation
+  const exploreHistorySlice = between(webApp, "  function openExploreHistoryModal() {", "\n  function settings() {");
+  assert.ok(exploreHistorySlice.includes('id="exploreHistoryClear"'), "Web Explore History modal must include #exploreHistoryClear");
+  assert.ok(exploreHistorySlice.includes(">delete_sweep</span>"), "Web Explore History clear button must use delete_sweep icon");
+  assert.ok(exploreHistorySlice.includes('save("aura.recents", state.recents)'), "Clearing Explore history must persist aura.recents");
+  assert.ok(webCss.includes('html:not([data-native="1"]) .explore-history-head-actions'), "Web CSS must style .explore-history-head-actions");
+  assert.equal(androidApp.includes("exploreHistoryClear"), false, "Android must not add web Explore history clear button");
+  assert.equal(iosApp.includes("exploreHistoryClear"), false, "iOS must not add web Explore history clear button");
+
+  // 2. Web + Android + iOS Notifications drawer Clear icon button + clearAllNotifications() state clearing
+  for (const [label, js] of [
+    ["web", webApp],
+    ["android", androidApp],
+    ["ios", iosApp],
+  ]) {
+    const fnSlice = between(js, "  function clearAllNotifications() {", "\n  function openReleaseNotification(");
+    const drawerSlice = between(js, "  function notificationDrawerHTML() {", "\n  let notificationCloseTimer");
+    const bindSlice = between(js, "  function bindNotificationDrawerControls() {", "\n  function ensureNotificationDocumentListeners");
+    assert.ok(drawerSlice.includes('id="clearAllNotifications"'), `${label}: notification drawer must render #clearAllNotifications`);
+    assert.ok(drawerSlice.includes(">delete_sweep</span>"), `${label}: clear notifications button must use delete_sweep icon`);
+    assert.ok(bindSlice.includes("#clearAllNotifications") && bindSlice.includes("clearAllNotifications();"), `${label}: bindNotificationDrawerControls must wire #clearAllNotifications`);
+
+    const saved = [];
+    const sandbox = {
+      state: {
+        notifications: [
+          { id: "n1", artist: "Artist One", title: "Track One", album: "Single", artwork: "/cover.jpg", createdAt: Date.now(), read: false },
+        ],
+      },
+      notificationEntries: () => sandbox.state.notifications,
+      saveNotificationEntries: () => saved.push([...sandbox.state.notifications]),
+      notificationDateLabel: () => "Today",
+      escapeHTML,
+      escapeAttr: escapeHTML,
+    };
+    runInNewContext(`${fnSlice}\n${drawerSlice}`, sandbox);
+
+    const populatedHtml = sandbox.notificationDrawerHTML();
+    const enabledMatch = populatedHtml.match(/<button[^>]*id="clearAllNotifications"[^>]*>/);
+    assert.ok(enabledMatch, `${label}: missing #clearAllNotifications button HTML`);
+    assert.equal(enabledMatch[0].includes("disabled"), false, `${label}: #clearAllNotifications must be enabled when notifications exist`);
+
+    sandbox.clearAllNotifications();
+    assert.equal(sandbox.state.notifications.length, 0, `${label}: clearAllNotifications must empty state.notifications`);
+    assert.equal(saved.length, 1, `${label}: clearAllNotifications must persist cleared notifications`);
+
+    const emptyHtml = sandbox.notificationDrawerHTML();
+    const disabledMatch = emptyHtml.match(/<button[^>]*id="clearAllNotifications"[^>]*>/);
+    assert.ok(disabledMatch && disabledMatch[0].includes("disabled"), `${label}: #clearAllNotifications must be disabled when list is empty`);
+    assert.ok(emptyHtml.includes("No new releases yet"), `${label}: cleared notification drawer must show empty state`);
+  }
+});
+
+test("Home replaces bottom 3 shelves with iTunes Hidden Gems, disjoint Deezer Underground Radar, and Country Hidden Gems across Web, Android, and iOS while preserving Radio", () => {
+  for (const path of rendererPaths) {
+    const js = load(path);
+    const renderHomeFn = between(js, "  function renderHome() {", "\n  function ");
+    assert.ok(renderHomeFn.includes('playlistSection("Hidden Gems & Rising", independentPlaylistsList(), "independent")'), `${path}: renderHome must render Hidden Gems & Rising`);
+    assert.ok(renderHomeFn.includes('playlistSection("Underground Radar", undergroundPlaylistsList(), "underground-pl")'), `${path}: renderHome must render Underground Radar`);
+    assert.ok(renderHomeFn.includes('playlistSection(`Hidden Gems in ${region}`, countryRisingPlaylistsList(), "country-rising")'), `${path}: renderHome must render Hidden Gems in region`);
+    assert.equal(renderHomeFn.includes('section("Independent artists"'), false, `${path}: renderHome must not render legacy Independent artists track row`);
+    assert.equal(renderHomeFn.includes('section("Underground"'), false, `${path}: renderHome must not render legacy Underground track row`);
+    assert.equal(renderHomeFn.includes('section("Live radio"'), false, `${path}: renderHome must not render legacy Live radio track row`);
+    assert.ok(js.includes('data-view="radio"') || js.includes('function loadRadio('), `${path}: Radio view must remain intact`);
+
+    const openFn = between(js, "  async function openCatalogPlaylist(", "\n  const FALLBACK_SHELVES");
+    assert.ok(openFn.includes("isRisingCuratedPl"), `${path}: openCatalogPlaylist must preserve rising curated playlist provider purity`);
+    assert.ok(openFn.includes('!isRisingCuratedPl && !providerMode'), `${path}: openCatalogPlaylist must skip mixThreeSourcesClient for pure iTunes/Deezer rising playlists`);
+
+    // Execute client taste-scoring + anti-overlap filtering inside VM
+    const helpers = between(js, "  function risingClientCanonicalSig(t) {", "\n  const CLIENT_FY_MOOD_SPEC");
+    const sandbox = {
+      state: {
+        home: {
+          country: "JP",
+          independentPlaylists: [
+            { id: "hgem-01", title: "Indie Gems", mood: "indie", genres: ["indie"], tasteTags: ["indie"], tracks: [{ title: "Shared Track", artist: "Artist A", source: "apple", artwork: "https://example.com/a.jpg" }] },
+            { id: "hgem-02", title: "Hip-Hop Gems", mood: "hiphop", genres: ["hiphop"], tasteTags: ["hiphop", "rap"], tracks: [{ title: "Boom Bap", artist: "MC B", source: "apple", artwork: "https://example.com/b.jpg" }] },
+          ],
+          undergroundPlaylists: [
+            { id: "ugem-01", title: "Underground Mix", mood: "electronic", genres: ["electronic"], tasteTags: ["electronic"], tracks: [{ title: "Shared Track (Remix)", artist: "Artist A", source: "deezer", artwork: "https://example.com/a.jpg" }, { title: "Pure Underground", artist: "DJ C", source: "deezer", artwork: "https://example.com/c.jpg" }] },
+          ],
+          countryRisingPlaylists: [
+            { id: "cgem:JP:0", title: "Tokyo Hidden Gems", country: "JP", mood: "j-indie", genres: ["indie"], tracks: [{ title: "Shibuya Nights", artist: "Lamp", source: "apple", artwork: "https://example.com/d.jpg" }, { title: "Kyoto Rain", artist: "Vaundy", source: "deezer", artwork: "https://example.com/e.jpg" }] },
+          ],
+        },
+        prefs: { country: "JP", tasteGenres: ["hiphop"], tasteMoods: [], tasteArtists: [] },
+        following: [],
+      },
+      tasteProfile: () => ({ genres: [["hiphop", 4]], artists: [] }),
+      healPlaylistCoversClient: (p) => p,
+      isUnwantedIndianTrackClient: () => false,
+    };
+    runInNewContext(helpers, sandbox);
+
+    const indList = sandbox.independentPlaylistsList();
+    assert.equal(indList[0].id, "hgem-02", `${path}: hip-hop preference should reorder hgem-02 to first`);
+    const ugList = sandbox.undergroundPlaylistsList();
+    assert.equal(ugList[0].tracks.length, 1, `${path}: colliding track must be stripped from undergroundPlaylistsList`);
+    assert.equal(ugList[0].tracks[0].title, "Pure Underground");
+    assert.equal(ugList[0].tracks[0].source, "deezer");
+    const cList = sandbox.countryRisingPlaylistsList();
+    assert.equal(cList[0].country, "JP");
+    assert.equal(cList[0].providerMode, "apple_deezer");
+  }
+
+  // Verify HTML bundles load /rising-catalog.js?v=1 before /app.js and client fallback recovers from legacy worker JSON
+  const catScope = {};
+  catScope.globalThis = catScope;
+  runInNewContext(load("public/rising-catalog.js"), catScope);
+  const clientCatalog = catScope.MuchiRisingCatalog;
+  assert.ok(clientCatalog && typeof clientCatalog.curateIndependentItunesPlaylists === "function");
+  const htmlPaths = ["public/index.html", "native-shell/android/public/index.html", "native-shell/ios/public/index.html"];
+  for (const hp of htmlPaths) {
+    const html = load(hp);
+    const catIdx = html.indexOf('/rising-catalog.js?v=1');
+    const appIdx = html.indexOf('/app.js?v=');
+    assert.ok(catIdx > -1 && appIdx > catIdx, `${hp}: must load /rising-catalog.js?v=1 before /app.js`);
+  }
+
+  for (const path of rendererPaths) {
+    const js = load(path);
+    assert.ok(js.includes("function ensureRisingHomeShelves("), `${path}: must define ensureRisingHomeShelves`);
+    assert.ok(js.includes("hydrateRisingShelves("), `${path}: must define hydrateRisingShelves`);
+
+    const seedSection = between(js, "  function getMuchiRisingCatalog() {", "\n  function persistHomeCache()");
+    const vmCtx = {
+      state: { prefs: { country: "US" }, following: [] },
+      FALLBACK_SHELVES: [{ id: "today", title: "Today", query: "top" }],
+      shelfQueryForCountryClient: (_id, _c, q) => q,
+      utcDayClient: () => "2026-11-30",
+      mondayWeekKey: () => "2026-11-30",
+      mergeTastePrefsForRising: () => ({ genres: [], artists: [] }),
+      globalThis: { MuchiRisingCatalog: clientCatalog },
+      window: { MuchiRisingCatalog: clientCatalog },
+    };
+    runInNewContext(seedSection, vmCtx);
+
+    // 1. seedHome immediately populates 10/10/10 playlists at t=0ms (zero skeletons)
+    const seeded = vmCtx.seedHome();
+    assert.equal(seeded.independentPlaylists.length, 10, `${path}: seedHome independentPlaylists`);
+    assert.equal(seeded.undergroundPlaylists.length, 10, `${path}: seedHome undergroundPlaylists`);
+    assert.equal(seeded.countryRisingPlaylists.length, 10, `${path}: seedHome countryRisingPlaylists`);
+
+    // 2. Legacy /api/home response without new fields still populates all 3 shelves 10/10/10
+    const legacyHome = { country: "US", shelves: [] };
+    vmCtx.ensureRisingHomeShelves(legacyHome, "US");
+    assert.equal(legacyHome.independentPlaylists.length, 10, `${path}: legacy home independentPlaylists`);
+    assert.equal(legacyHome.undergroundPlaylists.length, 10, `${path}: legacy home undergroundPlaylists`);
+    assert.equal(legacyHome.countryRisingPlaylists.length, 10, `${path}: legacy home countryRisingPlaylists`);
+    assert.equal(legacyHome.risingEpoch, clientCatalog.risingEpoch3d(), `${path}: ensureRisingHomeShelves sets risingEpoch`);
+  }
+});
+
+test("3-day rising playlist rehydration rolls over stale caches across Web, Android, iOS, and Server", () => {
+  const catScope = {};
+  catScope.globalThis = catScope;
+  runInNewContext(load("public/rising-catalog.js"), catScope);
+  const clientCatalog = catScope.MuchiRisingCatalog;
+  const agg = load("src/aggregate.js");
+  assert.ok(agg.includes("risingEpoch3d"), "src/aggregate.js must use risingEpoch3d for cache keys & curation");
+
+  const curEpoch = clientCatalog.risingEpoch3d();
+  const prevEpoch = curEpoch - 1;
+  const oldCurated = clientCatalog.curateIndependentItunesPlaylists([], 20, null, prevEpoch);
+  const oldUg = clientCatalog.curateUndergroundDeezerPlaylists([], oldCurated.usedSigs, 20, null, prevEpoch);
+  const oldCr = clientCatalog.curateCountryRisingPlaylists("US", [], [], oldCurated.usedSigs, 20, null, prevEpoch);
+
+  for (const path of rendererPaths) {
+    const js = load(path);
+    const seedSection = between(js, "  function getMuchiRisingCatalog() {", "\n  function persistHomeCache()");
+    const vmCtx = {
+      state: { prefs: { country: "US" }, following: [] },
+      FALLBACK_SHELVES: [{ id: "today", title: "Today", query: "top" }],
+      shelfQueryForCountryClient: (_id, _c, q) => q,
+      utcDayClient: () => "2026-11-30",
+      mondayWeekKey: () => "2026-11-30",
+      mergeTastePrefsForRising: () => ({ genres: [], artists: [] }),
+      globalThis: { MuchiRisingCatalog: clientCatalog },
+      window: { MuchiRisingCatalog: clientCatalog },
+    };
+    runInNewContext(seedSection, vmCtx);
+
+    const staleHome = {
+      country: "US",
+      risingEpoch: prevEpoch,
+      risingHydratedAt: Date.now() - clientCatalog.THREE_DAY_MS,
+      _risingLiveHydrated: true,
+      _risingFromApi: true,
+      independentPlaylists: oldCurated.playlists,
+      undergroundPlaylists: oldUg,
+      countryRisingPlaylists: oldCr,
+      shelves: [],
+    };
+    vmCtx.ensureRisingHomeShelves(staleHome, "US");
+    assert.equal(staleHome.risingEpoch, curEpoch, `${path}: must advance risingEpoch on rollover`);
+    assert.equal(staleHome._risingLiveHydrated, false, `${path}: must reset _risingLiveHydrated so live queries re-run`);
+    assert.equal(staleHome._risingFromApi, false, `${path}: must reset _risingFromApi on epoch rollover`);
+    const freshSigs = new Set(staleHome.independentPlaylists.flatMap((p) => p.tracks.map(clientCatalog.risingCanonicalSig)));
+    assert.equal(freshSigs.size, 200, `${path}: must curate 200 unique tracks after rollover`);
+    let swapped = 0;
+    for (const s of freshSigs) if (!oldCurated.usedSigs.has(s)) swapped++;
+    assert.ok(swapped >= 30, `${path}: expected at least 30 fresh songs on epoch rollover, got ${swapped}`);
+
+    assert.ok(js.includes("getRisingLiveQueriesForEpoch"), `${path}: hydrateRisingShelves must fetch epoch-rotated live queries`);
+    assert.ok(js.includes("hasStaleRisingEpoch"), `${path}: loadHome cache check must invalidate stale 3-day caches`);
+  }
+});
+
+test("Web-only Explore puts dedicated Era options and dynamic year/decade controls behind #exploreEraEntryBtn with strict Native isolation", () => {
+  const webApp = load("public/app.js");
+  const webCss = load("public/styles.css");
+  const androidApp = load("native-shell/android/public/app.js");
+  const androidCss = load("native-shell/android/public/styles.css");
+  const iosApp = load("native-shell/ios/public/app.js");
+  const iosCss = load("native-shell/ios/public/styles.css");
+
+  const exploreSlice = between(webApp, "  const EXPLORE_MOODS = Object.freeze([", "\n  function openViralPlaylist(");
+  const countryMap = { US: "United States", JP: "Japan", IN: "India" };
+  const sandbox = {
+    state: {
+      view: "explore",
+      playlists: [],
+      liked: [],
+      recents: [],
+      following: [],
+      tasteTracks: [],
+      home: { country: "US", shelves: [], audius: [], underground: [], radio: [] },
+      prefs: { country: "US" },
+    },
+    COUNTRIES: Object.entries(countryMap),
+    countryName: (c) => countryMap[c] || c,
+    current: () => null,
+    isNativeApp: () => false,
+    isSaved: () => false,
+    tasteProfile: () => ({ artists: [], genres: [] }),
+    artistName: (t) => (t && t.artist) || "",
+    canonicalSongKey: (t) => (t ? `${String(t.title || "").toLowerCase()}::${String(t.artist || "").toLowerCase()}` : ""),
+    inferTrackVibeClient: () => ({ mood: "chill", style: "indie" }),
+    homeTrackPool: () => [],
+    healTrackCoverClient: () => {},
+    artUrl: () => "/cover-default.jpg",
+    safeImageUrl: (u) => u || "/cover-default.jpg",
+    escapeHTML: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+    escapeAttr: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+    trackStats: (list) => `${list.length} songs`,
+    libTrackHTML: (t) => `<div data-tid="${t.id}">${t.title}</div>`,
+    renderLibTableShell: (rows) => `<div class="lib-table">${rows}</div>`,
+    shelfRowHTML: (cards) => `<div>${cards}</div>`,
+    tastePlaylistSection: () => "",
+    forYouSection: () => "",
+    viralSection: () => "",
+    playlistSection: () => "",
+    section: () => "",
+    glq: () => "gl=US",
+    api: async () => ({}),
+    render: () => {},
+    savePrefs: () => {},
+    toast: () => {},
+    Math,
+    Date,
+  };
+  runInNewContext(exploreSlice, sandbox);
+
+  // 1. Validate dynamic automatic calendar progression (e.g. 2031)
+  assert.equal(sandbox.getExploreMaxYear(new Date("2031-03-15T12:00:00Z")), 2031);
+  assert.equal(sandbox.getExploreDecadeOptions(2031)[0], "2030", "Future decades must auto-appear");
+  assert.ok(sandbox.getExploreRandomEras(2031).some((e) => e.id === "2030s"), "Random eras must include new decades");
+  assert.equal(JSON.stringify(sandbox.parseExploreEraInput("2031", 2031)), JSON.stringify({ kind: "year", value: "2031", decade: "2030" }));
+  assert.equal(JSON.stringify(sandbox.parseExploreEraInput("1998", 2026)), JSON.stringify({ kind: "year", value: "1998", decade: "1990" }));
+  assert.equal(JSON.stringify(sandbox.parseExploreEraInput("1980s", 2026)), JSON.stringify({ kind: "decade", value: "1980" }));
+  assert.equal(sandbox.parseExploreEraInput("1900", 2026).kind, "error");
+  assert.equal(sandbox.parseExploreEraInput("abcd", 2026).kind, "error");
+  assert.equal(JSON.stringify(sandbox.parseExploreEraInput("   ", 2026)), JSON.stringify({ kind: "clear" }));
+
+  // 2. Main Explore overview renders single Era entry button beside Source and hides #exploreEraSection
+  const ex = sandbox.exploreState();
+  const mainHtml = sandbox.renderExplore();
+  assert.ok(mainHtml.includes('id="exploreEraEntryBtn"'), "Main Explore must render dedicated Era entry button");
+  assert.equal(mainHtml.includes('id="exploreEraSection"'), false, "Main Explore overview must not render dedicated Era section before clicking Era");
+  assert.equal(mainHtml.includes('id="exploreYearBtn"'), false, "Era icon pills must live inside dedicated Era sub-view");
+
+  // 3. Dedicated Era sub-view contains back button, all 5 existing Era controls, inline search, and NO redundant Decade/Spotlight button grids
+  ex.eraViewOpen = true;
+  const eraViewHtml = sandbox.renderExplore();
+  assert.ok(eraViewHtml.includes('id="exploreEraBackBtn"'), "Dedicated Era view must include Back to Explore button");
+  assert.ok(eraViewHtml.includes('id="exploreEraSection"'), "Dedicated Era view must render #exploreEraSection");
+  for (const id of ["exploreYearBtn", "exploreCountryBtn", "exploreRandomTasteBtn", "exploreAvoidBtn", "exploreEraYearSearchInput", "exploreEraYearApply", "exploreEraRandomBtn", "exploreEraYearClear"]) {
+    assert.ok(eraViewHtml.includes(`id="${id}"`), `Dedicated Era view must include #${id}`);
+  }
+  assert.ok(eraViewHtml.includes('data-explore-era="all"'), "Dedicated Era view must preserve Any Era button");
+  assert.equal(eraViewHtml.includes('id="exploreEraDecades"'), false, "Redundant DECADE button strip must be removed");
+  assert.equal(eraViewHtml.includes('id="exploreEraYears"'), false, "Redundant SPOTLIGHT YEARS button grid must be removed");
+  assert.equal(eraViewHtml.includes("Spotlight years"), false, "Spotlight years heading must be removed");
+
+  // Summary updates cleanly on main Explore entry button after setting a year
+  ex.eraViewOpen = false;
+  ex.year = "1998";
+  ex.eraDecade = "1990";
+  ex.era = "year";
+  const mainWithYearHtml = sandbox.renderExplore();
+  assert.ok(mainWithYearHtml.includes("1998"), "Era entry button must reflect active year summary");
+
+  // 4. Decade & Year filtering + query generation inside dedicated Era view (via search input / modal)
+  ex.eraViewOpen = true;
+  ex.year = "";
+  ex.eraDecade = "1980";
+  ex.era = "decade";
+  const decadeHtml = sandbox.renderExplore();
+  assert.ok(decadeHtml.includes("1980s decade"), "Status label must reflect active 1980s decade filter");
+  assert.ok(decadeHtml.includes('value="1980s"'), "Search input should prefill active 1980s decade");
+  assert.equal(decadeHtml.includes("Years in 1980s"), false, "Redundant Years in decade strip must stay removed");
+  const decadeQuery = sandbox.buildExploreSeedQuery({ kind: "taste", artists: ["Prince"], genres: [] }, false);
+  assert.ok(decadeQuery.includes("1980s"), `Expected 1980s in query, got "${decadeQuery}"`);
+
+  const pool = [
+    { id: "y2022", title: "Modern Cut", artist: "Artist 1", year: "2022", source: "apple" },
+    { id: "y1984", title: "Purple Classic", artist: "Artist 2", releaseDate: "1984-06-25", source: "apple" },
+  ];
+  const scoredDecade = sandbox.filterExploreTracksByControls(pool, { kind: "taste", artists: [], excludeKeys: new Set() });
+  assert.equal(scoredDecade[0].id, "y1984", "1980s decade filter must rank 1984 release first");
+
+  // 5. Inline error feedback renders cleanly inside dedicated Era view and preserves user draft input
+  ex.eraError = "Enter a year between 1920 and 2026";
+  ex.eraInputDraft = "1900";
+  const errHtml = sandbox.renderExplore();
+  assert.ok(errHtml.includes('id="exploreEraFeedback"') && errHtml.includes("Enter a year between 1920 and 2026"));
+  assert.ok(errHtml.includes('value="1900"'), "Invalid era input should keep user's typed draft in the search box");
+
+  // 6. Web CSS styles & Native isolation check
+  assert.ok(webCss.includes('html:not([data-native="1"]) .explore-era-entry-btn'));
+  assert.ok(webCss.includes('html:not([data-native="1"]) .explore-era-back-btn'));
+  assert.ok(webCss.includes('html:not([data-native="1"]) .explore-era-section'));
+  assert.equal(webCss.includes('explore-era-year-btn'), false, "Unused spotlight year CSS must be removed");
+  assert.equal(webCss.includes('explore-era-decade-btn'), false, "Unused decade button CSS must be removed");
+  assert.ok(webCss.includes('html:not([data-native="1"]) .sr-only'));
+  assert.ok(webCss.includes('html[data-theme="light"]:not([data-native="1"]) {\n  --muchi-text-primary:'));
+  assert.ok(webCss.includes('.section.section-rising {\n    content-visibility: visible !important;'));
+  for (const [label, nApp, nCss] of [
+    ["android", androidApp, androidCss],
+    ["ios", iosApp, iosCss],
+  ]) {
+    for (const sym of ["exploreEraSection", "exploreEraEntryBtn", "exploreEraBackBtn", "exploreEraYearSearchInput", "exploreEraDecades", "exploreEraYears", "parseExploreEraInput", "getExploreDecadeOptions"]) {
+      assert.equal(nApp.includes(sym), false, `${label}: native must remain untouched (${sym})`);
+    }
+    assert.equal(nCss.includes("explore-era-section"), false, `${label}: native CSS must remain untouched`);
+    assert.equal(nCss.includes("explore-era-entry-btn"), false, `${label}: native CSS must remain untouched`);
+  }
+});
+
+test("Search playback builds a Spotify-style similar-taste queue instead of sibling duplicates across Web, Android, and iOS", async () => {
+  for (const path of rendererPaths) {
+    const source = load(path);
+
+    // 1. [data-play] Search click must exclude sibling/duplicate search results and start from [track]
+    assert.ok(source.includes("const excludeSearchDupes = (list || []).filter((cand) => {"), `${path}: missing excludeSearchDupes`);
+    assert.ok(source.includes("playFromList([track], 0, {\n            relatedOpts: { fresh: true, excludeTracks: excludeSearchDupes },"), `${path}: search play must start from [track] with fresh relatedOpts`);
+
+    // 2. Verify ensureQueueRefill bypasses stale queueRecs when fresh=true, prevents _queueRefillGen races, and filters excludeTracks
+    const refillBlock = between(source, "  let isRefillingQueue = false;", "\n  async function loadPlaylistRecs(");
+    const seedTrack = { id: "yt:seed1", title: "Midnight Drive", artist: "Artist Seed", source: "youtube", duration: 200 };
+    const dupeTrack = { id: "apple:dupe1", title: "Midnight Drive (Slowed)", artist: "Artist Seed", source: "apple", duration: 210 };
+    const staleRecTrack = { id: "yt:stale1", title: "Old Previous Song", artist: "Old Artist", source: "youtube", duration: 190 };
+    const tasteRecTrack = { id: "yt:taste1", title: "Neon Horizon", artist: "Synth Wave", source: "youtube", duration: 205 };
+
+    const canonicalSongTitleClient = (title) => String(title || "").toLowerCase().replace(/\s*\([^)]*\)/g, "").trim();
+    const canonicalSongKey = (t) => t ? `${canonicalSongTitleClient(t.title)}::${String(t.artist || "").toLowerCase()}` : "";
+    const isSameSongClient = (a, b) => Boolean(a && b && (a.id === b.id || canonicalSongKey(a) === canonicalSongKey(b)));
+
+    const state = {
+      queue: [seedTrack],
+      index: 0,
+      recents: [],
+      queueRecs: [staleRecTrack, staleRecTrack, staleRecTrack, staleRecTrack],
+      _queueRecsSeed: canonicalSongKey(seedTrack),
+      prefs: { country: "US", tasteGenres: ["synthwave"], tasteMoods: ["latenight"], tasteStyles: ["upbeat_energy"] },
+    };
+
+    const refillSandbox = {
+      state,
+      canonicalSongKey,
+      isSameSongClient,
+      current: () => state.queue[state.index] || null,
+      gatherSmartRelatedCandidates: async () => [dupeTrack, tasteRecTrack],
+      scoreAndSequenceSpotifyStyle: (_seed, cands, opts) => cands.filter((c) => !(opts.excludeTracks || []).some((e) => isSameSongClient(e, c))),
+      recordSessionAutoQueued: () => {},
+      reRankUpcomingQueue: () => {},
+      renderQueue: () => {},
+      renderChrome: () => {},
+      syncNativeNextTrack: () => {},
+      syncNativeQueue: () => {},
+      savePlayerSession: () => {},
+      loadQueueRecs: () => {},
+      api: async () => ({}),
+      glq: () => "gl=US",
+    };
+    runInNewContext(`${refillBlock}`, refillSandbox);
+
+    const ok = await refillSandbox.ensureQueueRefill(seedTrack, { fresh: true, excludeTracks: [dupeTrack] });
+    assert.equal(ok, true, `${path}: ensureQueueRefill resolves true`);
+    assert.equal(state.queue.length, 2, `${path}: queue adds only valid similar song`);
+    assert.equal(state.queue[1].id, "yt:taste1", `${path}: fresh refill ignores stale queueRecs and excluded dupes`);
+    assert.equal(state.queue.some((t) => t.id === "apple:dupe1" || t.id === "yt:stale1"), false, `${path}: excluded/stale songs kept out of queue`);
+
+    // 3. Verify scoreAndSequenceSpotifyStyle exists and honors tasteGenres/tasteMoods/tasteStyles/tasteArtists
+    assert.ok(source.includes("const tasteStyleSet = new Set(prefStyles.map"), `${path}: missing tasteStyleSet scoring`);
+    assert.ok(source.includes("tasteGenreTokens"), `${path}: missing tasteGenreTokens scoring`);
+    assert.ok(source.includes("tasteMoodSet"), `${path}: missing tasteMoodSet scoring`);
+  }
+});
+
+test("Like button identity, UI sync, theme recalculation, and CSS color rules stay accurate across Web, Android, and iOS", () => {
+  const makeBtn = () => {
+    const classes = new Set();
+    const attrs = {};
+    return {
+      title: "",
+      classList: {
+        add: (...xs) => xs.forEach((x) => classes.add(x)),
+        remove: (...xs) => xs.forEach((x) => classes.delete(x)),
+        toggle: (x, on) => (on === undefined ? (classes.has(x) ? classes.delete(x) : classes.add(x)) : (on ? classes.add(x) : classes.delete(x))),
+        contains: (x) => classes.has(x),
+      },
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] || null,
+    };
+  };
+
+  for (const path of rendererPaths) {
+    const source = load(path);
+    const likeBtn = makeBtn();
+    const npLikeBtn = makeBtn();
+    const canonicalTitle = (s) => String(s || "").toLowerCase().replace(/\s*\([^)]*\)/g, "").trim();
+    const canonicalKey = (t) => t ? `${canonicalTitle(t.title)}::${String(t.artist || "").toLowerCase()}` : "";
+    const state = {
+      view: "search",
+      liked: [{ id: "apple:101", title: "Starlight", artist: "Muse", source: "apple" }],
+    };
+    const sandbox = {
+      state,
+      isNativeApp: () => path !== "public/app.js",
+      $: (id) => (id === "likeBtn" ? likeBtn : id === "npLikeBtn" ? npLikeBtn : null),
+      isSameSongClient: (a, b) => Boolean(a && b && (a.id === b.id || canonicalKey(a) === canonicalKey(b))),
+      recordUnlikedTombstone: () => {},
+      clearUnlikedTombstone: () => {},
+      save: () => {},
+      scheduleUserLibraryPush: () => {},
+      reRankUpcomingQueue: () => {},
+      renderChrome: () => {},
+      burstHearts: () => {},
+      render: () => {},
+      paintHomeSoon: () => {},
+      setTimeout: () => 1,
+    };
+    const trackKeySlice = between(source, "  function trackKey(t) {", "\n  function findSavedTrack(");
+    const toggleSlice = between(source, "  function toggleLike(track) {", "\n  function openLikedFolder(");
+    runInNewContext(`${trackKeySlice}\n${toggleSlice}`, sandbox);
+
+    // Cross-provider equivalent (YouTube vs Apple copy of same song) is recognized as liked
+    const ytVariant = { id: "yt:xyz999", title: "Starlight", artist: "Muse", source: "youtube" };
+    assert.equal(sandbox.isLiked(ytVariant), true, `${path}: cross-provider variant must register as liked`);
+
+    // Unliking removes the cross-provider copy cleanly and clears both #likeBtn and #npLikeBtn
+    sandbox.toggleLike(ytVariant);
+    assert.equal(state.liked.length, 0, `${path}: unliking removes matching cross-provider variant`);
+    assert.equal(likeBtn.classList.contains("on"), false, `${path}: #likeBtn removes .on on unlike`);
+    assert.equal(likeBtn.classList.contains("liked"), false, `${path}: #likeBtn removes .liked on unlike`);
+    assert.equal(likeBtn.getAttribute("aria-pressed"), "false", `${path}: #likeBtn sets aria-pressed="false"`);
+    assert.equal(npLikeBtn.classList.contains("on"), false, `${path}: #npLikeBtn removes .on on unlike`);
+
+    // Liking again sets .on, .liked, and aria-pressed="true" on both buttons
+    sandbox.toggleLike(ytVariant);
+    assert.equal(state.liked.length, 1, `${path}: liking adds deduped track`);
+    assert.equal(likeBtn.classList.contains("on"), true, `${path}: #likeBtn sets .on`);
+    assert.equal(likeBtn.classList.contains("liked"), true, `${path}: #likeBtn sets .liked`);
+    assert.equal(likeBtn.getAttribute("aria-pressed"), "true", `${path}: #likeBtn sets aria-pressed="true"`);
+    assert.equal(npLikeBtn.classList.contains("liked"), true, `${path}: #npLikeBtn sets .liked`);
+    assert.equal(npLikeBtn.getAttribute("aria-pressed"), "true", `${path}: #npLikeBtn sets aria-pressed="true"`);
+
+    // Theme change invalidates themeFromTrack cache key
+    assert.ok(source.includes("const id = t ? `${t.id || \"\"}|${artUrl(t)}|${resolvedTheme()}` : \"\";"), `${path}: themeFromTrack must include resolvedTheme() in cache key`);
+  }
+
+  // CSS rules explicitly style .heart-path, .liked, and [aria-pressed="true"]
+  const webCss = load("public/styles.css");
+  assert.ok(webCss.includes(".like-btn:not(.apple-watch-like).liked .heart-path"), "Web CSS must style .liked .heart-path");
+  assert.ok(webCss.includes('html:not([data-native="1"]) .like-btn[aria-pressed="true"] .heart-path'), "Web CSS must style aria-pressed heart-path");
+  assert.ok(webCss.includes('html:not([data-native="1"]) .like-btn:not(.on):not(.liked):not([aria-pressed="true"]) .heart-path'), "Web CSS must reset fill: none when unliked");
+
+  for (const cssPath of ["native-shell/android/public/styles.css", "native-shell/ios/public/styles.css"]) {
+    const nCss = load(cssPath);
+    assert.ok(nCss.includes(".like-btn.liked .heart-path"), `${cssPath}: must style .liked .heart-path`);
+    assert.ok(nCss.includes(".like-btn:not(.on):not(.liked):not([aria-pressed=\"true\"]) .heart-path"), `${cssPath}: must reset fill: none when unliked`);
+    assert.ok(nCss.includes("@media (hover: hover) {\n  .like-btn:not(.on):not(.liked):not([aria-pressed=\"true\"]):hover"), `${cssPath}: touch hover color must be guarded behind hover: hover`);
+  }
+});
+
+test("Search clear X button is present, protected against press-shrink, and reliably clears inputs across Web, Android, and iOS", () => {
+  for (const htmlPath of ["public/index.html", "native-shell/android/public/index.html", "native-shell/ios/public/index.html"]) {
+    const html = load(htmlPath);
+    assert.ok(html.includes('class="search-clear-btn"') && html.includes('data-search-clear="searchInput"'), `${htmlPath}: missing search clear button`);
+  }
+
+  for (const cssPath of ["public/styles.css", "native-shell/android/public/styles.css", "native-shell/ios/public/styles.css"]) {
+    const css = load(cssPath);
+    assert.ok(css.includes(".search-wrap:active:not(:has(.search-clear-btn:active))"), `${cssPath}: .search-wrap must not shrink when clicking clear button`);
+    assert.ok(css.includes(".search-wrap > .material-symbols-outlined"), `${cssPath}: magnifying-glass transition must not rotate clear icon`);
+    assert.ok(css.includes(".search-clear-btn[hidden]"), `${cssPath}: clear button must support hidden attribute`);
+  }
+
+  for (const path of rendererPaths) {
+    const source = load(path);
+    const topInput = { value: "daft punk", focus() { this._focused = true; } };
+    const homeInput = { value: "daft punk", focus() {} };
+    const wrapClasses = new Set();
+    const clearBtn = { hidden: true, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+    const wrap = {
+      classList: { toggle: (k, on) => (on ? wrapClasses.add(k) : wrapClasses.delete(k)) },
+      querySelector: (sel) => (sel === "input" ? topInput : sel === ".search-clear-btn" ? clearBtn : null),
+    };
+    let rendered = 0;
+    const state = { view: "search", query: "daft punk", filter: "history", search: { q: "daft punk" }, artistPage: null };
+    const sandbox = {
+      state,
+      searchLiveTimer: 0,
+      document: {
+        querySelectorAll: (sel) => (sel === ".search-wrap" ? [wrap] : sel === "#searchInput, #homeSearchInput" ? [topInput, homeInput] : sel === "#searchInput" ? [topInput] : []),
+      },
+      $: (id) => (id === "searchInput" ? topInput : id === "homeSearchInput" ? homeInput : null),
+      clearTimeout: () => {},
+      render: () => { rendered += 1; },
+    };
+    const clearEnd = path === "public/app.js" ? "\n  function syncSearchFieldValues(" : "\n  function bindSearchWrapInteractions(";
+    const clearSlice = between(source, "  function syncSearchClearButtons() {", clearEnd);
+    runInNewContext(`${clearSlice}`, sandbox);
+
+    sandbox.syncSearchClearButtons();
+    assert.equal(wrapClasses.has("has-value"), true, `${path}: has-value added when search input has text`);
+    assert.equal(clearBtn.hidden, false, `${path}: clear button shown when search input has text`);
+
+    sandbox.clearSearchFromInput(topInput);
+    assert.equal(topInput.value, "", `${path}: #searchInput cleared`);
+    if (path === "public/app.js") assert.equal(homeInput.value, "", `${path}: #homeSearchInput cleared`);
+    assert.equal(state.query, "", `${path}: state.query cleared`);
+    assert.equal(state.search, null, `${path}: state.search cleared`);
+    assert.equal(state.filter, "all", `${path}: history filter reset on clear`);
+    assert.equal(clearBtn.hidden, true, `${path}: clear button hidden after clear`);
+    assert.equal(rendered, 1, `${path}: clearing active search re-renders search view`);
+  }
+
+  assert.ok(load("public/app.js").includes('data-search-clear="homeSearchInput"'), "Web homeBarHTML must include #homeSearchInput clear button");
+});
+
+test("Last-resort canonical catalog fallback preserves original display title/artist, blocks 30s previews, and stays bounded across Web, Native, and backend", async () => {
+  await import("../public/muchi-core.js");
+  const coreMod = globalThis.MuchiCore;
+
+  for (const path of rendererPaths) {
+    const source = load(path);
+    assert.ok(source.includes("async function resolveTrackIdentityViaCatalog(t)"), `${path}: defines resolveTrackIdentityViaCatalog`);
+    assert.ok(source.includes("t._catalogIdentityRetried = false;"), `${path}: resets catalog retry flag on playCurrent(reset=true)`);
+    assert.ok(!source.includes("previewUrl") || !between(source, "  async function resolveTrackIdentityViaCatalog(t) {", "\n  async function resolveFallbackStreamUrl(").includes("previewUrl"), `${path}: catalog rescue never reads previewUrl`);
+
+    const block = between(source, "  function buildTrackPlayQueries(t) {", "\n  async function resolveYouTubePlay(");
+    let streamCatalogCall = false;
+    let catalogFetchCount = 0;
+    const state = {
+      offlineMode: false,
+      isNetworkOffline: false,
+      prefs: { country: "US" },
+    };
+    const sandbox = {
+      MuchiCore: coreMod,
+      window: { MuchiCore: coreMod },
+      state,
+      navigator: { onLine: true },
+      API_BASE: "https://muchi.example",
+      artistName: (t) => String((t && t.artist) || ""),
+      isUnwantedRemixStreamUrl: () => false,
+      isUnwantedRemixCandidateTitle: () => false,
+      isOneMinuteCappedStreamUrl: () => false,
+      getWarmStream: async () => null,
+      dzFetch: async (p) => {
+        catalogFetchCount += 1;
+        if (String(p).includes("Blinding")) {
+          return {
+            data: [{
+              id: 777,
+              title: "Blinding Lights",
+              artist: { name: "The Weeknd" },
+              duration: 200,
+              isrc: "USUG11904206",
+              preview: "https://cdns-preview.dzcdn.net/should-never-play.mp3",
+            }],
+          };
+        }
+        return { data: [] };
+      },
+      itFetch: async () => {
+        catalogFetchCount += 1;
+        return { results: [] };
+      },
+      api: async (url) => {
+        const u = String(url);
+        if (u.includes("catalogTried=1")) {
+          streamCatalogCall = u.includes("allowPreview=0") && u.includes("The%20Weeknd") && u.includes("USUG11904206");
+          return { url: "/api/stream?url=https%3A%2F%2Fcdn.example%2Ffull.m4a", videoId: "fHI8X4OXluQ", duration: 200, isPreview: false, source: "youtube" };
+        }
+        return { url: "" };
+      },
+    };
+    runInNewContext(block, sandbox);
+
+    // 1. Primary fallback skips catalog calls cleanly when normal stream succeeds
+    const fastTrack = { title: "Levitating", artist: "Dua Lipa", streamUrl: "https://cdn.example/already.m4a", _isPreviewStream: false };
+    assert.equal(await sandbox.resolveFallbackStreamUrl(fastTrack, false), "https://cdn.example/already.m4a");
+    assert.equal(catalogFetchCount, 0, `${path}: normal playback incurs zero catalog lookup overhead`);
+
+    // 2. Unclear noisy track falls back to catalog rescue, preserves display metadata, and never plays 30s preview
+    const hardTrack = { id: "yt:unknown1", title: "Blinding Lights (Official Video) [4K]", artist: "Topic", source: "youtube", duration: 200 };
+    const rescuedUrl = await sandbox.resolveFallbackStreamUrl(hardTrack, false);
+    assert.equal(rescuedUrl, "https://muchi.example/api/stream?url=https%3A%2F%2Fcdn.example%2Ffull.m4a");
+    assert.equal(streamCatalogCall, true, `${path}: uses repaired canonical title/artist/ISRC with allowPreview=0`);
+    assert.equal(hardTrack.title, "Blinding Lights (Official Video) [4K]", `${path}: preserves visible clicked title`);
+    assert.equal(hardTrack.artist, "Topic", `${path}: preserves visible clicked artist`);
+    assert.equal(hardTrack._resolvedTitle, "Blinding Lights");
+    assert.equal(hardTrack._resolvedArtist, "The Weeknd");
+    assert.equal(hardTrack.isrc, "USUG11904206");
+    assert.equal(sandbox.buildTrackPlayQueries(hardTrack)[0], "Blinding Lights The Weeknd official audio");
+
+    // 3. Offline tracks never hit catalog endpoints
+    state.offlineMode = true;
+    const beforeOfflineCount = catalogFetchCount;
+    const offlineTrack = { title: "Offline Song", artist: "Artist" };
+    assert.equal(await sandbox.resolveTrackIdentityViaCatalog(offlineTrack), null);
+    assert.equal(catalogFetchCount, beforeOfflineCount, `${path}: offline mode skips catalog network lookup`);
+  }
+
+  // Server backend Tier 3 guard in src/aggregate.js
+  const aggSrc = load("src/aggregate.js");
+  assert.ok(aggSrc.includes("Tier 3 (strict last-resort)"), "src/aggregate.js includes Tier 3 catalog repair");
+  assert.ok(aggSrc.includes('url.searchParams.get("catalogTried") !== "1"'), "src/aggregate.js guards against recursive catalog retries");
+});
+
+test("Word-level timing lyrics parse ELRC tags, compute natural interpolation, drive single-line active word sweep, and respect Battery Saver & synthesized-lyrics guards across Web, Android, and iOS", async () => {
+  await import("../public/muchi-core.js");
+  const coreMod = globalThis.MuchiCore;
+  const providersMod = await import("../src/providers.js");
+
+  // 1. Server parseLyricsHit preserves ELRC word timings, handles [offset:], and leaves normal LRC compatible
+  const elrcHit = providersMod.parseLyricsHit({
+    trackName: "Midnight",
+    artistName: "Luna",
+    duration: 180,
+    syncedLyrics: "[offset:500]\n[00:01.50]<00:01.50>Hello <00:02.50>world <00:03.50>now\n[00:05.50]Plain synced line",
+  });
+  assert.equal(elrcHit.hasWordTiming, true, "server parseLyricsHit sets hasWordTiming=true for ELRC");
+  assert.equal(elrcHit.synced[0].t, 1.0, "server applies [offset:500]");
+  assert.equal(elrcHit.synced[0].exactWords, true, "server preserves exactWords on ELRC row");
+  assert.equal(elrcHit.synced[0].words.length, 3, "server extracts all 3 words");
+  assert.equal(elrcHit.synced[0].words[0].w, "Hello");
+  assert.equal(elrcHit.synced[0].words[0].t, 1.0);
+  assert.equal(elrcHit.synced[1].exactWords, undefined, "standard line in mixed file has no exactWords flag");
+
+  const standardHit = providersMod.parseLyricsHit({
+    trackName: "Simple",
+    artistName: "Artist",
+    duration: 120,
+    syncedLyrics: "[00:01.00]First line\n[00:04.00]Second line",
+  });
+  assert.equal(standardHit.hasWordTiming, false, "standard LRC does not falsely claim exact word timing");
+  assert.equal(standardHit.synced.length, 2);
+
+  // 2. Renderer tests across Web, Android, and iOS
+  for (const path of rendererPaths) {
+    const source = load(path);
+    assert.ok(source.includes("function ensureLyricsWordTimings(L)"), `${path}: defines ensureLyricsWordTimings`);
+    assert.ok(source.includes("function syncActiveLyricWords(posSec, lines, activeIdx, jumped = false)"), `${path}: defines syncActiveLyricWords`);
+    assert.ok(source.includes("function scheduleLyricWordLoop()"), `${path}: defines scheduleLyricWordLoop`);
+    assert.ok(source.includes("scheduleLyricWordLoop();\n  }\n\n  function syncNativeQueueUI()"), `${path}: syncNativeLyrics starts word loop`);
+
+    const makeMockWordEl = (wi, wt = null) => {
+      const cls = new Set(["ly-word"]);
+      const props = new Map();
+      return {
+        dataset: wt === null ? { wi: String(wi) } : { wi: String(wi), wt: String(wt) },
+        classList: {
+          add: (c) => cls.add(c),
+          remove: (...cs) => cs.forEach((c) => cls.delete(c)),
+          toggle: (c, force) => {
+            const on = force === undefined ? !cls.has(c) : Boolean(force);
+            if (on) cls.add(c); else cls.delete(c);
+            return on;
+          },
+          contains: (c) => cls.has(c),
+        },
+        style: {
+          setProperty: (k, v) => props.set(k, v),
+          getPropertyValue: (k) => props.get(k) || "",
+          removeProperty: (k) => props.delete(k),
+        },
+      };
+    };
+
+    const state = {
+      view: "now",
+      playing: true,
+      lyrics: null,
+    };
+    let batterySaver = false;
+    let reducedMotion = false;
+    let rafCount = 0;
+
+    const sandbox = {
+      MuchiCore: coreMod,
+      window: { MuchiCore: coreMod },
+      document: { hidden: false },
+      state,
+      isBatterySaver: () => batterySaver,
+      prefersReducedMotion: () => reducedMotion,
+      $: () => null,
+      escapeHTML: (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+      artistName: (t) => String((t && t.artist) || ""),
+      current: () => ({ id: "track:1", title: "Midnight", artist: "Luna", duration: 180, source: "youtube" }),
+      requestAnimationFrame: () => { rafCount += 1; return rafCount; },
+    };
+
+    const formatBlock = between(source, "  function formatSyncedLrc(", "\n  function candidateLyricsKeys(");
+    const bodyStart = path === "public/app.js" ? "  function lyricsStateInfo(L) {" : "  function lyricsBodyHTML() {";
+    const bodyBlock = between(source, bodyStart, "\n  function bindLyricLines(");
+    const syncBlock = between(source, "  let _lyWordActiveLine = -1;", "\n  function highlightLyric(");
+    runInNewContext(
+      `let lyFollow = true;\nlet lyActive = 0;\n${formatBlock}\n${bodyBlock}\n${syncBlock}`,
+      sandbox
+    );
+
+    // 2a. parseLrcText parses ELRC & formatSyncedLrc round-trips ELRC tags
+    const parsedElrc = sandbox.parseLrcText("[00:01.00]<00:01.00>Hello <00:02.00>world\n[00:04.50]<00:04.50>Shine <00:05.50>bright");
+    assert.equal(parsedElrc.synced.length, 2, `${path}: parses 2 ELRC rows`);
+    assert.equal(parsedElrc.synced[0].exactWords, true, `${path}: marks exactWords on ELRC row`);
+    assert.equal(parsedElrc.synced[0].words.length, 2);
+
+    const serializedElrc = sandbox.formatSyncedLrc(parsedElrc.synced, parsedElrc.lyrics, { title: "Midnight", artist: "Luna", duration: 180 });
+    assert.ok(serializedElrc.includes("[00:01.00]<00:01.00>Hello <00:02.00>world"), `${path}: formatSyncedLrc preserves ELRC word tags`);
+
+    // 2b. ensureLyricsWordTimings enriches standard line-synced rows cleanly and renders honest labels
+    const lineSyncedObj = sandbox.ensureLyricsWordTimings({
+      lyrics: "First line here\nSecond line",
+      synced: [
+        { t: 1.0, text: "First line here" },
+        { t: 4.5, text: "Second line" },
+      ],
+      _synthesized: false,
+      _status: "ready",
+      _source: "network",
+    });
+    assert.equal(lineSyncedObj._hasExactWordTiming, false, `${path}: standard LRC is not marked _hasExactWordTiming`);
+    assert.equal(lineSyncedObj.synced[0].words.length, 3, `${path}: standard LRC gets interpolated word spans`);
+
+    if (path === "public/app.js") {
+      assert.equal(sandbox.lyricsStateInfo(lineSyncedObj).label, "Line-synced", "Web label stays honest for interpolated LRC");
+      const exactObj = sandbox.ensureLyricsWordTimings({ ...parsedElrc, _synthesized: false, _status: "ready", _source: "network" });
+      assert.equal(sandbox.lyricsStateInfo(exactObj).label, "Word-synced", "Web label upgrades to Word-synced only for exact ELRC");
+    }
+
+    // 2c. lyricsBodyHTML outputs .ly-word spans with data-wt ONLY on exactWords rows
+    state.lyrics = lineSyncedObj;
+    const htmlInterp = sandbox.lyricsBodyHTML();
+    assert.ok(htmlInterp.includes('class="ly-line is-word-timed on"'), `${path}: renders is-word-timed class`);
+    assert.ok(htmlInterp.includes('<span class="ly-word" data-wi="0">First</span>'), `${path}: interpolated row omits data-wt seek attribute`);
+
+    state.lyrics = sandbox.ensureLyricsWordTimings({ ...parsedElrc, _synthesized: false, _status: "ready", _source: "network" });
+    const htmlExact = sandbox.lyricsBodyHTML();
+    assert.ok(htmlExact.includes('data-wi="1" data-wt="2">world</span>'), `${path}: exact ELRC row exposes data-wt word seek timestamp`);
+
+    // 2d. Synthesized lyrics never receive word spans
+    state.lyrics = {
+      lyrics: "Plain text only",
+      synced: [{ t: 2.0, text: "Plain text only" }],
+      _synthesized: true,
+      _status: "ready",
+    };
+    sandbox.ensureLyricsWordTimings(state.lyrics);
+    assert.equal(state.lyrics.synced[0].words, undefined, `${path}: synthesized plain lyrics do not receive word timings`);
+    assert.ok(!sandbox.lyricsBodyHTML().includes("is-word-timed"), `${path}: synthesized plain lyrics render without .is-word-timed`);
+
+    // 2e. syncActiveLyricWords sweeps past -> on -> progress across words & cleans up on backward jump
+    state.lyrics = sandbox.ensureLyricsWordTimings({ ...parsedElrc, _synthesized: false, _status: "ready", _source: "network" });
+    const line0Words = [makeMockWordEl(0, 1.0), makeMockWordEl(1, 2.0)];
+    const line1Words = [makeMockWordEl(0, 4.5), makeMockWordEl(1, 5.5)];
+    const lineEls = [
+      { querySelectorAll: () => line0Words, parentElement: { querySelectorAll: () => [...line0Words, ...line1Words] } },
+      { querySelectorAll: () => line1Words, parentElement: null },
+    ];
+    lineEls[1].parentElement = lineEls[0].parentElement;
+
+    // Position 1.3s: line 0 word 0 ("Hello", [1.0..2.0]) is active (~30%), word 1 is untouched
+    sandbox.syncActiveLyricWords(1.3, lineEls, 0, false);
+    assert.equal(line0Words[0].classList.contains("is-word-on"), true, `${path}: word 0 highlighted active`);
+    assert.equal(line0Words[0].classList.contains("is-word-past"), false);
+    assert.ok(parseFloat(line0Words[0].style.getPropertyValue("--ly-w-prog")) > 10, `${path}: sets positive --ly-w-prog`);
+    assert.equal(line0Words[1].classList.contains("is-word-on"), false);
+
+    // Position 2.5s: line 0 word 0 is past, word 1 ("world") is active
+    sandbox.syncActiveLyricWords(2.5, lineEls, 0, false);
+    assert.equal(line0Words[0].classList.contains("is-word-past"), true, `${path}: previous word becomes is-word-past`);
+    assert.equal(line0Words[0].classList.contains("is-word-on"), false);
+    assert.equal(line0Words[1].classList.contains("is-word-on"), true, `${path}: second word becomes is-word-on`);
+
+    // Advance cleanly to line 1 (pos 4.8s): line 0 words become all past
+    sandbox.syncActiveLyricWords(4.8, lineEls, 1, false);
+    assert.equal(line0Words[0].classList.contains("is-word-past"), true, `${path}: previous line words marked past`);
+    assert.equal(line0Words[1].classList.contains("is-word-past"), true, `${path}: previous line trailing word marked past`);
+    assert.equal(line1Words[0].classList.contains("is-word-on"), true, `${path}: new line first word active`);
+
+    // Backward jump (pos 1.1s, line 0, jumped=true): clears stale future classes cleanly
+    sandbox.syncActiveLyricWords(1.1, lineEls, 0, true);
+    assert.equal(line1Words[0].classList.contains("is-word-on"), false, `${path}: backward jump clears stale active word`);
+    assert.equal(line0Words[1].classList.contains("is-word-past"), false, `${path}: backward jump clears stale past marks`);
+    assert.equal(line0Words[0].classList.contains("is-word-on"), true, `${path}: backward jump activates new position word`);
+
+    // 2f. Battery Saver and reduced-motion gate rAF loop
+    batterySaver = true;
+    assert.equal(sandbox.isLyricsWordLoopEligible(), false, `${path}: Battery Saver disables high-frequency rAF loop`);
+    batterySaver = false;
+    reducedMotion = true;
+    assert.equal(sandbox.isLyricsWordLoopEligible(), false, `${path}: prefers-reduced-motion disables rAF loop`);
+    reducedMotion = false;
+    assert.equal(sandbox.isLyricsWordLoopEligible(), true, `${path}: normal playback enables rAF loop in Now Playing`);
+  }
+
+  // 3. CSS sweep & accessibility guards across Web, Android, and iOS
+  for (const cssPath of ["public/styles.css", "native-shell/android/public/styles.css", "native-shell/ios/public/styles.css"]) {
+    const css = load(cssPath);
+    assert.ok(css.includes(".ly-line.on.is-word-timed .ly-word.is-word-on"), `${cssPath}: styles active word sweep`);
+    assert.ok(css.includes('html[data-battery-saver="1"] .ly-line.on.is-word-timed .ly-word'), `${cssPath}: includes Battery Saver fallback override`);
+    assert.ok(css.includes("prefers-reduced-motion: reduce"), `${cssPath}: includes reduced-motion override`);
+  }
+});
+
+test("Kugou KRC word-level decoding, bilingual candidate matching, and Web/Native bilingual metadata parsing work cleanly", async () => {
+  const {
+    decodeKugouKrcBase64,
+    parseKugouKrc,
+    pickBestKugouCandidate,
+  } = await import("../src/providers.js");
+  const zlib = await import("node:zlib");
+
+  const sampleKrc = [
+    "[ti:Voodoo]",
+    "[ar:chisway、斯丹曼簇]",
+    "[total:191000]",
+    "[0,800]作词：chisway",
+    "[12400,2600]<0,500,0>Voo<500,600,0>doo <1100,450,0>魔<1550,550,0>咒",
+    "[16000,2200]<0,700,0>夜<700,700,0>色<1400,800,0>降临",
+  ].join("\n");
+
+  const compressed = zlib.deflateSync(Buffer.from(sampleKrc, "utf8"));
+  const xorKey = [64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105];
+  const out = Buffer.alloc(4 + compressed.length);
+  out.write("krc1", 0, "ascii");
+  for (let i = 0; i < compressed.length; i++) {
+    out[4 + i] = compressed[i] ^ xorKey[i % xorKey.length];
+  }
+
+  const decoded = await decodeKugouKrcBase64(out.toString("base64"));
+  assert.ok(decoded.includes("Voodoo"), "decodes XOR + zlib krc1 payload cleanly");
+
+  const parsed = parseKugouKrc(decoded, { trackName: "Voodoo", artistName: "chisway", duration: 191 });
+  assert.ok(parsed, "parseKugouKrc returns structured object");
+  assert.equal(parsed.hasWordTiming, true, "KRC payload enables exact word timing");
+  assert.equal(parsed.synced.length, 2, "intro metadata line at 0ms is filtered out");
+  assert.equal(parsed.synced[0].t, 12.4, "first sung line timestamp matches 12.4s onset");
+  assert.equal(parsed.synced[0].exactWords, true);
+  assert.ok(parsed.synced[0].words.length >= 4);
+
+  const picked = pickBestKugouCandidate(
+    [
+      { hash: "h_remix", songname: "Voodoo (DJ Remix)", singername: "DJ Demo", duration: 220 },
+      { hash: "h_real", songname: "Voodoo", singername: "chisway、斯丹曼簇", duration: 191 },
+    ],
+    "Voodoo (feat. 斯丹曼簇)",
+    "chisway",
+    191,
+    ["chisway", "斯丹曼簇"]
+  );
+  assert.equal(picked && picked.hash, "h_real", "picks original bilingual duet over remix");
+
+  for (const path of rendererPaths) {
+    const source = load(path);
+    const metaSlice = between(source, "  function cleanLyricsMeta(t) {", "\n  function pickBestBrowserLyricsHit(");
+    const sb = {
+      artistName: (t) => String((t && t.artist) || ""),
+    };
+    runInNewContext(metaSlice, sb);
+    const cleaned = sb.cleanLyricsMeta({ title: "Voodoo (feat. 斯丹曼簇)", artist: "chisway" });
+    assert.equal(cleaned.cleanTitle, "Voodoo", `${path}: strips feat. suffix from bilingual title`);
+    assert.equal(cleaned.cleanArtist, "chisway", `${path}: preserves primary artist`);
+    assert.ok(cleaned.allArtists.includes("斯丹曼簇"), `${path}: extracts CJK featured artist`);
+  }
+});
+
+test("Web-only CSS hides modal/sheet scrollbars without touching Native bundles", () => {
+  const webCss = load("public/styles.css");
+  const androidCss = load("native-shell/android/public/styles.css");
+  const iosCss = load("native-shell/ios/public/styles.css");
+
+  assert.ok(webCss.includes('html:not([data-native="1"]) #modal .modal-card,\nhtml:not([data-native="1"]) .modal.sheet .modal-card,\nhtml:not([data-native="1"]) .modal-card,\nhtml:not([data-native="1"]) #modalBody,\nhtml:not([data-native="1"]) .sheet-list,\nhtml:not([data-native="1"]) .track-opt-menu {\n  scrollbar-width: none;'), "Web hides sheet/modal scrollbars");
+  assert.ok(webCss.includes('html:not([data-native="1"]) .track-opt-menu::-webkit-scrollbar {\n  display: none;\n  width: 0;\n  height: 0;\n}'), "Web hides webkit scrollbar track & arrows");
+  assert.equal(androidCss.includes(".track-opt-menu::-webkit-scrollbar"), false, "Android CSS remains unaffected");
+  assert.equal(iosCss.includes(".track-opt-menu::-webkit-scrollbar"), false, "iOS CSS remains unaffected");
+});
+
+test("Viral & Made for you shelves stay strictly disjoint, reject >7m compilations, rotate weekly, and personalize by country & habits across Web, Android, and iOS", async () => {
+  const {
+    isCleanViralTrack,
+    isCleanForYouTrackForCountry,
+    buildPersonalizedViralPlaylists,
+    buildPersonalizedForYouPlaylists,
+    canonSongSig,
+  } = await import("../src/aggregate.js");
+
+  // 1. Junk/duration gate checks
+  assert.equal(isCleanViralTrack({ title: "Top 10 Viral Songs 2025", artist: "Hits", duration: 920 }, "US"), false, "rejects Top 10 / 15-min compilation");
+  assert.equal(isCleanViralTrack({ title: "Midnight Megamix 2026", artist: "DJ", duration: 600 }, "US"), false, "rejects 10-min megamix");
+  assert.equal(isCleanViralTrack({ title: "Extended Anthem", artist: "Artist", duration: 480 }, "US"), false, "rejects >7m track from Viral");
+  assert.equal(isCleanViralTrack({ title: "Espresso", artist: "Sabrina Carpenter", duration: 175 }, "US"), true, "accepts crisp pop single");
+  assert.equal(isCleanForYouTrackForCountry({ title: "Aaj Ki Raat", artist: "Sachin-Jigar", duration: 228, _isCountryChart: true, _countryCode: "IN" }, "IN"), true, "accepts regional chart song for matching country");
+
+  // 2. Offline-safe buildPersonalizedViralPlaylists vs buildPersonalizedForYouPlaylists disjointness & weekly rotation
+  const sharedCharts = {
+    appleCharts: [
+      { id: "apple:ch1", source: "apple", title: "Country Hit One", artist: "Local Star", duration: 185, _isCountryChart: true, _liveChart: true, _countryCode: "JP", chartRank: 1 },
+      { id: "apple:ch2", source: "apple", title: "Country Hit Two", artist: "Tokyo Wave", duration: 192, _isCountryChart: true, _liveChart: true, _countryCode: "JP", chartRank: 2 },
+    ],
+    dzCharts: [
+      { id: "deezer:ch3", source: "deezer", title: "Global Chart Cut", artist: "Global Act", duration: 178, _liveChart: true, chartRank: 3 },
+    ],
+    audius: [],
+    underground: [],
+  };
+
+  // Provide targetMood/targetTaste unmatched dummy value? Wait — buildPersonalizedViralPlaylists still builds all 10 cards from curated + sharedCharts without external HTTP if targetTaste="__none__" skips external searches
+  const viralExcludeSigs = new Set();
+  const fyRes = await buildPersonalizedForYouPlaylists({
+    gl: "JP",
+    week: "2026-11-30",
+    genres: ["pop", "indie"],
+    artists: ["Tokyo Wave"],
+    targetMood: "__skip_live__",
+    sharedCharts,
+    excludeSigs: viralExcludeSigs,
+  });
+  const fySigs = new Set();
+  assert.equal(fyRes.length, 10, "Made for you returns 10 distinct mood cards");
+  for (const pl of fyRes) {
+    assert.ok(pl.tracks.length >= 10, `Made for you card ${pl.mood} populated`);
+    for (const tr of pl.tracks) {
+      const s = canonSongSig(tr);
+      assert.equal(fySigs.has(s), false, `Made for you avoids cross-card duplicates (${tr.title})`);
+      fySigs.add(s);
+    }
+  }
+
+  const viralW1 = await buildPersonalizedViralPlaylists({
+    gl: "JP",
+    week: "2026-11-30",
+    genres: ["dance"],
+    artists: ["Global Act"],
+    targetTaste: "__skip_live__",
+    sharedCharts,
+    excludeSigs: fySigs,
+  });
+  const viralW2 = await buildPersonalizedViralPlaylists({
+    gl: "JP",
+    week: "2026-12-07",
+    genres: ["dance"],
+    artists: ["Global Act"],
+    targetTaste: "__skip_live__",
+    sharedCharts,
+    excludeSigs: fySigs,
+  });
+
+  assert.equal(viralW1.playlists.length, 10, "Viral returns 10 distinct taste cards");
+  const viralSigs = new Set();
+  for (const pl of viralW1.playlists) {
+    assert.ok(pl.tracks.length >= 10, `Viral card ${pl.taste} populated`);
+    for (const tr of pl.tracks) {
+      assert.ok((Number(tr.duration) || 0) <= 420, `Viral track ${tr.title} <= 7 min`);
+      const s = canonSongSig(tr);
+      assert.equal(viralSigs.has(s), false, `Viral avoids duplicate across its 10 cards (${tr.title})`);
+      assert.equal(fySigs.has(s), false, `Viral stays 100% disjoint from Made for you (${tr.title})`);
+      viralSigs.add(s);
+    }
+  }
+  assert.notEqual(
+    viralW1.playlists[0].tracks.slice(0, 4).map((t) => t.title).join("|"),
+    viralW2.playlists[0].tracks.slice(0, 4).map((t) => t.title).join("|"),
+    "Viral rehydrates weekly with rotated top slots"
+  );
+
+  // 3. Renderer isolation checks across Web, Android, and iOS
+  for (const path of rendererPaths) {
+    const src = load(path);
+    const vList = between(src, "  function viralPlaylistList() {", "\n  function openViralPlaylist(");
+    assert.equal(vList.includes("forYouPlaylistList"), false, `${path}: viralPlaylistList never falls back to Made for you`);
+    assert.ok(src.includes("CLIENT_VIRAL_JUNK_RE"), `${path}: defines CLIENT_VIRAL_JUNK_RE`);
+    assert.ok(src.includes("async function loadViral("), `${path}: defines dedicated /api/viral loader`);
+    assert.ok(src.includes("function recordSeenPlaylistTracks("), `${path}: tracks weekly cooldown seen songs`);
+    assert.equal(src.includes("youtubeCharts.length >= 6 && !state.home.viralPlaylists"), false, `${path}: stops overwriting viralPlaylists with youtubeCharts`);
+  }
+});
+
+test("Song Details omits the 4 summary fact cards (Singer, Length, Released, From) while keeping controls and rich metadata across Web, Android, and iOS", () => {
+  for (const path of rendererPaths) {
+    const src = load(path);
+    const fn = between(src, "  function renderDetail() {", "\n  }\n");
+    assert.equal(fn.includes("detail-facts"), false, `${path}: renderDetail must omit .detail-facts container`);
+    assert.equal(fn.includes("detail-fact"), false, `${path}: renderDetail must omit .detail-fact cards`);
+    assert.equal(fn.includes('"Singer"'), false, `${path}: renderDetail must omit Singer fact card`);
+    assert.equal(fn.includes('"Length"'), false, `${path}: renderDetail must omit Length fact card`);
+    assert.equal(fn.includes('"Released"'), false, `${path}: renderDetail must omit Released fact card`);
+    assert.equal(fn.includes('"From"'), false, `${path}: renderDetail must omit From fact card`);
+    assert.ok(fn.includes('id="detailBack"'), `${path}: keeps Back button`);
+    assert.ok(fn.includes('id="detailArtist"'), `${path}: keeps clickable artist link/chip`);
+    assert.ok(fn.includes('class="detail-blurb"'), `${path}: keeps detail blurb`);
+    assert.ok(fn.includes('id="detailPlay"'), `${path}: keeps Play button`);
+    assert.ok(fn.includes('id="detailLike"'), `${path}: keeps Like button`);
+    assert.ok(fn.includes('id="detailRichSection"'), `${path}: keeps #detailRichSection`);
+  }
+});
+
+test("Lyrics synchronization accuracy fixes: backend version/duration filters plus Web, Android, and iOS clock smoothing & reconciliation", async () => {
+  const { isValidLyricsPlusCandidate } = await import("../src/providers.js");
+  assert.equal(
+    isValidLyricsPlusCandidate(
+      { metadata: { title: "Starboy (Mixed)", artist: "The Weeknd", album: "DJ Mix", duration: "1:35.500" } },
+      "Starboy",
+      "Starboy",
+      230,
+      [{ t: 1, text: "Look what you've done" }]
+    ).ok,
+    false,
+    "rejects DJ Mixed short teaser against full-length album track"
+  );
+  assert.equal(
+    isValidLyricsPlusCandidate(
+      { metadata: { title: "Starboy", artist: "The Weeknd", album: "Starboy", totalDuration: "1:35.000" } },
+      "Starboy",
+      "Starboy",
+      230,
+      [{ t: 1, text: "Look what you've done" }]
+    ).ok,
+    false,
+    "rejects short duration edit (>8s delta) against full-length album track"
+  );
+  const validGuard = isValidLyricsPlusCandidate(
+    { metadata: { title: "Starboy", artist: "The Weeknd", album: "Starboy", duration: "3:50.100" } },
+    "Starboy",
+    "Starboy",
+    230,
+    [{ t: 1, text: "Look what you've done" }]
+  );
+  assert.equal(validGuard.ok, true, "accepts accurate album-length LyricsPlus response");
+  assert.equal(validGuard.durationSec, 230, "parses mm:ss.ms duration cleanly");
+
+  for (const path of rendererPaths) {
+    const src = load(path);
+    assert.ok(src.includes("function smoothYtPosition("), `${path}: defines smoothYtPosition clock smoothing`);
+    assert.ok(src.includes("function anchorYtClock("), `${path}: defines anchorYtClock`);
+    assert.ok(src.includes("function getYtClockCtrl("), `${path}: uses adaptive phase-locked clock controller`);
+    assert.ok(src.includes("_audioTrackKey"), `${path}: guards against stale HTML5 audio.currentTime on track transitions`);
+    assert.ok(src.includes("getAutoAudioLatencyMs"), `${path}: compensates for DAC/Bluetooth audio output latency`);
+    assert.ok(src.includes("mvIntroOffsetMs"), `${path}: supports MV intro offset compensation`);
+    assert.ok(src.includes("function maybeReconcileLyricsWithActualDuration("), `${path}: reconciles lyrics when live playback duration differs`);
+    assert.ok(src.includes("getEffectiveUserOffsetMs"), `${path}: uses per-track calibrator offsets`);
+    assert.ok(src.includes('audio.addEventListener("ratechange"'), `${path}: resyncs lyrics on playback speed change`);
+    assert.equal(src.includes("(Number(p) || 0) + 0.22"), false, `${path}: eliminates hardcoded +0.22s early lyric offset`);
+  }
+
+  const { isKugouIntroMetadataLine } = await import("../src/providers.js");
+  assert.equal(isKugouIntroMetadataLine("Take On Me (MTV Unplugged) - A-Ha", 0, 0, "Take On Me", "a-ha"), true);
+  assert.equal(isKugouIntroMetadataLine("Thought You Were the One - Sparks the Rescue", 0, 0, "THOUGHT YOU WERE THE ONE", "Tommy Richman"), true);
+  assert.equal(isKugouIntroMetadataLine("All along the Western front", 30.57, 0, "Electric Feel", "MGMT"), false);
+});
+

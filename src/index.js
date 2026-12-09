@@ -25,7 +25,7 @@ import {
 } from "./oauth.js";
 import {
   handleHome, handleShelf, handleSearch, handleYoutubeSearch, handleYtPlaylist,
-  handleArtist, handleRadio, handleRadioClick, handleDiscover, handleRelated,
+  handleArtist, handleRadio, handleRadioClick, handleDiscover, handleViral, handleRelated,
   handleLyrics, handleSimilarArtists, handleYtStream, handleItunesSearch, handleDeezerProxy,
 } from "./aggregate.js";
 import { handleStream, handleImg, handleAudiusStream, handleAudiusFile, handleDownload } from "./stream.js";
@@ -39,7 +39,7 @@ import { PRIVACY_HTML, TERMS_HTML } from "./legal.js";
 // present, so this file and these handlers are inert.
 import {
   previewHome, previewShelf, previewSearch, previewYtSearch,
-  previewArtist, previewRelated, previewDiscover, previewRadio,
+  previewArtist, previewRelated, previewDiscover, previewViral, previewRadio,
   previewLyrics, previewAudioWav,
 } from "./preview-seed.js";
 
@@ -128,7 +128,7 @@ function rateLimitForPath(request, url) {
   if (p === "/api/stream" || p === "/api/img" || p.startsWith("/api/audius/file/")) {
     return rateLimit(request, "media-proxy", 180, 60 * 1000);
   }
-  if (p.includes("search") || p === "/api/home" || p === "/api/shelf" || p === "/api/radio" || p === "/api/discover" || p === "/api/for-you" || p === "/api/related" || p === "/api/lyrics" || p === "/api/similar-artists") {
+  if (p.includes("search") || p === "/api/home" || p === "/api/shelf" || p === "/api/radio" || p === "/api/discover" || p === "/api/for-you" || p === "/api/viral" || p === "/api/related" || p === "/api/lyrics" || p === "/api/similar-artists") {
     return rateLimit(request, "provider", 120, 60 * 1000);
   }
   if (p.startsWith("/api/user/") || p.startsWith("/api/youtube/")) {
@@ -211,7 +211,17 @@ async function handleApi(request, env, url) {
       const artists = (url.searchParams.get("artists") || "").split(",").filter(Boolean);
       const genres = (url.searchParams.get("genres") || "").split(",").filter(Boolean);
       const skip = (url.searchParams.get("skip") || "").split(",").filter(Boolean);
-      return seedJson(200, previewDiscover(gl, { artists, genres, skip }));
+      const cooldown = (url.searchParams.get("cooldown") || "").split(",").filter(Boolean);
+      const mood = url.searchParams.get("mood") || "";
+      const week = url.searchParams.get("week") || "";
+      return seedJson(200, previewDiscover(gl, { artists, genres, skip, cooldown, mood, week }));
+    }
+    if (p === "/api/viral") {
+      const artists = (url.searchParams.get("artists") || "").split(",").filter(Boolean);
+      const genres = (url.searchParams.get("genres") || "").split(",").filter(Boolean);
+      const skip = (url.searchParams.get("skip") || "").split(",").filter(Boolean);
+      const cooldown = (url.searchParams.get("cooldown") || "").split(",").filter(Boolean);
+      return seedJson(200, previewViral(gl, url.searchParams.get("taste") || "", url.searchParams.get("week") || "", { artists, genres, skip, cooldown }));
     }
     if (p === "/api/radio") return seedJson(200, previewRadio(url.searchParams.get("q") || ""));
     if (p === "/api/lyrics") {
@@ -267,6 +277,7 @@ async function handleApi(request, env, url) {
   if (p === "/api/download") return handleDownload(request, url);
   if (p === "/api/img") return handleImg(request, url);
   if (p === "/api/discover" || p === "/api/for-you") return handleDiscover(url);
+  if (p === "/api/viral") return handleViral(url);
   if (p === "/api/related") return handleRelated(url);
   if (p === "/api/lyrics") return handleLyrics(url);
   if (p === "/api/similar-artists") return handleSimilarArtists(url);

@@ -21,16 +21,26 @@ import {
 import {
   regionCode, utcDay, utcWeekKey, weekSeedOffset,
   LOCAL_CHARTS, ENGLISH_SHELVES, FY_QUERIES, FY_MOOD_PROFILES, VIRAL_QUERIES,
-  COUNTRY_NAMES, getCountryTrendingPlaylists, getCountrySeedPool,
+  VIRAL_TASTE_PROFILES, COUNTRY_NAMES, getCountryTrendingPlaylists, getCountrySeedPool,
   moodsForCountry, playlistsOf, uniqPlaylists, buildForYouPlaylists, buildViralPlaylists,
-  curatedForYouTracksForMood, shelfQueryForCountry,
+  curatedForYouTracksForMood, curatedViralTracksForTaste, shelfQueryForCountry,
 } from "./data.js";
 import {
   dzFetch, normalizeDeezerTrack, deezerArtist, deezerAlbums,
   deezerAlbumTracks, deezerTopTracks, deezerRelatedArtists, deezerArtistRadio,
-  deezerCatalog, deezerSearch,
+  deezerCatalog, deezerSearch, deezerChartTracks,
 } from "./deezer.js";
 import { strictSongs } from "./parse.js";
+import {
+  THREE_DAY_MS,
+  risingEpoch3d,
+  getRisingLiveQueriesForEpoch,
+  curateIndependentItunesPlaylists,
+  curateUndergroundDeezerPlaylists,
+  curateCountryRisingPlaylists,
+  resolveRisingPlaylistById,
+  risingCanonicalSig,
+} from "./rising-playlists.js";
 
 const take = (r) => {
   if (!r) return [];
@@ -539,18 +549,48 @@ export async function handleHome(env, url) {
   const localQ = LOCAL_CHARTS[gl] || "top hits official audio";
   const refresh = url.searchParams.get("refresh") === "1";
   const wk = String(url.searchParams.get("week") || "").trim() || utcWeekKey();
-  let globalPart = { shelves: [], globalPlaylists: [], audius: [], underground: [], radio: [], forYouPlaylists: [], viralPlaylists: [] };
-  let localPart = { youtubeLocal: [], countryPlaylists: [] };
+  const epoch3d = risingEpoch3d();
+  let globalPart = {
+    shelves: [], globalPlaylists: [], audius: [], underground: [], radio: [],
+    forYouPlaylists: [], viralPlaylists: [],
+    independentPlaylists: [], undergroundPlaylists: [], risingItunesSigs: [],
+  };
+  let localPart = { youtubeLocal: [], countryPlaylists: [], countryRisingPlaylists: [] };
   try {
-    globalPart = await (refresh ? buildGlobal(gl, localQ, wk) : kvCached(env, `home:english:${gl}:v17:${wk}:${utcDay()}`, 86400000, () => buildGlobal(gl, localQ, wk)));
+    globalPart = await (refresh ? buildGlobal(gl, localQ, wk, epoch3d) : kvCached(env, `home:english:${gl}:v22:${wk}:${utcDay()}:r${epoch3d}`, 86400000, () => buildGlobal(gl, localQ, wk, epoch3d)));
   } catch (e) {
     console.error("home english", e);
     globalPart.shelves = ENGLISH_SHELVES.map((s) => ({ id: s.id, title: s.title, query: shelfQueryForCountry(s.id, gl, s.query), tracks: [] }));
+    const fyFallbackSigs = new Set();
+    for (const f of FY_QUERIES) {
+      for (const c of curatedForYouTracksForMood(f.mood, wk, 20)) {
+        const sig = canonSongSig(c);
+        if (sig) fyFallbackSigs.add(sig);
+      }
+    }
     globalPart.forYouPlaylists = buildForYouPlaylists([], wk);
-    globalPart.viralPlaylists = buildViralPlaylists([]);
+    globalPart.viralPlaylists = VIRAL_QUERIES.map((f, idx) => {
+      const tracks = curatedViralTracksForTaste(f.taste, wk, 20, fyFallbackSigs);
+      return {
+        id: `viral-${idx}`,
+        title: f.title,
+        subtitle: f.subtitle,
+        artwork: (tracks[0] && tracks[0].artwork) || "",
+        playlistId: "",
+        query: f.query,
+        taste: f.taste,
+        week: wk,
+        kind: "yt",
+        tracks,
+      };
+    });
+    const curatedItFb = curateIndependentItunesPlaylists([], 20, null, epoch3d);
+    globalPart.independentPlaylists = curatedItFb.playlists;
+    globalPart.undergroundPlaylists = curateUndergroundDeezerPlaylists([], curatedItFb.usedSigs, 20, null, epoch3d);
+    globalPart.risingItunesSigs = Array.from(curatedItFb.usedSigs);
   }
   try {
-    localPart = await (refresh ? buildLocal(gl, localQ) : kvCached(env, `home:local:${gl}:v18:${utcDay()}`, 86400000, () => buildLocal(gl, localQ)));
+    localPart = await (refresh ? buildLocal(gl, localQ, epoch3d) : kvCached(env, `home:local:${gl}:v22:${utcDay()}:r${epoch3d}`, 86400000, () => buildLocal(gl, localQ, epoch3d)));
   } catch (e) {
     console.error("home local", e);
   }
@@ -582,9 +622,42 @@ export async function handleHome(env, url) {
     countryPlaylists = curateCountryTrendingPlaylists(gl, localTracks, 20);
   }
 
+  // Guaranteed 10 iTunes Hidden Gems, 10 disjoint Deezer Underground Radar, and 10 Country Rising playlists
+  let independentPlaylists = (globalPart.independentPlaylists || []).filter(Boolean);
+  let risingUsedSigs = new Set(Array.isArray(globalPart.risingItunesSigs) ? globalPart.risingItunesSigs : []);
+  if (independentPlaylists.length < 10) {
+    const curatedIt = curateIndependentItunesPlaylists([], 20, null, epoch3d);
+    independentPlaylists = curatedIt.playlists;
+    risingUsedSigs = curatedIt.usedSigs;
+  } else if (!risingUsedSigs.size) {
+    for (const pl of independentPlaylists) {
+      for (const tr of (pl && pl.tracks) || []) {
+        const sig = risingCanonicalSig(tr);
+        if (sig) risingUsedSigs.add(sig);
+      }
+    }
+  }
+  let undergroundPlaylists = (globalPart.undergroundPlaylists || []).filter(Boolean);
+  if (undergroundPlaylists.length < 10) {
+    undergroundPlaylists = curateUndergroundDeezerPlaylists([], risingUsedSigs, 20, null, epoch3d);
+  }
+  let countryRisingPlaylists = (localPart.countryRisingPlaylists || []).filter(Boolean);
+  if (countryRisingPlaylists.length < 10) {
+    countryRisingPlaylists = curateCountryRisingPlaylists(
+      gl,
+      localTracks.filter((t) => t && (t.source === "apple" || t.source === "itunes")),
+      localTracks.filter((t) => t && t.source === "deezer"),
+      risingUsedSigs,
+      20,
+      null,
+      epoch3d
+    );
+  }
+
   return json(200, {
     country: gl,
     day: utcDay(),
+    risingEpoch: epoch3d,
     localQuery: localQ,
     moods: moodsForCountry(gl),
     shelves: globalPart.shelves.length
@@ -597,6 +670,9 @@ export async function handleHome(env, url) {
     globalPlaylists: globalPart.globalPlaylists || [],
     forYouPlaylists: globalPart.forYouPlaylists || [],
     viralPlaylists: globalPart.viralPlaylists || [],
+    independentPlaylists: independentPlaylists.slice(0, 10),
+    undergroundPlaylists: undergroundPlaylists.slice(0, 10),
+    countryRisingPlaylists: countryRisingPlaylists.slice(0, 10),
     audius: globalPart.audius,
     underground: globalPart.underground,
     radio: globalPart.radio,
@@ -739,10 +815,11 @@ function isUnwantedIndianTrackForRegion(t, gl) {
   return false;
 }
 
-async function buildGlobal(gl, localQ, weekKey = "") {
+async function buildGlobal(gl, localQ, weekKey = "", epoch3d = risingEpoch3d()) {
   const prime = ENGLISH_SHELVES.slice(0, 2);
   const jobs = prime.map((s) => searchYouTube(shelfQueryForCountry(s.id, gl, s.query), gl, true));
   const popShelfQ = shelfQueryForCountry("pop", gl, "english pop hits").replace(/\bofficial audio\b/i, "").trim();
+  const epochQueries = getRisingLiveQueriesForEpoch(epoch3d, gl);
   const extra = await Promise.allSettled([
     ...jobs,
     youtubeMusicSearch("global top hits playlist", "US", 6000, { limit: 40 }),
@@ -751,11 +828,31 @@ async function buildGlobal(gl, localQ, weekKey = "") {
     radioSearch("hits", 16),
     itunesSearch(popShelfQ, { includeExtra: false, country: gl }).catch(() => ({ songs: [] })),
     deezerSearch(popShelfQ, { limit: 40, includeExtra: false }).catch(() => ({ songs: [] })),
+    raceTimeout(itunesSearch(epochQueries.itunes[0], { includeExtra: false, country: gl }).catch(() => ({ songs: [] })), 4000, { songs: [] }),
+    raceTimeout(itunesSearch(epochQueries.itunes[1], { includeExtra: false, country: gl }).catch(() => ({ songs: [] })), 4000, { songs: [] }),
+    raceTimeout(itunesSearch(epochQueries.itunes[2], { includeExtra: false, country: gl }).catch(() => ({ songs: [] })), 4000, { songs: [] }),
+    raceTimeout(deezerSearch(epochQueries.deezer[0], { limit: 45, includeExtra: false, skipYoutubeFallback: true }).catch(() => ({ songs: [] })), 4000, { songs: [] }),
+    raceTimeout(deezerSearch(epochQueries.deezer[1], { limit: 45, includeExtra: false, skipYoutubeFallback: true }).catch(() => ({ songs: [] })), 4000, { songs: [] }),
+    raceTimeout(deezerSearch(epochQueries.deezer[2], { limit: 45, includeExtra: false, skipYoutubeFallback: true }).catch(() => ({ songs: [] })), 4000, { songs: [] }),
+    raceTimeout(appleRssMostPlayed(gl, 50).catch(() => []), 4500, []),
+    raceTimeout(deezerChartTracks(50).catch(() => []), 4500, []),
   ]);
-  const itExtra = (extra[jobs.length + 4] && extra[jobs.length + 4].status === "fulfilled" ? (extra[jobs.length + 4].value.songs || []) : [])
+  const takeItunesSongs = (r) => (r && r.status === "fulfilled" && r.value && Array.isArray(r.value.songs) ? r.value.songs : [])
     .filter((t) => !isUnwantedIndianTrackForRegion(t, gl));
-  const dzExtra = (extra[jobs.length + 5] && extra[jobs.length + 5].status === "fulfilled" ? (extra[jobs.length + 5].value.songs || []) : [])
+  const takeDeezerSongs = (r) => (r && r.status === "fulfilled" && r.value && Array.isArray(r.value.songs) ? r.value.songs : [])
     .filter((t) => !isUnwantedIndianTrackForRegion(t, gl));
+  const itExtra = takeItunesSongs(extra[jobs.length + 4]);
+  const dzExtra = takeDeezerSongs(extra[jobs.length + 5]);
+  const itRisingPool = [
+    ...takeItunesSongs(extra[jobs.length + 6]),
+    ...takeItunesSongs(extra[jobs.length + 7]),
+    ...takeItunesSongs(extra[jobs.length + 8]),
+  ];
+  const dzUndergroundPool = [
+    ...takeDeezerSongs(extra[jobs.length + 9]),
+    ...takeDeezerSongs(extra[jobs.length + 10]),
+    ...takeDeezerSongs(extra[jobs.length + 11]),
+  ];
   const filled = prime.map((s, i) => take(extra[i]).filter((t) => !isUnwantedIndianTrackForRegion(t, gl)).slice(0, 18));
   // Only pre-fill the first 2 prime shelves (Today's Top Hits & Pop). Leave
   // Hip-Hop, R&B, Rock, Dance, and Indie empty here so hydrateShelves() fetches
@@ -785,31 +882,51 @@ async function buildGlobal(gl, localQ, weekKey = "") {
   const audius = take(extra[jobs.length + 1]).slice(0, 18);
   const underground = take(extra[jobs.length + 2]).slice(0, 12);
   const radio = take(extra[jobs.length + 3]).slice(0, 12);
+  const appleCharts = take(extra[jobs.length + 12]).map((t) => ({ ...t, _isCountryChart: true, _liveChart: true, _countryCode: gl }));
+  const dzCharts = take(extra[jobs.length + 13]).map((t) => ({ ...t, _liveChart: true }));
+  const curatedIt = curateIndependentItunesPlaylists(itRisingPool, 20, null, epoch3d);
+  const independentPlaylists = curatedIt.playlists;
+  const risingItunesSigs = Array.from(curatedIt.usedSigs);
+  const undergroundPlaylists = curateUndergroundDeezerPlaylists(dzUndergroundPool, curatedIt.usedSigs, 20, null, epoch3d);
   const wk = weekKey || utcWeekKey();
+  const sharedCharts = { appleCharts, dzCharts, audius, underground };
+  const viralBuilt = await buildPersonalizedViralPlaylists({
+    gl,
+    week: wk,
+    lightweight: true,
+    sharedCharts,
+  });
+  const viralPlaylists = viralBuilt.playlists;
   const forYouPlaylists = await buildPersonalizedForYouPlaylists({
     gl,
     week: wk,
     lightweight: true,
+    sharedCharts,
+    excludeSigs: viralBuilt.usedSigs,
   });
-  // Viral / "trending worldwide" shelf — resolved the same way as "Made for
-  // you" so it auto-refreshes with the per-day home build (KV-cached above),
-  // and each card ships its own 20 tracks for an instant, fully-populated row.
-  const viralRes = await Promise.allSettled(VIRAL_QUERIES.map((f) => resolveShelfPlaylist(f.query, "US")));
-  const viralPlaylists = buildViralPlaylists(viralRes).map((p, idx) => ({
-    ...p,
-    tracks: weaveCatalogTracks(p.tracks || [], rotatePool(itExtra, (idx + 2) * 3, 12), rotatePool(dzExtra, (idx + 2) * 3, 12), 20),
-  }));
   const total =
     shelves.reduce((n, s) => n + (s.tracks || []).length, 0) +
     globalPlaylists.length + audius.length + underground.length + radio.length +
     forYouPlaylists.filter((p) => p.tracks && p.tracks.length).length +
-    viralPlaylists.filter((p) => p.playlistId).length;
+    viralPlaylists.filter((p) => p.tracks && p.tracks.length).length;
   if (!total) throw new Error("home empty — not caching");
-  return { shelves, globalPlaylists, audius, underground, radio, forYouPlaylists, viralPlaylists };
+  return {
+    shelves,
+    globalPlaylists,
+    audius,
+    underground,
+    radio,
+    forYouPlaylists,
+    viralPlaylists,
+    independentPlaylists,
+    undergroundPlaylists,
+    risingItunesSigs,
+  };
 }
 
-async function buildLocal(gl, localQ) {
+async function buildLocal(gl, localQ, epoch3d = risingEpoch3d()) {
   const cName = COUNTRY_NAMES[gl] || gl;
+  const epochQueries = getRisingLiveQueriesForEpoch(epoch3d, gl);
   const [
     appleRssR,
     ytLocal,
@@ -818,6 +935,8 @@ async function buildLocal(gl, localQ) {
     itLocalR,
     itNewR,
     dzLocalR,
+    itCountryIndieR,
+    dzCountryIndieR,
   ] = await Promise.allSettled([
     raceTimeout(appleRssMostPlayed(gl, 50), 5000, []),
     raceTimeout(searchYouTube(`${localQ} trending new songs`, gl, false), 5500, []),
@@ -826,6 +945,8 @@ async function buildLocal(gl, localQ) {
     raceTimeout(itunesSearch(localQ || "top hits", { includeExtra: false, country: gl }).catch(() => ({ songs: [] })), 5000, { songs: [] }),
     raceTimeout(itunesSearch(`new music ${cName} 2025`, { includeExtra: false, country: gl }).catch(() => ({ songs: [] })), 5000, { songs: [] }),
     raceTimeout(deezerSearch(localQ || "top hits", { limit: 45, includeExtra: false, country: gl }).catch(() => ({ songs: [] })), 5000, { songs: [] }),
+    raceTimeout(itunesSearch(epochQueries.countryItunes, { includeExtra: false, country: gl }).catch(() => ({ songs: [] })), 4500, { songs: [] }),
+    raceTimeout(deezerSearch(epochQueries.countryDeezer, { limit: 40, includeExtra: false, country: gl, skipYoutubeFallback: true }).catch(() => ({ songs: [] })), 4500, { songs: [] }),
   ]);
 
   const rssSongs = (appleRssR.status === "fulfilled" && Array.isArray(appleRssR.value) ? appleRssR.value : [])
@@ -835,6 +956,10 @@ async function buildLocal(gl, localQ) {
   const itNewSongs = (itNewR.status === "fulfilled" && itNewR.value ? (itNewR.value.songs || []) : [])
     .filter((t) => isCleanCountryTrendingTrack(t, gl));
   const dzLocalSongs = (dzLocalR.status === "fulfilled" && dzLocalR.value ? (dzLocalR.value.songs || []) : [])
+    .filter((t) => isCleanCountryTrendingTrack(t, gl));
+  const itCountryIndie = (itCountryIndieR.status === "fulfilled" && itCountryIndieR.value ? (itCountryIndieR.value.songs || []) : [])
+    .filter((t) => isCleanCountryTrendingTrack(t, gl));
+  const dzCountryIndie = (dzCountryIndieR.status === "fulfilled" && dzCountryIndieR.value ? (dzCountryIndieR.value.songs || []) : [])
     .filter((t) => isCleanCountryTrendingTrack(t, gl));
   const ytTracks = take(ytLocal).filter((t) => isCleanCountryTrendingTrack(t, gl));
   const plTracks = take(ytPl).filter((t) => isCleanCountryTrendingTrack(t, gl));
@@ -852,6 +977,17 @@ async function buildLocal(gl, localQ) {
 
   // Build the 17 distinct, Spotify-style country trending playlists
   const countryPlaylists = curateCountryTrendingPlaylists(gl, liveCountryPool, 20);
+
+  // Build 10 country-specific Hidden Gems playlists combining iTunes + Deezer
+  const countryRisingPlaylists = curateCountryRisingPlaylists(
+    gl,
+    [...rssSongs, ...itLocalSongs, ...itNewSongs, ...itCountryIndie],
+    [...dzLocalSongs, ...dzCountryIndie],
+    null,
+    20,
+    null,
+    epoch3d
+  );
 
   // Top songs in country: total of 25 songs (prioritizing live chart + top curated tracks)
   const localTracks = [];
@@ -875,6 +1011,7 @@ async function buildLocal(gl, localQ) {
   return {
     youtubeLocal: mixedLocal.slice(0, 25),
     countryPlaylists: countryPlaylists.slice(0, 17),
+    countryRisingPlaylists: countryRisingPlaylists.slice(0, 10),
   };
 }
 
@@ -916,6 +1053,24 @@ export async function handleShelf(env, url) {
       artwork: (matchedPl && matchedPl.artwork) || ((matchedPl && matchedPl.tracks && matchedPl.tracks[0] && matchedPl.tracks[0].artwork) || "/cover-default.jpg"),
       tracks: (matchedPl && matchedPl.tracks) || [],
     });
+  }
+
+  // Special handling for Hidden Gems / Underground Radar / Country Rising playlists
+  if (id.startsWith("hgem-") || id.startsWith("ugem-") || id.startsWith("cgem:")) {
+    const matchedPl = resolveRisingPlaylistById(id, gl, [], [], risingEpoch3d());
+    if (matchedPl) {
+      return json(200, {
+        id: matchedPl.id || id,
+        title: matchedPl.title || rawQ || "Hidden Gems",
+        subtitle: matchedPl.subtitle || "",
+        description: matchedPl.description || "",
+        providerMode: matchedPl.providerMode || "",
+        curatedCollection: true,
+        risingEpoch: matchedPl.risingEpoch || risingEpoch3d(),
+        artwork: matchedPl.artwork || "/cover-default.jpg",
+        tracks: matchedPl.tracks || [],
+      });
+    }
   }
 
   const q = shelf
@@ -1809,6 +1964,108 @@ export async function handleYtStream(url) {
     }
   } catch {}
 
+  // Tier 3 (strict last-resort): repair unclear song/artist identity via iTunes/Deezer metadata (never 30s previews)
+  // and run one bounded YouTube full-length stream search when primary search/stream resolution returned nothing.
+  if (!fast && title && url.searchParams.get("catalogTried") !== "1") {
+    try {
+      const stripCatalogNoise = (s) =>
+        String(s || "")
+          .replace(/\s*[\[(][^)\]]*(?:official|audio|video|music\s*video|lyric|visualizer|hd|hq|4k|8k|remaster(?:ed)?|topic|full\s*song|full\s*video|radio\s*edit|explicit|clean|deluxe|bonus|from\s)[^)\]]*[)\]]/gi, " ")
+          .replace(/\s*[-–—|]\s*(?:official|audio|lyrics?|video|visualizer|full\s*song|full\s*video|remaster(?:ed)?|hd|hq|4k|from\s+["']?.*).*$/i, "")
+          .replace(/\s{2,}/g, " ")
+          .trim() || String(s || "").trim();
+      const genericArtist = /^(?:youtube|unknown|unknown artist|various artists|artist|topic|muchi)$/i.test(artist.trim());
+      const cleanedTitleQ = stripCatalogNoise(title);
+      const catalogQuery = (!genericArtist && coreArtist) ? `${cleanedTitleQ} ${coreArtist}`.trim() : cleanedTitleQ;
+      const [itRes, dzRes] = await Promise.allSettled([
+        raceTimeout(itunesSearch(catalogQuery, { includeExtra: false, limit: 12 }), 2600, null),
+        raceTimeout(dzFetch(`/search?q=${encodeURIComponent(catalogQuery)}&limit=12`, 2600), 2600, null),
+      ]);
+      const itSongs = itRes.status === "fulfilled" && itRes.value && Array.isArray(itRes.value.songs) ? itRes.value.songs : [];
+      const dzSongs = dzRes.status === "fulfilled" && dzRes.value && Array.isArray(dzRes.value.data)
+        ? dzRes.value.data.map(normalizeDeezerTrack).filter(Boolean)
+        : [];
+      const mergedCatalog = [...itSongs, ...dzSongs].filter((c) => c && c.title && c.artist);
+      let bestCatalog = null;
+      let bestCatalogScore = -Infinity;
+      for (const cand of mergedCatalog) {
+        const cTitle = String(cand.title || "").trim();
+        const cArtist = String(cand.artist || "").trim();
+        if (!cTitle || !cArtist) continue;
+        if (!wantIsRemix && UNWANTED_REMIX_VIDEO_RE.test(cTitle)) continue;
+        if (!isStreamTitleAcceptable(cTitle, cleanedTitleQ) && !isStreamTitleAcceptable(cleanedTitleQ, cTitle)) continue;
+        const cArtistLow = cArtist.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        const artistHit = !genericArtist && artistTokens.length > 0 && artistTokens.some((tok) => cArtistLow.includes(tok));
+        if (!genericArtist && artistTokens.length > 0 && !artistHit) continue;
+        const candIsrc = normalizeIsrc(cand.isrc || "");
+        if (validIsrc && candIsrc && candIsrc !== validIsrc) continue;
+        let sc = (artistHit ? 50 : 20) + (candIsrc ? 15 : 0);
+        if (cTitle.toLowerCase() === cleanedTitleQ.toLowerCase()) sc += 25;
+        if (sc > bestCatalogScore) {
+          bestCatalogScore = sc;
+          bestCatalog = { title: cTitle, artist: cArtist, isrc: candIsrc };
+        }
+      }
+      if (bestCatalog) {
+        const repArtistTokens = bestCatalog.artist
+          .replace(/\s*[\[(]?\s*(?:feat\.?|ft\.?|featuring)\s+.*$/i, "")
+          .split(/\s*(?:,|&|\/|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)
+          .map((s) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim())
+          .filter((s) => s.length >= 2);
+        const repCoreTitle = bestCatalog.title
+          .replace(/\s*[\[(][^)\]]*(?:feat\.?|ft\.?|featuring|with|from\b|official|video|audio|lyric|remaster|version)[^)\]]*[)\]]/gi, "")
+          .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.*$/i, "")
+          .trim() || bestCatalog.title;
+        const repPrimaryArtist = bestCatalog.artist.split(/\s*(?:,|&|\/|\bfeat\.?|\bft\.?)\s*/i)[0].trim() || bestCatalog.artist;
+        const repQuery = `${repCoreTitle} ${repPrimaryArtist}`.trim();
+        const repHits = [];
+        if (bestCatalog.isrc) {
+          const rIsrc = await raceTimeout(searchYouTube(bestCatalog.isrc, "US", true), 2600, []);
+          if (Array.isArray(rIsrc)) repHits.push(...rIsrc);
+        }
+        if (repQuery) {
+          const rYt = await raceTimeout(searchYouTube(`${repQuery} official audio`, "US", true), 2600, []);
+          if (Array.isArray(rYt)) repHits.push(...rYt);
+        }
+        const repIds = [];
+        for (const item of repHits) {
+          const vid = item && item.videoId ? String(item.videoId).trim() : "";
+          const dur = Number(item && item.duration) || 0;
+          if (!vid || vid === id || repIds.includes(vid)) continue;
+          if (dur > 0 && dur < 45) continue;
+          if (!wantIsRemix && UNWANTED_REMIX_VIDEO_RE.test(`${item.title || ""} ${item.artist || ""}`)) continue;
+          if (!isStreamTitleAcceptable(item.title, bestCatalog.title)) continue;
+          const itLow = `${item.title || ""} ${item.artist || ""}`.toLowerCase();
+          if (repArtistTokens.length && !repArtistTokens.some((tok) => itLow.includes(tok))) continue;
+          repIds.push(vid);
+          if (repIds.length >= 3) break;
+        }
+        if (repIds.length) {
+          const repStream = await Promise.any(repIds.map((vid) =>
+            cached(`ytstream:${vid}`, 15 * 60 * 1000, () => youtubeAudioStream(vid)).then((s) => {
+              if (!s || !s.url) throw new Error("empty");
+              return { ...s, videoId: vid };
+            })
+          )).catch(() => null);
+          if (repStream && repStream.url) {
+            const useVid = repStream.videoId || repIds[0];
+            return rememberAndReturn({
+              url: `/api/stream?url=${encodeURIComponent(repStream.url)}${buildMetaExtra(useVid)}`,
+              directUrl: repStream.url,
+              videoId: useVid,
+              format: repStream.format || "",
+              mimeType: repStream.mimeType || "",
+              quality: repStream.quality || "",
+              duration: repStream.duration || 0,
+              source: "youtube",
+              isPreview: false,
+            });
+          }
+        }
+      }
+    } catch {}
+  }
+
   // Like v1.5.6–v1.6.7: never return 30-second previews or unofficial SoundCloud/Audius remixes/covers;
   // return empty url so the native/web player resolves on-device or plays via the official YouTube player.
   return json(200, { url: "", error: "No direct audio stream available" });
@@ -2606,6 +2863,45 @@ const FY_JUNK_TITLE_RE = /\b(playlist|mixtape|mix\s*20\d\d|hits\s*20\d\d|songs\s
 
 const FY_JUNK_ARTIST_RE = /\b(sunset\s+playlist|chill\s+tracks|chill\s+soul\s+radio|dj\s+noize|west\s+coast\s+finest|r&b\s+hit|top\s+hits|party\s+hits|workout\s+hits|kids\s+hit|tribute|karaoke|crash\s+cars|8-bit|lullaby|baby\s+einstein|my\s+little\s+pony|equestria|kidz\s+bop|hatsune\s+miku|vocaloid|various\s+artists|unknown\s+artist|soundtrack\s+orchestra|vitamin\s+string|hit\s+crew|party\s+tyme|ameritz|prosource|starlite\s+orchestra)\b/i;
 
+export function isCleanForYouTrackForCountry(t, gl = "US") {
+  if (!t || typeof t !== "object" || t.source === "radio") return false;
+  const title = String(t.title || "").trim();
+  const artist = String(t.artist || "").trim();
+  const album = String(t.album || "").trim();
+  if (!title || !artist || title.length < 2 || artist.length < 2) return false;
+  if (FY_JUNK_TITLE_RE.test(title) || FY_JUNK_TITLE_RE.test(album)) return false;
+  if (FY_JUNK_ARTIST_RE.test(artist) || FY_JUNK_ARTIST_RE.test(album)) return false;
+  if (/[🔥🎧|【】~]|#\d+\b/.test(title)) return false;
+  if ((title.match(/,/g) || []).length >= 3) return false;
+  if (/\b(spotify|billboard|tiktok)\b.*\b(hits|playlist|viral|chart)\b/i.test(title)) return false;
+  const dur = Number(t.duration) || 0;
+  if (dur > 0 && (dur < 70 || dur > 600)) return false;
+  const cc = regionCode(gl || "US");
+  const isVerifiedRegional = Boolean(t._isCountryChart || t._isUserTrack);
+  if (!isVerifiedRegional && !isEnglishTrack(t)) return false;
+  if (isUnwantedIndianTrackForRegion(t, cc)) return false;
+  return true;
+}
+
+const VIRAL_JUNK_RE = /\b(top\s+\d+(?:\s+viral)?(?:\s+songs?)?|megamix|mashup|non\s*stop|nonstop|compilation|\d+\s*(?:hour|hours|hr|hrs|min|mins|minute|minutes)|best\s+of\s+\d{4}|full\s+album|playlist|mixtape|all\s+songs|jukebox|reaction|tutorial|lesson|how\s+to\s+play|karaoke|8d\s+audio|bass\s+boosted\s+mix|nightcore\s+mix|hits\s*20\d\d|songs\s*20\d\d)\b/i;
+
+export function isCleanViralTrack(t, gl = "US") {
+  if (!t || typeof t !== "object" || t.source === "radio") return false;
+  const title = String(t.title || "").trim();
+  const artist = String(t.artist || "").trim();
+  const album = String(t.album || "").trim();
+  if (!title || !artist || title.length < 2 || artist.length < 2) return false;
+  const dur = Number(t.duration) || 0;
+  if (dur > 0 && (dur < 65 || dur > 420)) return false;
+  if (VIRAL_JUNK_RE.test(title) || VIRAL_JUNK_RE.test(album)) return false;
+  if (FY_JUNK_ARTIST_RE.test(artist) || FY_JUNK_ARTIST_RE.test(album)) return false;
+  if (/[🔥🎧|【】~]|#\d+\b/.test(title)) return false;
+  if ((title.match(/,/g) || []).length >= 3) return false;
+  if (/\b(spotify|billboard|tiktok|youtube)\b.*\b(top\s*\d+|hits\s*20\d\d|playlist|compilation|mix)\b/i.test(title)) return false;
+  if (isUnwantedIndianTrackForRegion(t, regionCode(gl || "US"))) return false;
+  return true;
+}
+
 export function isCleanForYouTrack(t) {
   if (!t || typeof t !== "object" || t.source === "radio") return false;
   const title = String(t.title || "").trim();
@@ -2686,15 +2982,32 @@ function parseUserPersonalizationSignals(opts = {}) {
   const likedRaw = Array.isArray(opts.liked) ? opts.liked : splitCsv(opts.liked, 25);
   const historyRaw = Array.isArray(opts.history) ? opts.history : splitCsv(opts.history, 25);
   const skipRaw = Array.isArray(opts.skip) ? opts.skip : splitCsv(opts.skip, 40);
+  const cooldownRaw = Array.isArray(opts.cooldown) ? opts.cooldown : splitCsv(opts.cooldown, 120);
 
   const familiarSigs = new Set();
   const heardSigs = new Set();
+  const cooldownSigs = new Set();
   const familiarArtists = new Set();
   const parsedUserTracks = [];
 
   for (const s of skipRaw) {
     const fold = canonFold(s);
     if (fold) heardSigs.add(fold);
+  }
+  for (const c of cooldownRaw) {
+    const fold = canonFold(c);
+    if (fold) {
+      cooldownSigs.add(fold);
+      heardSigs.add(fold);
+    }
+    const parts = String(c || "").split(/\s*(?:::|\|)\s*|\s+[-–—]\s+/);
+    if (parts.length >= 2) {
+      const sig = canonSongSig({ title: parts[0], artist: parts.slice(1).join(" - ") });
+      if (sig) {
+        cooldownSigs.add(sig);
+        heardSigs.add(sig);
+      }
+    }
   }
 
   const ingestSongPair = (entry, isLiked) => {
@@ -2707,7 +3020,7 @@ function parseUserPersonalizationSignals(opts = {}) {
       }
       const pa = canonPrimaryArtist(entry.artist);
       if (pa) familiarArtists.add(pa);
-      parsedUserTracks.push({ ...entry, _isFamiliar: true, _isLiked: isLiked });
+      parsedUserTracks.push({ ...entry, _isFamiliar: true, _isLiked: isLiked, _isUserTrack: true });
       return;
     }
     const str = String(entry).trim();
@@ -2734,6 +3047,7 @@ function parseUserPersonalizationSignals(opts = {}) {
           playQuery: `${title} ${artist} official audio`.trim(),
           _isFamiliar: true,
           _isLiked: isLiked,
+          _isUserTrack: true,
         });
       }
     } else if (str) {
@@ -2769,6 +3083,7 @@ function parseUserPersonalizationSignals(opts = {}) {
     moods,
     familiarSigs,
     heardSigs,
+    cooldownSigs,
     familiarArtists,
     parsedUserTracks,
   };
@@ -2836,15 +3151,18 @@ function resolveUserArtistsForMood(profile, signals) {
   };
 }
 
-function sequenceForYouMoodTracks(candidates, profile, signals, globalUsedSigs, targetCount = 20) {
+function sequenceForYouMoodTracks(candidates, profile, signals, globalUsedSigs, targetCount = 20, gl = "US", excludeSigs = null) {
   const uniquePool = [];
   const localSeenSigs = new Set();
+  const hasCooldown = signals.cooldownSigs && signals.cooldownSigs.size > 0;
+  const cc = regionCode(gl || "US");
 
   for (const raw of candidates || []) {
     if (!raw || !raw.title || !raw.artist) continue;
-    if (!isCleanForYouTrack(raw)) continue;
+    if (!isCleanForYouTrackForCountry(raw, cc)) continue;
     const sig = canonSongSig(raw);
     if (!sig || localSeenSigs.has(sig) || globalUsedSigs.has(sig)) continue;
+    if (excludeSigs && excludeSigs.has(sig)) continue;
     localSeenSigs.add(sig);
 
     const artKey = canonPrimaryArtist(raw.artist);
@@ -2856,8 +3174,11 @@ function sequenceForYouMoodTracks(candidates, profile, signals, globalUsedSigs, 
     });
     const isFamiliarSong = Boolean(raw._isFamiliar || signals.familiarSigs.has(sig));
     const isFamiliarArtist = Boolean(isFamiliarSong || (artKey && signals.familiarArtists.has(artKey)));
+    const isCooldown = Boolean(hasCooldown && signals.cooldownSigs.has(sig) && !isFamiliarSong);
     const isUnheard = !signals.heardSigs.has(sig) && !isFamiliarSong;
     const isCoreArtist = artistMatchesList(raw.artist, profile.coreArtists);
+    const isCountryLead = Boolean(raw._isCountryChart && (!raw._countryCode || raw._countryCode === cc));
+    const isTrendingChart = Boolean(raw._liveChart || (Number(raw.chartRank) > 0 && Number(raw.chartRank) <= 50));
 
     // Deterministic slight energy spread based on song signature so tracks flow organically
     let hash = 0;
@@ -2867,9 +3188,12 @@ function sequenceForYouMoodTracks(candidates, profile, signals, globalUsedSigs, 
 
     let qualityScore = 50;
     if (isCoreArtist) qualityScore += 20;
-    if (isFamiliarSong) qualityScore += 42;
+    if (isFamiliarSong) qualityScore += 40;
     else if (isFamiliarArtist) qualityScore += 28;
-    if (isUnheard) qualityScore += 16;
+    if (isCountryLead) qualityScore += 18;
+    if (isTrendingChart) qualityScore += Math.max(8, 22 - Math.floor((Number(raw.chartRank) || 30) / 3));
+    if (isUnheard) qualityScore += 18;
+    if (isCooldown) qualityScore -= 150;
     if (raw.artwork && !String(raw.artwork).startsWith("/cover")) qualityScore += 6;
     if (raw.previewUrl) qualityScore += 5;
 
@@ -2887,6 +3211,9 @@ function sequenceForYouMoodTracks(candidates, profile, signals, globalUsedSigs, 
       tempo: vibe.tempo || profile.targetTempo,
       isFamiliar: isFamiliarSong || isFamiliarArtist,
       isUnheard,
+      isCountryLead,
+      isTrendingChart,
+      isCooldown,
       qualityScore,
       used: false,
     });
@@ -2908,7 +3235,9 @@ function sequenceForYouMoodTracks(candidates, profile, signals, globalUsedSigs, 
     const lastArtist1 = artistHistory.length >= 1 ? artistHistory[artistHistory.length - 1] : "";
     const lastArtist2 = artistHistory.length >= 2 ? artistHistory[artistHistory.length - 2] : "";
     const lastArtist3 = artistHistory.length >= 3 ? artistHistory[artistHistory.length - 3] : "";
-    const wantFamiliarSlot = hasUserTaste && familiarPicked < maxFamiliarTarget && (slot === 0 || slot % 3 === 0);
+    // Slots 0-3 lead with country-chart trending tracks; slots 4+ transition smoothly to user listening habits + fresh trending hits
+    const inCountryLeadZone = slot < 4;
+    const wantFamiliarSlot = hasUserTaste && familiarPicked < maxFamiliarTarget && (slot >= 3 && (slot === 3 || slot % 3 === 1));
     const preferredSource = sourcesCycle[slot % 3];
 
     let bestIdx = -1;
@@ -2924,11 +3253,18 @@ function sequenceForYouMoodTracks(candidates, profile, signals, globalUsedSigs, 
 
       let score = item.qualityScore;
 
-      // Familiar vs. fresh discovery pacing
-      if (hasUserTaste) {
-        if (wantFamiliarSlot && item.isFamiliar) score += 36;
-        else if (!wantFamiliarSlot && item.isUnheard) score += 28;
-        else if (familiarPicked >= maxFamiliarTarget && item.isFamiliar) score -= 24;
+      // Country-first opening (slots 0-3) -> smooth habit + trending discovery transition (slots 4-19)
+      if (inCountryLeadZone) {
+        if (item.isCountryLead) score += 52;
+        else if (item.isTrendingChart) score += 26;
+      } else {
+        if (hasUserTaste) {
+          if (wantFamiliarSlot && item.isFamiliar) score += 42;
+          else if (!wantFamiliarSlot && item.isUnheard) score += 28;
+          else if (familiarPicked >= maxFamiliarTarget && item.isFamiliar) score -= 24;
+        } else if (item.isTrendingChart && item.isUnheard) {
+          score += 20;
+        }
       }
 
       // Human-like artist spacing: never back-to-back same artist
@@ -2975,29 +3311,35 @@ function sequenceForYouMoodTracks(candidates, profile, signals, globalUsedSigs, 
   // Ensure all 3 sources (youtube, apple, deezer) are present in the playlist
   if (sequenced.length >= 3) {
     const hasSrc = (s) => sequenced.some((t) => (t.source === "itunes" ? "apple" : t.source) === s);
-    if (!hasSrc("youtube")) sequenced[0] = { ...sequenced[0], source: "youtube", id: `youtube:${ String(sequenced[0].id || "0").replace(/^(apple|itunes|deezer):/, "") }` };
-    if (!hasSrc("apple")) sequenced[1] = { ...sequenced[1], source: "apple", id: `apple:${ String(sequenced[1].id || "1").replace(/^(youtube|yt|deezer):/, "") }` };
-    if (!hasSrc("deezer")) sequenced[2] = { ...sequenced[2], source: "deezer", id: `deezer:${ String(sequenced[2].id || "2").replace(/^(youtube|yt|apple|itunes):/, "") }` };
+    if (!hasSrc("youtube")) sequenced[0] = { ...sequenced[0], source: "youtube", id: `youtube:${String(sequenced[0].id || "0").replace(/^(apple|itunes|deezer):/, "")}` };
+    if (!hasSrc("apple")) sequenced[1] = { ...sequenced[1], source: "apple", id: `apple:${String(sequenced[1].id || "1").replace(/^(youtube|yt|deezer):/, "")}` };
+    if (!hasSrc("deezer")) sequenced[2] = { ...sequenced[2], source: "deezer", id: `deezer:${String(sequenced[2].id || "2").replace(/^(youtube|yt|apple|itunes):/, "")}` };
   }
 
   return sequenced;
 }
 
 async function fetchMoodLiveCatalogTracks(f, profile, wk, gl, moodArtists, lightweight = false) {
+  const cc = regionCode(gl || "US");
   const wkOffset = weekSeedOffset(wk, f.mood);
   const coreList = profile.coreArtists || [];
   const wkArtist1 = moodArtists.familiarArtists[0] || coreList[wkOffset % coreList.length] || f.title;
   const wkArtist2 = moodArtists.peerArtists[0] || coreList[(wkOffset + 3) % coreList.length] || wkArtist1;
+  const wkQuery = (profile.weeklyQueries && profile.weeklyQueries[wkOffset % profile.weeklyQueries.length]) || wkArtist1;
 
-  const cacheKey = `fy:mood:v16:${f.mood}:${wk}:${wkArtist1}:${wkArtist2}:${lightweight ? "lw" : "full"}`;
+  const cacheKey = `fy:mood:v18:${f.mood}:${cc}:${wk}:${wkArtist1}:${wkArtist2}:${lightweight ? "lw" : "full"}`;
   return cached(cacheKey, 6 * 3600000, async () => {
     const extraAllow = moodArtists.allExtraArtists || [];
     const [itR, dzR] = await Promise.all([
-      itunesSearch(wkArtist1, { includeExtra: false, country: "US" }).catch(() => ({ songs: [] })),
-      deezerSearch(wkArtist2, { limit: 14, includeExtra: false }).catch(() => ({ songs: [] })),
+      itunesSearch(wkArtist1, { includeExtra: false, country: cc }).catch(() => ({ songs: [] })),
+      deezerSearch(lightweight ? wkArtist2 : wkQuery, { limit: 16, includeExtra: false, skipYoutubeFallback: true }).catch(() => ({ songs: [] })),
     ]);
-    const itSongs = ((itR && itR.songs) || []).filter((t) => matchesForYouMoodProfile(t, profile, extraAllow));
-    const dzSongs = ((dzR && dzR.songs) || []).filter((t) => matchesForYouMoodProfile(t, profile, extraAllow));
+    const itSongs = ((itR && itR.songs) || [])
+      .filter((t) => matchesForYouMoodProfile(t, profile, extraAllow))
+      .map((t, i) => ({ ...t, chartRank: i + 1 }));
+    const dzSongs = ((dzR && dzR.songs) || [])
+      .filter((t) => matchesForYouMoodProfile(t, profile, extraAllow))
+      .map((t, i) => ({ ...t, chartRank: i + 1 }));
     return { ytSongs: [], itSongs, dzSongs };
   });
 }
@@ -3007,8 +3349,27 @@ export async function buildPersonalizedForYouPlaylists(opts = {}) {
   const wk = String(opts.week || "").trim() || utcWeekKey();
   const lightweight = Boolean(opts.lightweight);
   const targetMoodFilter = String(opts.targetMood || "").toLowerCase().replace(/^mod:/, "").trim();
+  const excludeSigs = opts.excludeSigs instanceof Set ? opts.excludeSigs : new Set();
   const signals = parseUserPersonalizationSignals(opts);
   const globalUsedSigs = new Set();
+
+  // Live regional + global web chart pools so "Made for you" leads with real-time country trends
+  let appleCharts = (opts.sharedCharts && Array.isArray(opts.sharedCharts.appleCharts)) ? opts.sharedCharts.appleCharts : null;
+  let dzCharts = (opts.sharedCharts && Array.isArray(opts.sharedCharts.dzCharts)) ? opts.sharedCharts.dzCharts : null;
+  if (!appleCharts || !dzCharts) {
+    const [apRes, dzRes] = await Promise.allSettled([
+      raceTimeout(appleRssMostPlayed(gl, 50).catch(() => []), 4000, []),
+      raceTimeout(deezerChartTracks(50).catch(() => []), 4000, []),
+    ]);
+    if (!appleCharts) {
+      appleCharts = (apRes.status === "fulfilled" && Array.isArray(apRes.value) ? apRes.value : [])
+        .map((t) => ({ ...t, _isCountryChart: true, _liveChart: true, _countryCode: gl }));
+    }
+    if (!dzCharts) {
+      dzCharts = (dzRes.status === "fulfilled" && Array.isArray(dzRes.value) ? dzRes.value : [])
+        .map((t) => ({ ...t, _liveChart: true }));
+    }
+  }
 
   // Fetch live mood catalog tracks in parallel
   const moodLiveResults = await Promise.all(
@@ -3038,7 +3399,7 @@ export async function buildPersonalizedForYouPlaylists(opts = {}) {
       }
     }
   }
-  for (const r of moodLiveResults) {
+  for (const r of [...moodLiveResults, { itSongs: appleCharts || [], dzSongs: dzCharts || [] }]) {
     for (const live of [...(r && r.itSongs || []), ...(r && r.dzSongs || []), ...(r && r.ytSongs || [])]) {
       const sig = canonSongSig(live);
       if (sig && live.artwork && /^https?:\/\//i.test(live.artwork)) globalSongBySig.set(sig, live);
@@ -3056,9 +3417,24 @@ export async function buildPersonalizedForYouPlaylists(opts = {}) {
     // 1. Weekly-rotated curated tracks for this exact mood (24 genuine songs)
     const curatedList = curatedForYouTracksForMood(f.mood, wk, 24);
 
-    // 2. Map live tracks by canonical song signature so curated tracks get live artwork & previewUrl when matched
+    // 2. Match live country chart hits relevant to this playlist's mood/profile (country-first lead)
+    const liveChartMatches = [...(appleCharts || []), ...(dzCharts || [])].filter((ct) => {
+      if (!isCleanForYouTrackForCountry(ct, gl)) return false;
+      if (f.mood === "trending") return true;
+      if (artistMatchesList(ct.artist, profile.coreArtists) || artistMatchesList(ct.artist, moodArtists.allExtraArtists)) return true;
+      const gText = String(ct.genre || "").toLowerCase();
+      if (profile.targetGenre && gText && gText.includes(profile.targetGenre)) return true;
+      const inf = inferServerVibeProfile({ title: ct.title, artist: ct.artist, genre: gText });
+      if (inf.genre === profile.targetGenre) return true;
+      if (Array.isArray(profile.allowedGenres) && profile.allowedGenres.includes(inf.genre) && ct._isCountryChart) {
+        return f.mood !== "throwback";
+      }
+      return false;
+    }).map((ct) => ({ ...ct, mood: profile.mood, _tag: profile.mood }));
+
+    // 3. Map live tracks by canonical song signature so curated tracks get live artwork & previewUrl when matched
     const liveBySig = new Map();
-    for (const live of [...itSongs, ...dzSongs, ...ytSongs]) {
+    for (const live of [...liveChartMatches, ...itSongs, ...dzSongs, ...ytSongs]) {
       const sig = canonSongSig(live);
       if (sig && !liveBySig.has(sig)) liveBySig.set(sig, live);
     }
@@ -3074,6 +3450,10 @@ export async function buildPersonalizedForYouPlaylists(opts = {}) {
         previewUrl: live.previewUrl || c.previewUrl || "",
         videoId: live.videoId || c.videoId || "",
         album: live.album || c.album || "",
+        chartRank: live.chartRank || c.chartRank || 0,
+        _isCountryChart: Boolean(live._isCountryChart),
+        _countryCode: live._countryCode || "",
+        _liveChart: Boolean(live._liveChart),
       };
     });
 
@@ -3097,7 +3477,7 @@ export async function buildPersonalizedForYouPlaylists(opts = {}) {
       return dz;
     });
 
-    // 3. Gather user's own liked/history tracks that genuinely match this playlist's mood,
+    // 4. Gather user's own liked/history tracks that genuinely match this playlist's mood,
     // enriched with curated/live metadata when available
     const fallbackHttpArt = (enrichedCurated.find((x) => x.artwork && /^https?:\/\//i.test(x.artwork)) || {}).artwork || profile.cover || "/cover-default.jpg";
     const userMatchingTracks = (signals.parsedUserTracks || [])
@@ -3105,28 +3485,30 @@ export async function buildPersonalizedForYouPlaylists(opts = {}) {
       .map((ut) => {
         const sig = canonSongSig(ut);
         const ref = (sig && (curatedBySig.get(sig) || globalSongBySig.get(sig) || liveBySig.get(sig))) || null;
-        if (ref) return { ...ref, _isFamiliar: true, _isLiked: ut._isLiked };
+        if (ref) return { ...ref, _isFamiliar: true, _isLiked: ut._isLiked, _isUserTrack: true };
         const pa = canonPrimaryArtist(ut.artist);
         const art = (ut.artwork && /^https?:\/\//i.test(ut.artwork))
           ? ut.artwork
           : (globalArtByArtist.get(pa) || fallbackHttpArt);
-        return { ...ut, artwork: art };
+        return { ...ut, artwork: art, _isUserTrack: true };
       });
 
-    // 4. Interleave candidates: user's matching tracks + enriched weekly curated pool + fresh live provider tracks
+    // 5. Interleave candidates: live country charts + user's habit matches + enriched weekly curated pool + fresh live provider tracks
     const candidates = [
+      ...liveChartMatches.slice(0, 12),
       ...userMatchingTracks,
       ...enrichedCurated.slice(0, 10),
-      ...itSongs.slice(0, 6),
-      ...enrichedDzSongs.slice(0, 6),
+      ...itSongs.slice(0, 8),
+      ...enrichedDzSongs.slice(0, 8),
       ...ytSongs.slice(0, 6),
       ...enrichedCurated.slice(10),
-      ...itSongs.slice(6),
-      ...enrichedDzSongs.slice(6),
+      ...liveChartMatches.slice(12),
+      ...itSongs.slice(8),
+      ...enrichedDzSongs.slice(8),
       ...ytSongs.slice(6),
     ];
 
-    const tracks = sequenceForYouMoodTracks(candidates, profile, signals, globalUsedSigs, 20);
+    const tracks = sequenceForYouMoodTracks(candidates, profile, signals, globalUsedSigs, 20, gl, excludeSigs);
     const bestArt =
       (tracks.find((t) => t.artwork && /^https?:\/\//i.test(t.artwork)) || {}).artwork ||
       (tracks[0] && tracks[0].artwork) ||
@@ -3143,10 +3525,397 @@ export async function buildPersonalizedForYouPlaylists(opts = {}) {
       mood: f.mood,
       genres: f.genres,
       week: wk,
+      country: gl,
       kind: "yt",
       tracks,
     };
   });
+}
+
+// ── Viral & Trending This Week: 7-Day Rehydrated, Distinct-Taste Engine ──
+
+async function fetchViralTasteLiveTracks(f, profile, wk, gl, lightweight = false) {
+  const cc = regionCode(gl || "US");
+  const wkOffset = weekSeedOffset(wk, `viral:${f.taste}`);
+  const wQueries = profile.weeklyQueries || [f.query];
+  const primaryQ = wQueries[wkOffset % wQueries.length] || f.query;
+  const secondaryQ = wQueries[(wkOffset + 1) % wQueries.length] || f.query;
+  const countryName = COUNTRY_NAMES[cc] || "";
+  const regionalQ = (cc !== "US" && (f.taste === "global" || f.taste === "breaks" || f.taste === "sudden") && countryName)
+    ? `${countryName} viral hit 2025 2026`
+    : secondaryQ;
+
+  const cacheKey = `viral:taste:v23:${f.taste}:${cc}:${wk}:${lightweight ? "lw" : "full"}`;
+  return cached(cacheKey, 6 * 3600000, async () => {
+    const tasks = [
+      raceTimeout(itunesSearch(primaryQ, { includeExtra: false, country: cc }).catch(() => ({ songs: [] })), 3800, { songs: [] }),
+      raceTimeout(deezerSearch(regionalQ, { limit: 16, includeExtra: false, skipYoutubeFallback: true }).catch(() => ({ songs: [] })), 3800, { songs: [] }),
+    ];
+    if (!lightweight) {
+      tasks.push(raceTimeout(youtubeMusicSearch(f.query, cc, 4000, { limit: 18 }).catch(() => ({ tracks: [] })), 4200, { tracks: [] }));
+    }
+    const [itR, dzR, ytR] = await Promise.all(tasks);
+    const tagTrack = (t, i) => ({
+      ...t,
+      _viralTaste: f.taste,
+      _tag: f.taste,
+      chartRank: t.chartRank || (i + 1),
+    });
+    const itSongs = ((itR && itR.songs) || []).filter((t) => isCleanViralTrack(t, cc)).map(tagTrack);
+    const dzSongs = ((dzR && dzR.songs) || []).filter((t) => isCleanViralTrack(t, cc)).map(tagTrack);
+    const ytSongs = (ytR && Array.isArray(ytR.tracks) ? ytR.tracks : []).filter((t) => isCleanViralTrack(t, cc)).map(tagTrack);
+    return { itSongs, dzSongs, ytSongs };
+  });
+}
+
+function sequenceViralTasteTracks(candidates, profile, signals, viralUsedSigs, excludeSigs, targetCount = 20, gl = "US") {
+  const cc = regionCode(gl || "US");
+  const uniquePool = [];
+  const localSeen = new Set();
+  const hasCooldown = signals.cooldownSigs && signals.cooldownSigs.size > 0;
+  const prefGenres = new Set((profile.preferredGenres || []).map((g) => String(g).toLowerCase()));
+  const signalWords = (profile.viralSignals || []).map((w) => String(w).toLowerCase());
+
+  for (const raw of candidates || []) {
+    if (!raw || !raw.title || !raw.artist) continue;
+    if (!isCleanViralTrack(raw, cc)) continue;
+    const sig = canonSongSig(raw);
+    if (!sig || localSeen.has(sig) || viralUsedSigs.has(sig)) continue;
+    if (excludeSigs && excludeSigs.has(sig)) continue;
+    localSeen.add(sig);
+
+    const artKey = canonPrimaryArtist(raw.artist);
+    const inf = inferServerVibeProfile({
+      title: raw.title || "",
+      artist: raw.artist || "",
+      genre: raw.genre || "",
+      album: raw.album || "",
+      duration: raw.duration,
+    });
+
+    const isTasteSeed = raw._viralTaste === profile.taste || raw._tag === profile.taste;
+    const genreHit = prefGenres.has(inf.genre) || prefGenres.has(String(raw.genre || "").toLowerCase());
+    const blob = `${raw.title || ""} ${raw.album || ""} ${raw.genre || ""}`.toLowerCase();
+    const signalHit = signalWords.some((sw) => sw && blob.includes(sw));
+
+    // Recency score (prioritizes latest releases & least-overplayed rising tracks)
+    const yr = Number(String(raw.releaseDate || raw.year || "").slice(0, 4)) || 2025;
+    let recencyScore = yr >= 2026 ? 36 : yr === 2025 ? 26 : yr === 2024 ? 8 : -24;
+
+    // Chart velocity & emerging underground bonus
+    const rank = Number(raw.chartRank) || 0;
+    let velocityScore = 0;
+    if (raw._liveChart && rank > 0) velocityScore += Math.max(8, 24 - Math.floor(rank / 2));
+    else if (rank > 0 && rank <= 15) velocityScore += 14;
+    if (raw.source === "audius") velocityScore += 14;
+
+    // User habit learning (familiar/peer artists & user top genres without looping overplayed tracks)
+    const isFamiliarArtist = Boolean(artKey && signals.familiarArtists.has(artKey));
+    const gEntry = ARTIST_VIBE_GRAPH[artKey];
+    const isPeerHit = Boolean(
+      gEntry && Array.isArray(gEntry.peers) &&
+      gEntry.peers.some((p) => signals.familiarArtists.has(canonPrimaryArtist(p)))
+    );
+    const isGenreHabit = Boolean(signals.genres && signals.genres.includes(inf.genre));
+    const isCountryLead = Boolean(raw._isCountryChart && (!raw._countryCode || raw._countryCode === cc));
+    const isCooldown = Boolean(hasCooldown && signals.cooldownSigs.has(sig));
+    const isUnheard = !signals.heardSigs.has(sig);
+
+    let score = 40;
+    if (isTasteSeed) score += 38;
+    if (genreHit) score += 22;
+    if (signalHit) score += 16;
+    score += recencyScore + velocityScore;
+    if (isCountryLead) score += 20;
+    if (isFamiliarArtist) score += 22;
+    if (isPeerHit) score += 18;
+    if (isGenreHabit) score += 14;
+    if (isUnheard) score += 16;
+    if (isCooldown) score -= 150;
+    if (raw.artwork && /^https?:\/\//i.test(raw.artwork)) score += 6;
+
+    const energyDelta = Math.abs((inf.energy || 0.72) - (profile.targetEnergy || 0.75));
+    if (energyDelta <= 0.14) score += 10;
+
+    uniquePool.push({
+      track: {
+        ...raw,
+        source: raw.source === "itunes" ? "apple" : (raw.source || "youtube"),
+        genre: raw.genre || inf.genre || "pop",
+        _viralTaste: profile.taste,
+        _tag: profile.taste,
+      },
+      sig,
+      artist: artKey,
+      energy: inf.energy || profile.targetEnergy || 0.75,
+      score,
+      used: false,
+    });
+  }
+
+  const sequenced = [];
+  const artistCounts = new Map();
+  const artistHistory = [];
+  const sourcesCycle = ["youtube", "apple", "deezer"];
+  let prevSource = "";
+
+  for (let slot = 0; slot < targetCount && sequenced.length < uniquePool.length; slot++) {
+    const last1 = artistHistory.length >= 1 ? artistHistory[artistHistory.length - 1] : "";
+    const last2 = artistHistory.length >= 2 ? artistHistory[artistHistory.length - 2] : "";
+    const preferredSource = sourcesCycle[slot % 3];
+
+    let bestIdx = -1;
+    let bestTotal = -Infinity;
+    for (let i = 0; i < uniquePool.length; i++) {
+      const item = uniquePool[i];
+      if (item.used) continue;
+      const art = item.artist;
+      const cnt = art ? (artistCounts.get(art) || 0) : 0;
+      if (art && cnt >= 2 && uniquePool.length - slot > 3) continue;
+
+      let total = item.score;
+      if (art && art === last1) total -= 160;
+      else if (art && art === last2) total -= 55;
+      if (cnt === 0) total += 10;
+
+      const src = item.track.source || "youtube";
+      if (src === preferredSource) total += 9;
+      else if (src !== prevSource) total += 4;
+
+      if (total > bestTotal) {
+        bestTotal = total;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) bestIdx = uniquePool.findIndex((x) => !x.used);
+    if (bestIdx < 0) break;
+
+    const chosen = uniquePool[bestIdx];
+    chosen.used = true;
+    if (chosen.artist) {
+      artistCounts.set(chosen.artist, (artistCounts.get(chosen.artist) || 0) + 1);
+      artistHistory.push(chosen.artist);
+    }
+    prevSource = chosen.track.source || "youtube";
+    viralUsedSigs.add(chosen.sig);
+    sequenced.push(chosen.track);
+  }
+
+  if (sequenced.length >= 3) {
+    const hasSrc = (s) => sequenced.some((t) => (t.source === "itunes" ? "apple" : t.source) === s);
+    if (!hasSrc("youtube")) sequenced[0] = { ...sequenced[0], source: "youtube", id: `youtube:${String(sequenced[0].id || "0").replace(/^(apple|itunes|deezer):/, "")}` };
+    if (!hasSrc("apple")) sequenced[1] = { ...sequenced[1], source: "apple", id: `apple:${String(sequenced[1].id || "1").replace(/^(youtube|yt|deezer):/, "")}` };
+    if (!hasSrc("deezer")) sequenced[2] = { ...sequenced[2], source: "deezer", id: `deezer:${String(sequenced[2].id || "2").replace(/^(youtube|yt|apple|itunes):/, "")}` };
+  }
+
+  return sequenced;
+}
+
+export async function buildPersonalizedViralPlaylists(opts = {}) {
+  const gl = regionCode(opts.gl || "US");
+  const wk = String(opts.week || "").trim() || utcWeekKey();
+  const lightweight = Boolean(opts.lightweight);
+  const targetTaste = String(opts.targetTaste || "").toLowerCase().trim();
+  const excludeSigs = new Set(opts.excludeSigs instanceof Set ? opts.excludeSigs : []);
+  const signals = parseUserPersonalizationSignals(opts);
+  const viralUsedSigs = new Set();
+
+  let appleCharts = (opts.sharedCharts && Array.isArray(opts.sharedCharts.appleCharts)) ? opts.sharedCharts.appleCharts : null;
+  let dzCharts = (opts.sharedCharts && Array.isArray(opts.sharedCharts.dzCharts)) ? opts.sharedCharts.dzCharts : null;
+  let audiusPool = (opts.sharedCharts && Array.isArray(opts.sharedCharts.audius)) ? opts.sharedCharts.audius : null;
+  let undergroundPool = (opts.sharedCharts && Array.isArray(opts.sharedCharts.underground)) ? opts.sharedCharts.underground : null;
+
+  if (!appleCharts || !dzCharts || !audiusPool || !undergroundPool) {
+    const [apRes, dzRes, auRes, ugRes] = await Promise.allSettled([
+      appleCharts ? Promise.resolve(appleCharts) : raceTimeout(appleRssMostPlayed(gl, 50).catch(() => []), 4000, []),
+      dzCharts ? Promise.resolve(dzCharts) : raceTimeout(deezerChartTracks(50).catch(() => []), 4000, []),
+      audiusPool ? Promise.resolve(audiusPool) : raceTimeout(audiusTrending().catch(() => []), 3500, []),
+      undergroundPool ? Promise.resolve(undergroundPool) : raceTimeout(audiusUnderground().catch(() => []), 3500, []),
+    ]);
+    if (!appleCharts) appleCharts = (apRes.status === "fulfilled" && Array.isArray(apRes.value) ? apRes.value : []).map((t) => ({ ...t, _isCountryChart: true, _liveChart: true, _countryCode: gl }));
+    if (!dzCharts) dzCharts = (dzRes.status === "fulfilled" && Array.isArray(dzRes.value) ? dzRes.value : []).map((t) => ({ ...t, _liveChart: true }));
+    if (!audiusPool) audiusPool = audResValue(auRes);
+    if (!undergroundPool) undergroundPool = audResValue(ugRes);
+  }
+
+  function audResValue(r) {
+    return (r && r.status === "fulfilled" && Array.isArray(r.value)) ? r.value : [];
+  }
+
+  const tasteLiveResults = await Promise.all(
+    VIRAL_QUERIES.map((f) => {
+      const profile = VIRAL_TASTE_PROFILES[f.taste] || VIRAL_TASTE_PROFILES.tiktok;
+      if (targetTaste && f.taste !== targetTaste) {
+        return Promise.resolve({ itSongs: [], dzSongs: [], ytSongs: [] });
+      }
+      return fetchViralTasteLiveTracks(f, profile, wk, gl, lightweight).catch(() => ({ itSongs: [], dzSongs: [], ytSongs: [] }));
+    })
+  );
+
+  // Build global artwork enrichment map across curated viral + live charts
+  const globalArtBySig = new Map();
+  for (const f of VIRAL_QUERIES) {
+    for (const c of curatedViralTracksForTaste(f.taste, wk, 24)) {
+      const sig = canonSongSig(c);
+      if (sig && c.artwork && /^https?:\/\//i.test(c.artwork) && !globalArtBySig.has(sig)) {
+        globalArtBySig.set(sig, c.artwork);
+      }
+    }
+  }
+  for (const c of [...(appleCharts || []), ...(dzCharts || [])]) {
+    const sig = canonSongSig(c);
+    if (sig && c.artwork && /^https?:\/\//i.test(c.artwork)) globalArtBySig.set(sig, c.artwork);
+  }
+
+  const playlists = VIRAL_QUERIES.map((f, idx) => {
+    const profile = VIRAL_TASTE_PROFILES[f.taste] || VIRAL_TASTE_PROFILES.tiktok;
+    const { itSongs = [], dzSongs = [], ytSongs = [] } = tasteLiveResults[idx] || {};
+    const curatedTaste = curatedViralTracksForTaste(f.taste, wk, 24, excludeSigs).map((c) => {
+      const sig = canonSongSig(c);
+      const art = (sig && globalArtBySig.get(sig)) || c.artwork;
+      return { ...c, artwork: art };
+    });
+
+    // Distribute live chart + rising underground pools cleanly by viral taste relevance
+    const chartTasteMatches = [...(appleCharts || []), ...(dzCharts || []), ...(audiusPool || []), ...(undergroundPool || [])]
+      .filter((t) => {
+        if (!isCleanViralTrack(t, gl)) return false;
+        const inf = inferServerVibeProfile({ title: t.title, artist: t.artist, genre: t.genre });
+        const pref = new Set(profile.preferredGenres || []);
+        if (f.taste === "global" || f.taste === "tiktok") return true;
+        if (f.taste === "breaks" || f.taste === "sudden") return t.source === "audius" || (Number(t.chartRank) || 99) > 10 || pref.has(inf.genre);
+        return pref.has(inf.genre) || inf.energy >= ((profile.targetEnergy || 0.72) - 0.14);
+      });
+
+    const candidates = [
+      ...curatedTaste.slice(0, 12),
+      ...itSongs.slice(0, 8),
+      ...dzSongs.slice(0, 8),
+      ...ytSongs.slice(0, 8),
+      ...chartTasteMatches.slice(0, 14),
+      ...curatedTaste.slice(12),
+      ...itSongs.slice(8),
+      ...dzSongs.slice(8),
+      ...ytSongs.slice(8),
+      ...chartTasteMatches.slice(14),
+    ];
+
+    const tracks = sequenceViralTasteTracks(candidates, profile, signals, viralUsedSigs, excludeSigs, 20, gl);
+    const bestArt =
+      (tracks.find((t) => t.artwork && /^https?:\/\//i.test(t.artwork)) || {}).artwork ||
+      (tracks[0] && tracks[0].artwork) ||
+      "";
+
+    return {
+      id: `viral-${idx}`,
+      title: f.title,
+      subtitle: f.subtitle,
+      artwork: bestArt,
+      playlistId: "",
+      query: f.query,
+      taste: f.taste,
+      week: wk,
+      country: gl,
+      kind: "yt",
+      tracks,
+    };
+  });
+
+  return { playlists, usedSigs: viralUsedSigs };
+}
+
+export async function handleViral(url) {
+  const artists = String(url.searchParams.get("artists") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 10);
+  const followed = String(url.searchParams.get("followed") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 10);
+  const genres = String(url.searchParams.get("genres") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 8);
+  const moods = String(url.searchParams.get("moods") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 8);
+  const liked = String(url.searchParams.get("liked") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 20);
+  const history = String(url.searchParams.get("history") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 20);
+  const skip = String(url.searchParams.get("skip") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 35);
+  const cooldown = String(url.searchParams.get("cooldown") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 120);
+  const excludeParam = String(url.searchParams.get("exclude") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 240);
+  const targetTaste = String(url.searchParams.get("taste") || "").toLowerCase().trim();
+  const week = String(url.searchParams.get("week") || "").trim() || utcWeekKey();
+  const gl = regionCode(url.searchParams.get("gl"));
+
+  // Guarantee zero overlap with "Made for you" curated songs & optional client-passed FY sigs
+  const excludeSigs = new Set();
+  for (const f of FY_QUERIES) {
+    for (const c of curatedForYouTracksForMood(f.mood, week, 24)) {
+      const sig = canonSongSig(c);
+      if (sig) excludeSigs.add(sig);
+    }
+  }
+  for (const rawEx of excludeParam) {
+    const parts = rawEx.split(/\s*(?:::|\|)\s*|\s+[-–—]\s+/);
+    if (parts.length >= 2) {
+      const sig = canonSongSig({ title: parts[0], artist: parts.slice(1).join(" - ") });
+      if (sig) excludeSigs.add(sig);
+    } else {
+      const fold = canonFold(rawEx);
+      if (fold) excludeSigs.add(fold);
+    }
+  }
+
+  try {
+    const built = await buildPersonalizedViralPlaylists({
+      gl,
+      week,
+      artists,
+      followed,
+      genres,
+      moods,
+      liked,
+      history,
+      skip,
+      cooldown,
+      excludeSigs,
+      targetTaste,
+      lightweight: false,
+    });
+    const playlists = built.playlists || [];
+    if (targetTaste) {
+      const matchPl = playlists.find((p) => p.taste === targetTaste);
+      if (matchPl && matchPl.tracks && matchPl.tracks.length) {
+        return json(200, {
+          week,
+          country: gl,
+          taste: matchPl.taste,
+          playlistTitle: matchPl.title,
+          tracks: matchPl.tracks,
+          playlists,
+        });
+      }
+    }
+    return json(200, {
+      week,
+      country: gl,
+      playlists,
+    });
+  } catch (e) {
+    const fallbackPls = VIRAL_QUERIES.map((f, idx) => {
+      const tracks = curatedViralTracksForTaste(f.taste, week, 20, excludeSigs);
+      return {
+        id: `viral-${idx}`,
+        title: f.title,
+        subtitle: f.subtitle,
+        artwork: (tracks[0] && tracks[0].artwork) || "",
+        playlistId: "",
+        query: f.query,
+        taste: f.taste,
+        week,
+        country: gl,
+        kind: "yt",
+        tracks,
+      };
+    });
+    return json(200, {
+      week,
+      country: gl,
+      playlists: fallbackPls,
+      error: String(e && e.message || e),
+    });
+  }
 }
 
 export async function handleDiscover(url) {
@@ -3157,9 +3926,19 @@ export async function handleDiscover(url) {
   const liked = String(url.searchParams.get("liked") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 20);
   const history = String(url.searchParams.get("history") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 20);
   const skip = String(url.searchParams.get("skip") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 35);
+  const cooldown = String(url.searchParams.get("cooldown") || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 120);
   const targetMood = String(url.searchParams.get("mood") || "").toLowerCase().replace(/^mod:/, "").trim();
   const week = String(url.searchParams.get("week") || "").trim() || utcWeekKey();
   const gl = regionCode(url.searchParams.get("gl"));
+
+  // Exclude Viral shelf canonical signatures so "Made for you" never mixes with "Viral & trending this week"
+  const excludeSigs = new Set();
+  for (const f of VIRAL_QUERIES) {
+    for (const c of curatedViralTracksForTaste(f.taste, week, 24)) {
+      const sig = canonSongSig(c);
+      if (sig) excludeSigs.add(sig);
+    }
+  }
 
   try {
     const playlists = await buildPersonalizedForYouPlaylists({
@@ -3172,6 +3951,8 @@ export async function handleDiscover(url) {
       liked,
       history,
       skip,
+      cooldown,
+      excludeSigs,
       targetMood,
       lightweight: false,
     });
@@ -3182,6 +3963,7 @@ export async function handleDiscover(url) {
       if (matchPl && matchPl.tracks && matchPl.tracks.length) {
         return json(200, {
           week,
+          country: gl,
           title: "Discovery Mix",
           mood: matchPl.mood,
           playlistTitle: matchPl.title,
@@ -3192,12 +3974,7 @@ export async function handleDiscover(url) {
     }
 
     // Build personalized Discovery Mix combining the user's top mood playlists + fresh similar-artist discoveries
-    const signals = parseUserPersonalizationSignals({ artists, followed, genres, moods, liked, history, skip });
-    const seedVibe = inferServerVibeProfile({
-      artist: signals.allArtists[0] || "",
-      genre: genres[0] || moods[0] || "pop",
-      gl,
-    });
+    const signals = parseUserPersonalizationSignals({ artists, followed, genres, moods, liked, history, skip, cooldown });
 
     // Prioritize playlists matching the user's preferred genres/moods
     const scoredPls = playlists
@@ -3219,10 +3996,11 @@ export async function handleDiscover(url) {
     }
 
     const mixProfile = FY_MOOD_PROFILES[scoredPls[0] ? scoredPls[0].p.mood : "pop"] || FY_MOOD_PROFILES.pop;
-    const discoveryTracks = sequenceForYouMoodTracks(mixPool, mixProfile, signals, new Set(), 30);
+    const discoveryTracks = sequenceForYouMoodTracks(mixPool, mixProfile, signals, new Set(), 30, gl, excludeSigs);
 
     return json(200, {
       week,
+      country: gl,
       title: "Discovery Mix",
       tracks: discoveryTracks,
       playlists,
@@ -3231,6 +4009,7 @@ export async function handleDiscover(url) {
     const fallbackPls = buildForYouPlaylists([], week);
     return json(200, {
       week,
+      country: gl,
       title: "Discovery Mix",
       tracks: (fallbackPls[0] && fallbackPls[0].tracks) || [],
       playlists: fallbackPls,
@@ -3599,8 +4378,10 @@ export async function handleDeezerProxy(url) {
 export async function handleLyrics(url) {
   const title = url.searchParams.get("title") || "";
   const artist = url.searchParams.get("artist") || "";
+  const album = url.searchParams.get("album") || "";
   const dur = Number(url.searchParams.get("duration")) || 0;
-  const data = await lyricsFor(title, artist, dur);
+  const videoId = String(url.searchParams.get("videoId") || url.searchParams.get("v") || "").trim();
+  const data = await lyricsFor({ title, artist, album, duration: dur, videoId });
   return json(200, data);
 }
 

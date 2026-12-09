@@ -2132,7 +2132,16 @@
   function isLiked(track) {
     if (!track) return false;
     const k = trackKey(track);
-    return state.liked.some((t) => trackKey(t) === k);
+    return state.liked.some((t) => (k && trackKey(t) === k) || isSameSongClient(t, track));
+  }
+
+  function syncLikeButtonState(btn, liked) {
+    if (!btn) return;
+    const isOn = !!liked;
+    btn.classList.toggle("on", isOn);
+    btn.classList.toggle("liked", isOn);
+    btn.setAttribute("aria-pressed", isOn ? "true" : "false");
+    btn.title = isOn ? "Liked" : "Like";
   }
 
   function findSavedTrack(t) {
@@ -2221,11 +2230,17 @@
     const was = isLiked(track);
     const nativeHomeLike = isNativeApp() && state.view === "home";
     const useAppleLikeMotion = !isNativeApp();
+    const targetKey = trackKey(track);
+    const matchesLikedTrack = (t) => Boolean(t && ((targetKey && trackKey(t) === targetKey) || isSameSongClient(t, track)));
     if (was) {
-      state.liked = state.liked.filter((t) => trackKey(t) !== trackKey(track));
+      for (const existing of state.liked) {
+        if (matchesLikedTrack(existing)) recordUnlikedTombstone(existing);
+      }
+      state.liked = state.liked.filter((t) => !matchesLikedTrack(t));
       recordUnlikedTombstone(track);
     } else {
       clearUnlikedTombstone(track);
+      state.liked = state.liked.filter((t) => !matchesLikedTrack(t));
       state.liked.unshift(track);
       if (typeof recordSessionAffinity === "function") recordSessionAffinity(track);
     }
@@ -2235,6 +2250,7 @@
     if (typeof reRankUpcomingQueue === "function") reRankUpcomingQueue();
     const btn = $("likeBtn");
     if (btn) {
+      syncLikeButtonState(btn, !was);
       btn.classList.toggle("pop", !was);
       btn.classList.toggle("charging", !was && useAppleLikeMotion);
       setTimeout(() => {
@@ -2244,6 +2260,7 @@
     }
     const npBtn = $("npLikeBtn");
     if (npBtn) {
+      syncLikeButtonState(npBtn, !was);
       npBtn.classList.toggle("pop", !was);
       npBtn.classList.toggle("charging", !was && useAppleLikeMotion);
       setTimeout(() => {
@@ -2367,10 +2384,12 @@
         else if (act === "ytlike") ytToggleLike(track);
         else if (act === "ytpl") ytAddToPlaylist(track);
         else if (act === "now") {
+          const rawYtLiked = (state.ytLiked && state.ytLiked.tracks) || [];
+          const rawYtPl = (state.ytOpen && state.ytOpen.tracks) || [];
           const list = inLiked ? state.liked
             : inPl ? state.playlists[state.activePlaylist].tracks
-            : inYtLiked ? ((state.ytLiked && state.ytLiked.tracks) || [])
-            : inYtPl ? ((state.ytOpen && state.ytOpen.tracks) || [])
+            : inYtLiked ? (state.prefs.ytShowAllLiked ? rawYtLiked : rawYtLiked.filter((t) => t && t.isMusic !== false))
+            : inYtPl ? (state.prefs.ytShowAllPl ? rawYtPl : rawYtPl.filter((t) => t && t.isMusic !== false))
             : state.queue;
           const i = list.findIndex((x) => x && x.id === track.id);
           if (i >= 0) playFromList(list, i);
@@ -2547,8 +2566,11 @@
       }
       const titleEl = row.querySelector(".t-title");
       if (!titleEl) continue;
-      const firstChild = titleEl.firstElementChild;
-      const hasEq = Boolean(firstChild && firstChild.classList && firstChild.classList.contains("row-eq"));
+      const existingEq = (typeof titleEl.querySelector === "function" ? titleEl.querySelector(".row-eq") : null)
+        || (titleEl.firstElementChild && titleEl.firstElementChild.classList && titleEl.firstElementChild.classList.contains("row-eq")
+          ? titleEl.firstElementChild
+          : null);
+      const hasEq = Boolean(existingEq);
       if (wantEq && !hasEq) {
         const eq = document.createElement("span");
         eq.className = "row-eq";
@@ -2556,7 +2578,7 @@
         eq.innerHTML = "<i></i><i></i><i></i>";
         titleEl.insertBefore(eq, titleEl.firstChild);
       } else if (!wantEq && hasEq) {
-        firstChild.remove();
+        existingEq.remove();
       }
     }
   }
@@ -5097,9 +5119,17 @@
     if (state.yt && state.yt.setPlaybackRate) {
       try { state.yt.setPlaybackRate(rate); } catch {}
     }
+    if (typeof anchorYtClock === "function" && state.yt && typeof state.yt.getCurrentTime === "function") {
+      try { anchorYtClock(state.yt.getCurrentTime() || 0, state.playing); } catch {}
+    }
+    if (npActive && npPlaying && typeof position === "function") {
+      npPos = position();
+      npPosAt = performance.now();
+    }
     hookSound();
     applyYtQuality();
     nativeSyncAudioPrefs();
+    if (typeof highlightLyric === "function") highlightLyric(position(), false);
   }
 
   const QUALITY_NAMES = { low: "Low", standard: "Standard", high: "High", highest: "Highest" };
@@ -5795,7 +5825,7 @@
     return null;
   }
 
-  function playFromList(list, index) {
+  function playFromList(list, index, opts = {}) {
     hapticFeedback("light");
     const next = list && list[index];
     const cur = current();
@@ -5835,7 +5865,7 @@
     // If the user played a single track or the last track of a list, immediately
     // line up Spotify-style similar songs after it so Up Next is ready.
     if (wanted && wanted.source !== "radio" && state.index + 1 >= state.queue.length) {
-      fillRelatedQueue(wanted);
+      fillRelatedQueue(wanted, opts && opts.relatedOpts);
     }
     if (same) {
       const hasResolvedMedia = Boolean(
@@ -6947,6 +6977,9 @@
     const seedIsVocal = isSeedTrackVocal(seedTrack);
     const countryCode = String((state.prefs && state.prefs.country) || "US").toUpperCase();
     const prefGenres = Array.isArray(state.prefs && state.prefs.tasteGenres) ? state.prefs.tasteGenres : [];
+    const prefMoods = Array.isArray(state.prefs && state.prefs.tasteMoods) ? state.prefs.tasteMoods : [];
+    const prefStyles = Array.isArray(state.prefs && state.prefs.tasteStyles) ? state.prefs.tasteStyles : [];
+    const prefArtists = Array.isArray(state.prefs && state.prefs.tasteArtists) ? state.prefs.tasteArtists : [];
     const allowIndian =
       countryCode === "IN" || countryCode === "PK" || countryCode === "BD" ||
       seedVibe.cluster === "desi" || seedVibe.langCulture === "south_asian" ||
@@ -6977,8 +7010,26 @@
     const taste = tasteProfile();
     const favArtistSet = new Set([
       ...(taste.artists || []).map((x) => canonicalPrimaryArtistClient(Array.isArray(x) ? x[0] : x)),
+      ...prefArtists.map((a) => canonicalPrimaryArtistClient(a)),
       ...((state.following || []).map((f) => canonicalPrimaryArtistClient(f && f.name))),
     ].filter(Boolean));
+    const tasteGenreTokens = new Set([
+      ...prefGenres.map((g) => String(g || "").toLowerCase().trim()),
+      ...((taste.genres || []).map((x) => String(Array.isArray(x) ? x[0] : x || "").toLowerCase().trim())),
+    ].filter(Boolean));
+    const tasteMoodSet = new Set();
+    for (const mId of prefMoods) {
+      const m = String(mId || "").toLowerCase().trim();
+      if (!m) continue;
+      tasteMoodSet.add(m);
+      if (m === "chill" || m === "rainy" || m === "focus" || m === "acoustic") tasteMoodSet.add("chill");
+      if (m === "latenight") { tasteMoodSet.add("chill"); tasteMoodSet.add("dark"); }
+      if (m === "workout" || m === "party" || m === "gaming") tasteMoodSet.add("hype");
+      if (m === "morning" || m === "roadtrip") tasteMoodSet.add("upbeat");
+      if (m === "romance") tasteMoodSet.add("romantic");
+      if (m === "sad") tasteMoodSet.add("melancholic");
+    }
+    const tasteStyleSet = new Set(prefStyles.map((s) => String(s || "").toLowerCase().trim()).filter(Boolean));
     const relatedArtistSet = new Set(
       [
         ...(Array.isArray(opts.relatedArtists) ? opts.relatedArtists : []),
@@ -7117,9 +7168,20 @@
       // 8. Style Fit
       if (tv.style === seedVibe.style) score += 12;
 
-      // 9. User Liked Song Boost
+      // 9. User Liked Song & Listener Taste Preference Boosts
       if (isLiked) {
         score += 26;
+      }
+      if (isSameLang) {
+        const candGenre = String(t.genre || tv.genre || "").toLowerCase();
+        const candCluster = String(tv.cluster || "").toLowerCase();
+        const candMood = String(tv.mood || "").toLowerCase();
+        if (candGenre && tasteGenreTokens.has(candGenre)) score += 14;
+        else if (candCluster && tasteGenreTokens.has(candCluster)) score += 10;
+        if (candMood && tasteMoodSet.has(candMood)) score += 11;
+        if (tasteStyleSet.has("upbeat_energy") && (tv.tempo === "fast" || tv.mood === "hype" || tv.mood === "upbeat")) score += 7;
+        if (tasteStyleSet.has("vocal_melodic") && (tv.style === "acoustic" || tv.mood === "romantic" || tv.mood === "melancholic")) score += 7;
+        if (tasteStyleSet.has("discovered_gems") && tv.genre === "indie") score += 7;
       }
 
       // 10. Session Skip / Replay / Affinity Learning
@@ -7380,9 +7442,11 @@
     const seedVibe = t ? inferTrackVibeClient(t) : null;
     const pool = [].concat(
       homeTrackPool(),
+      (state.forYou && state.forYou.tracks) || [],
       (state.discovery && state.discovery.tracks) || [],
       state.tasteTracks || [],
       state.followedArtistTracks || [],
+      state.downloads || [],
       state.liked || [],
       state.recents || []
     );
@@ -7450,6 +7514,19 @@
   const _inFlightSmartRelated = new Map();
   async function gatherSmartRelatedCandidates(seed, excludeTracks = [], max = 18) {
     if (!seed || seed.source === "radio") return [];
+    const isOffline = Boolean(
+      state.offlineMode ||
+      state.isNetworkOffline ||
+      (typeof nativeNetworkOffline === "function" && nativeNetworkOffline())
+    );
+    if (isOffline) {
+      return scoreAndSequenceSpotifyStyle(seed, localRelatedTracks(seed, Math.max(32, max * 2)), {
+        max,
+        maxPerArtist: 2,
+        relatedArtists: Array.isArray(seed._relatedArtists) ? seed._relatedArtists : [],
+        excludeTracks,
+      });
+    }
     const inflightKey = String(canonicalSongKey(seed) || seed.id || seed.title || "");
     if (inflightKey && _inFlightSmartRelated.has(inflightKey)) {
       const shared = await _inFlightSmartRelated.get(inflightKey);
@@ -7585,25 +7662,32 @@
   }
 
   let isRefillingQueue = false;
-  async function ensureQueueRefill(seed) {
-    if (isRefillingQueue) return false;
+  let _queueRefillGen = 0;
+  let _activeRefillSeedKey = "";
+  async function ensureQueueRefill(seed, opts = {}) {
+    const forceFresh = Boolean(opts && opts.fresh);
     const targetSeed = seed || current() || (state.queue && state.queue[state.queue.length - 1]) || (state.recents && state.recents[0]);
     if (!targetSeed || targetSeed.source === "radio") return false;
+    const targetKey = canonicalSongKey(targetSeed);
+    if (isRefillingQueue && !forceFresh && _activeRefillSeedKey === targetKey) return false;
+    const refillGen = ++_queueRefillGen;
     isRefillingQueue = true;
+    _activeRefillSeedKey = targetKey;
     try {
-      const targetKey = canonicalSongKey(targetSeed);
-      const targetVibe = inferTrackVibeClient(targetSeed);
-      // 1. If we already have fresh Spotify-style recommendations matching the current seed or exact subCulture,
-      // filter out any song already in the queue or identical to the current song, and append!
-      if (Array.isArray(state.queueRecs) && state.queueRecs.length >= 4) {
-        const recsMatchSeed = state._queueRecsSeed === targetKey;
+      const extraExcluded = Array.isArray(opts && opts.excludeTracks) ? opts.excludeTracks : [];
+      const isExcludedCandidate = (cand) => Boolean(
+        extraExcluded.length &&
+        extraExcluded.some((ex) => ex && (isSameSongClient(cand, ex) || (ex.id && cand.id && cand.id === ex.id)))
+      );
+      if (!forceFresh && !extraExcluded.length && Array.isArray(state.queueRecs) && state.queueRecs.length >= 4 && state._queueRecsSeed === targetKey) {
         const validRecs = state.queueRecs.filter((r) => {
-          if (!r || isSameSongClient(r, targetSeed) || (state.queue || []).some((q) => isSameSongClient(q, r))) return false;
-          if (recsMatchSeed) return true;
-          const rv = inferTrackVibeClient(r);
-          return rv.langCulture === targetVibe.langCulture && rv.subCulture === targetVibe.subCulture;
+          if (!r || isSameSongClient(r, targetSeed) || isExcludedCandidate(r) || (state.queue || []).some((q) => isSameSongClient(q, r))) return false;
+          return true;
         });
         if (validRecs.length >= 4) {
+          if (refillGen !== _queueRefillGen) return false;
+          const liveCur = current();
+          if (liveCur && !isSameSongClient(liveCur, targetSeed)) return false;
           const toAdd = validRecs.slice(0, 10);
           for (const f of toAdd) {
             f._autoQueued = true;
@@ -7624,9 +7708,11 @@
 
       const excludeTracks = [
         ...(state.queue || []),
+        ...extraExcluded,
         ...(state.recents || []).slice(0, 15),
       ];
       let extra = await gatherSmartRelatedCandidates(targetSeed, excludeTracks, 16);
+      if (refillGen !== _queueRefillGen) return false;
 
       // If target seed is Audius and extra is sparse, also blend Audius tracks
       if (extra.length < 6 && targetSeed.source === "audius") {
@@ -7639,8 +7725,11 @@
           });
         } catch {}
       }
+      if (refillGen !== _queueRefillGen) return false;
+      const liveCur = current();
+      if (liveCur && !isSameSongClient(liveCur, targetSeed)) return false;
 
-      extra = extra.filter((t) => t && !isSameSongClient(t, targetSeed) && !(state.queue || []).some((q) => isSameSongClient(q, t)));
+      extra = extra.filter((t) => t && !isSameSongClient(t, targetSeed) && !isExcludedCandidate(t) && !(state.queue || []).some((q) => isSameSongClient(q, t)));
       if (!extra.length) return false;
       for (const f of extra) {
         f._autoQueued = true;
@@ -7653,16 +7742,20 @@
       syncNativeNextTrack();
       syncNativeQueue();
       savePlayerSession(true);
+      if (!forceFresh && state._queueRecsSeed !== targetKey) loadQueueRecs(targetSeed);
       return true;
     } catch {
       return false;
     } finally {
-      isRefillingQueue = false;
+      if (refillGen === _queueRefillGen) {
+        isRefillingQueue = false;
+        _activeRefillSeedKey = "";
+      }
     }
   }
 
-  async function fillRelatedQueue(seed) {
-    return ensureQueueRefill(seed);
+  async function fillRelatedQueue(seed, opts = {}) {
+    return ensureQueueRefill(seed, opts);
   }
 
   async function loadPlaylistRecs(plIndex) {
@@ -8094,8 +8187,8 @@
   }
 
   function buildTrackPlayQueries(t) {
-    const rawTitle = String((t && t.title) || "").trim();
-    const rawArtist = String((t && t.artist) || "").replace(/^(unknown artist|various artists|artist|youtube)$/i, "").trim();
+    const rawTitle = String((t && (t._resolvedTitle || t.title)) || "").trim();
+    const rawArtist = String((t && (t._resolvedArtist || t.artist)) || "").replace(/^(unknown artist|various artists|artist|youtube)$/i, "").trim();
     const cleanTitle = rawTitle
       .replace(/\s*[\[(][^)\]]*(?:feat\.?|ft\.?|with|remaster|live|radio edit|explicit|clean|version|deluxe|bonus|soundtrack|from\s)[^)\]]*[)\]]/gi, "")
       .replace(/\s+-\s+.*?(?:remaster|version|edit|live|mono|stereo|deluxe).*$/i, "")
@@ -8103,7 +8196,7 @@
     const bareTitle = rawTitle.replace(/\s*[\[(][^)\]]*[)\]]/g, "").trim() || cleanTitle;
     const primaryArtist = rawArtist.split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\swith\s|\/)\s*/i)[0].trim() || rawArtist;
     const list = [
-      String(t && t.playQuery || "").trim(),
+      !t?._resolvedTitle ? String(t && t.playQuery || "").trim() : "",
       `${rawTitle} ${rawArtist} official audio`.trim(),
       `${cleanTitle} ${primaryArtist} official audio`.trim(),
       `${bareTitle} ${primaryArtist}`.trim(),
@@ -8112,15 +8205,89 @@
     return [...new Set(list)];
   }
 
+  // Strictly last-resort canonical identity lookup via Deezer & iTunes metadata (never 30s previews).
+  // Preserves original visible t.title and t.artist; writes internal _resolvedTitle/_resolvedArtist for stream search.
+  async function resolveTrackIdentityViaCatalog(t) {
+    if (!t || t._catalogIdentityRetried || t.source === "radio") return null;
+    if (
+      state.offlineMode ||
+      state.isNetworkOffline ||
+      (typeof navigator !== "undefined" && navigator.onLine === false)
+    ) {
+      return null;
+    }
+    t._catalogIdentityRetried = true;
+    t._catalogIdentityRepaired = false;
+    const core = (typeof MuchiCore !== "undefined" && MuchiCore) || (typeof window !== "undefined" && window.MuchiCore) || null;
+    if (!core || typeof core.buildCatalogIdentityQueries !== "function" || typeof core.pickBestCatalogIdentityMatch !== "function") {
+      return null;
+    }
+    const queries = core.buildCatalogIdentityQueries(t);
+    if (!queries.length) return null;
+
+    const candidates = [];
+    const pushCand = (item, src) => {
+      if (!item || typeof item !== "object") return;
+      const cTitle = String(item.title || item.trackName || "").trim();
+      const cArtist = String((item.artist && (item.artist.name || item.artist)) || item.artistName || "").trim();
+      if (!cTitle || !cArtist) return;
+      const durSec = Number(item.duration || 0) > 0
+        ? Math.round(Number(item.duration))
+        : (Number(item.trackTimeMillis || 0) > 0 ? Math.round(Number(item.trackTimeMillis) / 1000) : 0);
+      candidates.push({
+        id: item.trackId || item.id || "",
+        source: src || item.source || "",
+        title: cTitle,
+        artist: cArtist,
+        album: String(item.album || item.collectionName || "").trim(),
+        duration: durSec,
+        isrc: String(item.isrc || "").trim().toUpperCase(),
+      });
+    };
+
+    try {
+      const qList = queries.slice(0, 2);
+      await Promise.allSettled(
+        qList.flatMap((q) => [
+          dzFetch(`/search?q=${encodeURIComponent(q)}&limit=12`, 3200).then((d) => {
+            const arr = (d && (d.data || d.results || d.deezer)) || [];
+            if (Array.isArray(arr)) arr.forEach((it) => pushCand(it, "deezer"));
+          }).catch(() => {}),
+          itFetch(`/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=12`, 3200).then((d) => {
+            const arr = (d && (d.results || d.apple || d.itunes)) || [];
+            if (Array.isArray(arr)) arr.forEach((it) => pushCand(it, "itunes"));
+          }).catch(() => {}),
+        ])
+      );
+    } catch {}
+
+    const match = core.pickBestCatalogIdentityMatch(candidates, t);
+    if (!match || !match.title || !match.artist) return null;
+
+    t._resolvedTitle = match.title;
+    t._resolvedArtist = match.artist;
+    t._catalogIdentityRepaired = true;
+    if (match.isrc && !t.isrc) t.isrc = match.isrc;
+    if (match.duration && !t.duration) t.duration = match.duration;
+    return match;
+  }
+
   async function resolveFallbackStreamUrl(t, skipYtStream = false) {
     if (!t) return "";
     if (t.streamUrl && isUnwantedRemixStreamUrl(t.streamUrl, t.source)) {
       t.streamUrl = "";
     }
     if (!skipYtStream && t.streamUrl && !t._isPreviewStream) return t.streamUrl;
+    const effTitle = String(t._resolvedTitle || t.title || "").trim();
+    const effArtist = String(t._resolvedArtist || artistName(t) || t.artist || "").trim();
     if (!skipYtStream && t.videoId) {
       try {
-        const warm = await getWarmStream(t.videoId, t.title || "", artistName(t) || t.artist || "", t._ytCandidates || [], 5500, true, t.isrc || "");
+        let warm = null;
+        if (t._resolvedTitle) {
+          warm = await getWarmStream(t.videoId, effTitle, effArtist, t._ytCandidates || [], 5500, true, t.isrc || "");
+        } else {
+          warm = await getWarmStream(t.videoId, t.title || "", artistName(t) || t.artist || "", t._ytCandidates || [], 5500, true, t.isrc || "");
+        }
         if (warm && warm.url && !warm.isPreview && !isUnwantedRemixStreamUrl(warm.url, t.source)) {
           t.streamUrl = warm.url.startsWith("/") ? API_BASE + warm.url : warm.url;
           t._isPreviewStream = false;
@@ -8134,9 +8301,9 @@
       ? `&candidates=${encodeURIComponent(t._ytCandidates.slice(0, 5).join(","))}`
       : "";
     const isrcParam = (t && t.isrc) ? `&isrc=${encodeURIComponent(t.isrc)}` : "";
-    if (!skipYtStream && (t.videoId || t.title)) {
+    if (!skipYtStream && (t.videoId || effTitle)) {
       try {
-        const sData = await api(`/api/yt/stream?v=${encodeURIComponent(t.videoId || "")}&title=${encodeURIComponent(t.title || "")}&artist=${encodeURIComponent(t.artist || "")}${isrcParam}${candParam}&allowPreview=0`, 6500);
+        const sData = await api(`/api/yt/stream?v=${encodeURIComponent(t.videoId || "")}&title=${encodeURIComponent(effTitle)}&artist=${encodeURIComponent(t._resolvedArtist || t.artist || "")}${isrcParam}${candParam}&allowPreview=0`, 6500);
         if (sData && sData.url && !sData.isPreview && !isUnwantedRemixStreamUrl(sData.url, t.source) && (t.source === "audius" || (sData.source !== "soundcloud" && sData.source !== "audius"))) {
           t.streamUrl = sData.url.startsWith("/") ? API_BASE + sData.url : sData.url;
           t._isPreviewStream = false;
@@ -8147,12 +8314,12 @@
       } catch {}
     }
     // Try secondary stripped title via /api/yt/stream (1.6.6 full-track resolution, never 30s preview clips)
-    const rawTitle = String(t.title || "").trim();
+    const rawTitle = effTitle;
     const cleanTitle = rawTitle
       .replace(/\s*[\[(][^)\]]*(?:feat\.?|ft\.?|with|remaster|live|radio edit|explicit|clean|version|deluxe|bonus|soundtrack|from\s)[^)\]]*[)\]]/gi, "")
       .replace(/\s+-\s+.*?(?:remaster|version|edit|live|mono|stereo|deluxe).*$/i, "")
       .trim() || rawTitle;
-    const rawArtist = String(artistName(t) || t.artist || "").trim();
+    const rawArtist = effArtist;
     const primaryArtist = rawArtist.split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\swith\s|\/)\s*/i)[0].trim() || rawArtist;
     if (cleanTitle) {
       try {
@@ -8165,6 +8332,36 @@
           return t.streamUrl;
         }
       } catch {}
+      if (!isUnwantedRemixCandidateTitle(rawTitle, rawTitle)) {
+        try {
+          const aData = await api(`/api/yt/stream?title=${encodeURIComponent(cleanTitle)}&artist=${encodeURIComponent(primaryArtist)}${isrcParam}&allowPreview=0&refresh=1&allowAudius=1`, 6000);
+          if (aData && aData.url && !aData.isPreview && !isOneMinuteCappedStreamUrl(aData.url)) {
+            t.streamUrl = aData.url.startsWith("/") ? API_BASE + aData.url : aData.url;
+            t._isPreviewStream = false;
+            t._allowFallbackAudioUrl = true;
+            if (aData.videoId && !t.videoId) t.videoId = aData.videoId;
+            if (aData.duration && !t.duration) t.duration = Number(aData.duration);
+            return t.streamUrl;
+          }
+        } catch {}
+      }
+    }
+    // Last-resort canonical song identity repair via Deezer / iTunes (metadata-only, never 30s previews)
+    if (!t._catalogIdentityRetried) {
+      const repaired = await resolveTrackIdentityViaCatalog(t);
+      if (repaired && repaired.title && repaired.artist) {
+        const repIsrc = (t && t.isrc) ? `&isrc=${encodeURIComponent(t.isrc)}` : "";
+        try {
+          const cData = await api(`/api/yt/stream?title=${encodeURIComponent(repaired.title)}&artist=${encodeURIComponent(repaired.artist)}${repIsrc}&allowPreview=0&refresh=1&catalogTried=1`, 6500);
+          if (cData && cData.url && !cData.isPreview && !isUnwantedRemixStreamUrl(cData.url, t.source) && (t.source === "audius" || (cData.source !== "soundcloud" && cData.source !== "audius"))) {
+            t.streamUrl = cData.url.startsWith("/") ? API_BASE + cData.url : cData.url;
+            t._isPreviewStream = false;
+            if (cData.videoId) t.videoId = cData.videoId;
+            if (cData.duration && !t.duration) t.duration = Number(cData.duration);
+            return t.streamUrl;
+          }
+        } catch {}
+      }
     }
     return "";
   }
@@ -8278,12 +8475,14 @@
       } catch {}
     }
 
+    const matchTitle = String(t._resolvedTitle || t.title || "");
+    const matchArtist = String(t._resolvedArtist || artistName(t) || t.artist || "");
     const rawValidRows = (Array.isArray(rows) ? rows : []).filter((x) => x && (x.videoId || x.streamUrl));
-    const titleMatchedRows = rawValidRows.filter((x) => isCandidateTitleAcceptable(x.title, t.title));
-    const titleAndArtistMatchedRows = titleMatchedRows.filter((x) => isCandidateArtistAcceptable(x, t.title, artistName(t) || t.artist));
-    const titleNonRemixRows = titleMatchedRows.filter((x) => !isUnwantedRemixCandidateTitle(`${x.title || ""} ${x.artist || ""}`, t.title));
-    const artistMatchedRows = rawValidRows.filter((x) => isCandidateArtistAcceptable(x, t.title, artistName(t) || t.artist));
-    const nonRemixRows = rawValidRows.filter((x) => !isUnwantedRemixCandidateTitle(`${x.title || ""} ${x.artist || ""}`, t.title));
+    const titleMatchedRows = rawValidRows.filter((x) => isCandidateTitleAcceptable(x.title, matchTitle));
+    const titleAndArtistMatchedRows = titleMatchedRows.filter((x) => isCandidateArtistAcceptable(x, matchTitle, matchArtist));
+    const titleNonRemixRows = titleMatchedRows.filter((x) => !isUnwantedRemixCandidateTitle(`${x.title || ""} ${x.artist || ""}`, matchTitle));
+    const artistMatchedRows = rawValidRows.filter((x) => isCandidateArtistAcceptable(x, matchTitle, matchArtist));
+    const nonRemixRows = rawValidRows.filter((x) => !isUnwantedRemixCandidateTitle(`${x.title || ""} ${x.artist || ""}`, matchTitle));
     const validRows = titleAndArtistMatchedRows.length
       ? titleAndArtistMatchedRows
       : (titleNonRemixRows.length
@@ -8323,6 +8522,13 @@
       t.streamUrl = fallbackUrl;
       ytResolveStore(q, "", t.artwork, t.duration || 0, [], fallbackUrl, sk);
       return t;
+    }
+
+    if (!t._catalogIdentityRetried) {
+      const repaired = await resolveTrackIdentityViaCatalog(t);
+      if (repaired && repaired.title && repaired.artist) {
+        return _resolveYouTubePlayImpl(t);
+      }
     }
 
     throw new Error("No playable version");
@@ -8376,6 +8582,8 @@
     }
     if (reset) {
       t._nativeRefreshTried = false;
+      t._nativeRefreshFailed = false;
+      t._allowFallbackAudioUrl = false;
       t._nativeOnDeviceTried = false;
       t._nativeOnDeviceVid = "";
       t._nativeYtFallbackTried = false;
@@ -8386,6 +8594,10 @@
       t._nativeLastRoute = "";
       t._nativeLastUrl = "";
       t._webYtFallbackTried = false;
+      t._catalogIdentityRetried = false;
+      t._catalogIdentityRepaired = false;
+      delete t._resolvedTitle;
+      delete t._resolvedArtist;
       if (t._isPreviewStream) {
         t.streamUrl = "";
         t._isPreviewStream = false;
@@ -8396,6 +8608,11 @@
     if (reset) {
       npPos = 0;
       npPosAt = 0;
+      _webSeekTarget = -1;
+      _audioTrackKey = "";
+      ytWanted = t.videoId ? String(t.videoId) : "";
+      ytSwitching = true;
+      anchorYtClock(0, false, { switching: true });
       const seekEl = $("seek");
       if (seekEl && !isSeekingUi) {
         seekCur = 0;
@@ -8504,7 +8721,7 @@
         t.source !== "audius" && t.source !== "radio";
       if (needsResolve) {
         if (t.title) {
-          getWarmStream(t.videoId || "", t.title || "", artistName(t) || t.artist || "", t._ytCandidates || [], 3000, true, t.isrc || "").catch(() => {});
+          getWarmStream(t.videoId || "", t._resolvedTitle || t.title || "", t._resolvedArtist || artistName(t) || t.artist || "", t._ytCandidates || [], 3000, true, t.isrc || "").catch(() => {});
         }
         if (useNativeAudioPipe && t.title) {
           resolveYouTubePlay(t)
@@ -8628,7 +8845,7 @@
       }
       console.error(err);
       // Try secondary full-quality audio stream resolution before giving up on a metadata track
-      if (gen === playGen && (t.source === "deezer" || t.source === "apple" || t.source === "itunes" || t.source === "youtube")) {
+      if (gen === playGen && t.source !== "radio") {
         try {
           const okAudio = await playFallbackAudioForTrack(t);
           if (okAudio) {
@@ -8817,10 +9034,10 @@
         }
       }
     } else if (!isNetworkOff) {
-      if (t.streamUrl && isUnwantedRemixStreamUrl(t.streamUrl, t.source)) {
+      if (t.streamUrl && !t._allowFallbackAudioUrl && isUnwantedRemixStreamUrl(t.streamUrl, t.source)) {
         t.streamUrl = "";
       }
-      if (t.url && isUnwantedRemixStreamUrl(t.url, t.source)) {
+      if (t.url && !t._allowFallbackAudioUrl && isUnwantedRemixStreamUrl(t.url, t.source)) {
         t.url = "";
       }
       url = t.streamUrl || t.url || "";
@@ -8960,10 +9177,12 @@
     await stopOthers("audio");
     t._playingViaAudio = true;
     const seq = ++audioPlaySeq;
+    const tKey = lyricsKey(t);
     adaptiveBuffer.buffering = false;
     adaptiveBuffer.startTime = performance.now();
     renderBufferState(false);
-    if (audio.src !== url) {
+    if (_audioTrackKey !== tKey || audio.src !== url) {
+      _audioTrackKey = tKey;
       _webSeekTarget = -1;
       audio.src = url;
     }
@@ -9064,14 +9283,26 @@
           failSkip = 0;
           state.playing = true;
           setWantPlay(true);
+          try {
+            if (typeof anchorYtClock === "function") anchorYtClock(e.target.getCurrentTime ? e.target.getCurrentTime() : 0, true);
+            const ytDur = e.target.getDuration ? e.target.getDuration() : 0;
+            if (ytDur > 20 && typeof maybeReconcileLyricsWithActualDuration === "function") {
+              maybeReconcileLyricsWithActualDuration(ytDur);
+            }
+          } catch {}
           applyYtQuality();
           startTimer();
+          if (typeof scheduleLyricWordLoop === "function") scheduleLyricWordLoop();
+          if (typeof highlightLyric === "function") highlightLyric(position(), false);
           updateMediaSession();
           renderChrome();
           return;
         }
         if (st === YT.PlayerState.BUFFERING) {
           ytSwitching = false;
+          try {
+            if (typeof anchorYtClock === "function") anchorYtClock(e.target.getCurrentTime ? e.target.getCurrentTime() : 0, false);
+          } catch {}
           return;
         }
         if (st === YT.PlayerState.PAUSED) {
@@ -9080,6 +9311,9 @@
             try { state.yt.playVideo(); } catch {}
             return;
           }
+          try {
+            if (typeof anchorYtClock === "function") anchorYtClock(e.target.getCurrentTime ? e.target.getCurrentTime() : 0, false);
+          } catch {}
           // Any other pause is a real stop — reflect it on the play/pause icon
           // immediately, even if wantPlay is still true (the old `if (!wantPlay)`
           // gate left a stale "pause" icon when the video stopped for another
@@ -9650,6 +9884,103 @@
     return 0;
   }
 
+  let _audioTrackKey = "";
+  let _ytClockCtrl = null;
+  function getYtClockCtrl() {
+    if (!_ytClockCtrl) {
+      const lySync = (typeof MuchiLyricsSync !== "undefined" && MuchiLyricsSync) || (typeof window !== "undefined" && window.MuchiLyricsSync) || null;
+      if (lySync && typeof lySync.createAdaptivePlaybackClock === "function") {
+        _ytClockCtrl = lySync.createAdaptivePlaybackClock();
+      }
+    }
+    return _ytClockCtrl;
+  }
+  const _ytClock = { trackKey: "", basePos: 0, baseAt: 0, playing: false, lastRaw: -1 };
+  function anchorYtClock(posSec, isPlaying = state.playing, opts = {}) {
+    const cur = current();
+    const key = cur ? lyricsKey(cur) : "";
+    const raw = Math.max(0, Number(posSec) || 0);
+    const now = performance.now();
+    _ytClock.trackKey = key;
+    _ytClock.basePos = raw;
+    _ytClock.baseAt = now;
+    _ytClock.lastRaw = raw;
+    _ytClock.playing = Boolean(isPlaying);
+    const ctrl = getYtClockCtrl();
+    if (ctrl) {
+      ctrl.anchor(key, raw * 1000, now, { playing: isPlaying, switching: Boolean(opts && opts.switching) });
+    }
+  }
+  function smoothYtPosition() {
+    const raw = Math.max(0, Number(state.yt && state.yt.getCurrentTime && state.yt.getCurrentTime()) || 0);
+    const cur = current();
+    const key = cur ? lyricsKey(cur) : "";
+    const now = performance.now();
+    const rate = Number(state.prefs.speed || 1) || 1;
+    let ytState = -1;
+    try { ytState = state.yt && typeof state.yt.getPlayerState === "function" ? state.yt.getPlayerState() : -1; } catch {}
+    const playingId = typeof ytPlayingId === "function" ? ytPlayingId() : "";
+    const videoMismatch = Boolean(ytWanted && playingId && playingId !== ytWanted);
+    const d = (state.yt && typeof state.yt.getDuration === "function" && state.yt.getDuration()) || (cur && cur.duration) || 0;
+    const ctrl = getYtClockCtrl();
+    if (ctrl) {
+      const ms = ctrl.sample({
+        trackKey: key,
+        rawMs: raw * 1000,
+        nowMs: now,
+        playerState: ytState,
+        isPlaying: !ytSwitching && !videoMismatch && ytState === 1,
+        isSwitching: ytSwitching,
+        videoMismatch,
+        rate,
+        durationMs: d > 0 ? d * 1000 : 0,
+      });
+      return ms / 1000;
+    }
+    if (ytSwitching || videoMismatch || ytState === -1 || ytState === 5) {
+      return 0;
+    }
+    const isActuallyPlaying = ytState === 1;
+    if (_ytClock.trackKey !== key || Math.abs(raw - _ytClock.lastRaw) > 0.005 || !_ytClock.baseAt) {
+      _ytClock.trackKey = key;
+      _ytClock.basePos = raw;
+      _ytClock.baseAt = now;
+      _ytClock.lastRaw = raw;
+      _ytClock.playing = isActuallyPlaying;
+      return raw;
+    }
+    _ytClock.playing = isActuallyPlaying;
+    if (!isActuallyPlaying || ytState === 2 || ytState === 3) {
+      _ytClock.basePos = raw;
+      _ytClock.baseAt = now;
+      return raw;
+    }
+    const elapsed = Math.max(0, Math.min(0.36, ((now - _ytClock.baseAt) / 1000) * rate));
+    const est = _ytClock.basePos + elapsed;
+    return d > 0 ? Math.min(d, est) : est;
+  }
+
+  function maybeReconcileLyricsWithActualDuration(rawDurSec) {
+    const actualDur = Math.round(Number(rawDurSec) || 0);
+    if (actualDur <= 20) return;
+    const cur = current();
+    if (!cur || cur.source === "radio") return;
+    const prevCatalogDur = Math.round(Number(cur.duration) || 0);
+    cur.duration = actualDur;
+    const key = lyricsKey(cur);
+    const L = state.lyrics;
+    if (!L || L.key !== key || L._loading || L._instrumental || L._reconciledDur === actualDur) return;
+    const lyricRefDur = Math.round(Number(L._matchedDur || L._syncDur || prevCatalogDur) || 0);
+    const isMvMatch = Boolean(L.mvIntroOffsetMs > 0 || (L._matchedDur > 30 && actualDur > L._matchedDur + 12 && L.mode === "WORD"));
+    if (lyricRefDur > 20 && (Math.abs(actualDur - lyricRefDur) <= 5 || (isMvMatch && actualDur > lyricRefDur && actualDur - lyricRefDur <= 120))) {
+      L._reconciledDur = actualDur;
+      return;
+    }
+    if (L._reconcileAttemptedFor === actualDur) return;
+    L._reconcileAttemptedFor = actualDur;
+    loadLyrics(cur, { forceDurationRefresh: true, expectedDuration: actualDur });
+  }
+
   function position() {
     const t = current();
     if (!t) return 0;
@@ -9672,7 +10003,10 @@
     }
     const isUsingAudioEl = Boolean(t._playingViaAudio || (audio.src && audio.src.startsWith("blob:")));
     if ((t.source === "youtube" || !!t.videoId) && !isUsingAudioEl && state.yt && typeof state.yt.getCurrentTime === "function") {
-      return state.yt.getCurrentTime() || 0;
+      return smoothYtPosition();
+    }
+    if (_audioTrackKey && _audioTrackKey !== lyricsKey(t)) {
+      return _webSeekTarget >= 0 ? _webSeekTarget : 0;
     }
     if (_webSeekTarget >= 0 && audio.readyState < 1) {
       return _webSeekTarget;
@@ -9717,15 +10051,20 @@
       seekRaf = 0;
     }
     if (npActive && nativeSeekTo(at)) {
+      npPos = at;
+      npPosAt = npPlaying ? performance.now() : 0;
       updateProgress();
       highlightLyric(at, true);
+      scheduleLyricWordLoop();
       savePlayerSession(true);
       return;
     }
     const isUsingAudioEl = Boolean(t._playingViaAudio || (audio.src && audio.src.startsWith("blob:")));
     if ((t.source === "youtube" || !!t.videoId) && !isUsingAudioEl && state.yt && typeof state.yt.seekTo === "function") {
       state.yt.seekTo(at, true);
+      anchorYtClock(at, state.playing);
     } else {
+      _audioTrackKey = lyricsKey(t);
       _webSeekTarget = at;
       try {
         audio.currentTime = at;
@@ -9736,6 +10075,7 @@
     }
     updateProgress();
     highlightLyric(at, true);
+    scheduleLyricWordLoop();
     savePlayerSession(true);
   }
 
@@ -10113,6 +10453,9 @@
 
   function absArt(t) {
     const src = artUrl(t);
+    if (src && src.startsWith("/api/") && API_BASE) {
+      return API_BASE + src;
+    }
     try { return new URL(src, location.href).href; } catch { return src; }
   }
 
@@ -10357,7 +10700,7 @@
       let candidate = String(raw || "");
       if (candidate.startsWith("/")) candidate = API_BASE + candidate;
       if (!/^https?:\/\//i.test(candidate) || candidate === lastUrl) continue;
-      if (t._isPreviewStream || isOneMinuteCappedStreamUrl(candidate) || isUnwantedRemixStreamUrl(candidate, t.source)) continue;
+      if (t._isPreviewStream || isOneMinuteCappedStreamUrl(candidate) || (!t._allowFallbackAudioUrl && isUnwantedRemixStreamUrl(candidate, t.source))) continue;
       return candidate;
     }
     return "";
@@ -10743,17 +11086,32 @@
     }
     const posSec = Math.max(0, (Number(snap.positionMs) || 0) / 1000);
     const durSec = Math.max(0, (Number(snap.durationMs) || 0) / 1000);
-    npActive = snapActive || snapPlaying;
-    npPlaying = snapPlaying;
+    const keepPendingPlay = Boolean(
+      !forceHydrate &&
+      !snapPlaying &&
+      (Boolean(snap.resolving) || (Date.now() < npCmdUntil && (wantPlay || state.playing)))
+    );
+    const effectivePlaying = snapPlaying || keepPendingPlay;
+    npActive = snapActive || effectivePlaying;
+    npPlaying = snapPlaying ? true : (keepPendingPlay ? npPlaying : false);
     npSeenPlaying = npSeenPlaying || snapPlaying || posSec > 0;
     npPos = posSec;
-    npPosAt = snapPlaying ? performance.now() : 0;
-    if (durSec > 0) npDur = durSec;
-    state.playing = snapPlaying;
-    setWantPlay(snapPlaying);
-    showEl($("eqBars"), snapPlaying);
-    if (snapPlaying && !state.timer) startTimer();
-    else if (!snapPlaying) stopTimer();
+    npPosAt = snapPlaying ? performance.now() : (keepPendingPlay ? npPosAt : 0);
+    if (durSec > 0) {
+      npDur = durSec;
+      if (typeof maybeReconcileLyricsWithActualDuration === "function") maybeReconcileLyricsWithActualDuration(durSec);
+    }
+    if (!keepPendingPlay) {
+      state.playing = snapPlaying;
+      setWantPlay(snapPlaying);
+      showEl($("eqBars"), snapPlaying);
+      if (snapPlaying && !state.timer) startTimer();
+      else if (!snapPlaying) stopTimer();
+    } else if (!state.playing) {
+      state.playing = true;
+      setWantPlay(true);
+      showEl($("eqBars"), true);
+    }
     if (typeof updateMediaSession === "function") updateMediaSession();
     renderChrome();
     renderQueue();
@@ -10932,13 +11290,14 @@
       if (!offline && cur._nativeLastRoute !== "local" && !cur._nativeRefreshTried && !cur._nativeFallbackTried && (cur.videoId || cur.title)
           && (Number(cur._nativeAttemptCount) || 0) < NATIVE_MAX_ATTEMPTS) {
         cur._nativeRefreshTried = true;
+        cur._nativeRefreshFailed = false;
         cur.streamUrl = "";
         const candParam = Array.isArray(cur._ytCandidates) && cur._ytCandidates.length
           ? `&candidates=${encodeURIComponent(cur._ytCandidates.slice(0, 5).join(","))}`
           : "";
         const exclParam = cur.videoId ? `&exclude=${encodeURIComponent(cur.videoId)}` : "";
         const isrcParam = (cur && cur.isrc) ? `&isrc=${encodeURIComponent(cur.isrc)}` : "";
-        api(`/api/yt/stream?v=${encodeURIComponent(cur.videoId || "")}&title=${encodeURIComponent(cur.title || "")}&artist=${encodeURIComponent(artistName(cur) || cur.artist || "")}${isrcParam}${candParam}${exclParam}&allowPreview=0&refresh=1`, 10000)
+        api(`/api/yt/stream?v=${encodeURIComponent(cur.videoId || "")}&title=${encodeURIComponent(cur._resolvedTitle || cur.title || "")}&artist=${encodeURIComponent(cur._resolvedArtist || artistName(cur) || cur.artist || "")}${isrcParam}${candParam}${exclParam}&allowPreview=0&refresh=1`, 10000)
           .then((fresh) => {
             if (current() !== cur) return;
             if (fresh && fresh.url && !fresh.isPreview) {
@@ -10952,12 +11311,14 @@
             }
             throw new Error("no fresh stream");
           })
-          .catch(retryError);
+          .catch(() => {
+            cur._nativeRefreshFailed = true;
+            retryError();
+          });
         return;
       }
 
-      if (!offline && !cur._nativeFallbackTried && !cur._nativeRefreshTried
-          && (Number(cur._nativeAttemptCount) || 0) < NATIVE_MAX_ATTEMPTS) {
+      if (!offline && !cur._nativeFallbackTried && (Number(cur._nativeAttemptCount) || 0) < NATIVE_MAX_ATTEMPTS) {
         cur._nativeFallbackTried = true;
         const existingStream = nativeResolvedStreamCandidate(cur);
         cur.streamUrl = "";
@@ -10972,15 +11333,18 @@
           fallbackAttempt = playFallbackAudioForTrack(cur, true);
         }
         Promise.resolve(fallbackAttempt).then((ok) => {
+          cur._nativeFallbackInFlight = false;
           if (ok) return;
           retryError();
         }).catch(retryError);
         return;
       }
 
-      if (!offline && (!cur._nativeOnDeviceTried || (cur.videoId && cur._nativeOnDeviceVid !== String(cur.videoId)))
+      if (!offline && (!cur._nativeOnDeviceTried || (cur.videoId && cur._nativeOnDeviceVid !== String(cur.videoId)) || (Array.isArray(cur._ytCandidates) && cur._ytCandidates.length > 0 && cur._nativeOnDeviceVid !== String(cur.videoId || cur._ytCandidates[0])))
           && (cur.videoId || cur.title) && nativePlayer()
           && (Number(cur._nativeAttemptCount) || 0) < NATIVE_MAX_ATTEMPTS) {
+        const nextCandidateVid = (!cur.videoId && Array.isArray(cur._ytCandidates) && cur._ytCandidates.length) ? String(cur._ytCandidates[0]) : String(cur.videoId || "");
+        if (!cur.videoId && nextCandidateVid) cur.videoId = nextCandidateVid;
         cur._nativeOnDeviceTried = true;
         cur._nativeOnDeviceVid = String(cur.videoId || cur.title || "");
         cur.streamUrl = `yt:${cur.videoId || ""}`;
@@ -11153,6 +11517,7 @@
       }
       if (rawDur > 0 && !isStaleStartJump) {
         npDur = rawDur;
+        if (typeof maybeReconcileLyricsWithActualDuration === "function") maybeReconcileLyricsWithActualDuration(rawDur);
         const cur = current();
         if (cur && (!cur.duration || Math.abs(cur.duration - rawDur) > 2)) {
           cur.duration = Math.round(rawDur);
@@ -11163,7 +11528,7 @@
         if (!isStaleStartJump) npSeenPlaying = true;
         npPlaying = true;
         renderBufferState(false);
-        if (!state.playing && now >= npCmdUntil) {
+        if (!state.playing && (now >= npCmdUntil || wantPlay)) {
           state.playing = true;
           setWantPlay(true);
           showEl($("eqBars"), true);
@@ -11390,31 +11755,39 @@
       else toast("Couldn't add to YouTube Liked", true, "error");
     }
   }
-  // Remove/unlike a song from the connected user's YouTube Liked Videos.
+  // Remove/unlike a song from the connected user's YouTube Liked Videos (explicit user confirmation required).
   async function ytUnlikeTrack(track) {
     if (!ytConnected()) { toast("Connect your YouTube account in Settings", true, "error"); return; }
     const videoId = String((track && track.videoId) || (track && track.id && String(track.id).replace(/^ytlike:/, "")) || "").trim();
     if (!videoId) { toast("This song isn't a YouTube track", true, "error"); return; }
-    try {
-      await api("/api/youtube/unlike", 12000, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ videoId }),
-      });
-      if (state.ytLiked && Array.isArray(state.ytLiked.tracks)) {
-        state.ytLiked.tracks = state.ytLiked.tracks.filter(
-          (t) => t && t.id !== track.id && t.videoId !== videoId
-        );
-      }
-      toast("Removed from YouTube Liked Videos", true, "success");
-      if (state.view === "library") render();
-      loadYtLiked(true);
-    } catch (e) {
-      if (String((e && e.message) || "").indexOf("youtube") >= 0) { state.ytReconnect = true; toast("YouTube access expired — reconnect in Settings", true, "error"); }
-      else toast("Couldn't remove from YouTube Liked", true, "error");
-    }
+    const label = String((track && track.title) || "this video").trim();
+    showModal({
+      title: "Remove from YouTube Liked?",
+      body: `<p>Remove <strong>${escapeHTML(label)}</strong> from your YouTube Liked Videos?</p>`,
+      ok: "Remove",
+      onOk: async () => {
+        try {
+          await api("/api/youtube/unlike", 12000, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ videoId }),
+          });
+          if (state.ytLiked && Array.isArray(state.ytLiked.tracks)) {
+            state.ytLiked.tracks = state.ytLiked.tracks.filter(
+              (t) => t && t.id !== track.id && t.videoId !== videoId
+            );
+          }
+          toast("Removed from YouTube Liked Videos", true, "success");
+          if (state.view === "library") render();
+          loadYtLiked(true);
+        } catch (e) {
+          if (String((e && e.message) || "").indexOf("youtube") >= 0) { state.ytReconnect = true; toast("YouTube access expired — reconnect in Settings", true, "error"); }
+          else toast("Couldn't remove from YouTube Liked", true, "error");
+        }
+      },
+    });
   }
-  // Remove a song from one of the connected user's YouTube playlists.
+  // Remove a song from one of the connected user's YouTube playlists (explicit user confirmation required).
   async function ytRemoveFromPlaylist(track, activePl) {
     if (!ytConnected()) { toast("Connect your YouTube account in Settings", true, "error"); return; }
     const plStr = String(activePl || state.activePlaylist || "");
@@ -11427,31 +11800,39 @@
       toast("Couldn't remove from YouTube playlist", true, "error");
       return;
     }
-    try {
-      await api("/api/youtube/playlist/remove", 12000, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ playlistId, videoId, playlistItemId }),
-      });
-      if (state.ytOpen && String(state.ytOpen.id) === String(playlistId) && Array.isArray(state.ytOpen.tracks)) {
-        state.ytOpen.tracks = state.ytOpen.tracks.filter(
-          (t) => t && (playlistItemId ? t.playlistItemId !== playlistItemId : (t.id !== track.id && t.videoId !== videoId))
-        );
-      }
-      if (Array.isArray(state.ytPlaylists)) {
-        const plMeta = state.ytPlaylists.find((p) => p && String(p.id) === String(playlistId));
-        if (plMeta && typeof plMeta.count === "number" && plMeta.count > 0) {
-          plMeta.count = Math.max(0, plMeta.count - 1);
+    const label = String((track && track.title) || "this video").trim();
+    const plTitle = (state.ytOpen && state.ytOpen.title) || "YouTube playlist";
+    showModal({
+      title: "Remove from YouTube playlist?",
+      body: `<p>Remove <strong>${escapeHTML(label)}</strong> from <strong>${escapeHTML(plTitle)}</strong> on YouTube?</p>`,
+      ok: "Remove",
+      onOk: async () => {
+        try {
+          await api("/api/youtube/playlist/remove", 12000, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ playlistId, videoId, playlistItemId }),
+          });
+          if (state.ytOpen && String(state.ytOpen.id) === String(playlistId) && Array.isArray(state.ytOpen.tracks)) {
+            state.ytOpen.tracks = state.ytOpen.tracks.filter(
+              (t) => t && (playlistItemId ? t.playlistItemId !== playlistItemId : (t.id !== track.id && t.videoId !== videoId))
+            );
+          }
+          if (Array.isArray(state.ytPlaylists)) {
+            const plMeta = state.ytPlaylists.find((p) => p && String(p.id) === String(playlistId));
+            if (plMeta && typeof plMeta.count === "number" && plMeta.count > 0) {
+              plMeta.count = Math.max(0, plMeta.count - 1);
+            }
+          }
+          toast(`Removed from ${plTitle}`, true, "success");
+          if (state.view === "library") render();
+          loadYtPlaylists(true);
+        } catch (e) {
+          if (String((e && e.message) || "").indexOf("youtube") >= 0) { state.ytReconnect = true; toast("YouTube access expired — reconnect in Settings", true, "error"); }
+          else toast("Couldn't remove from YouTube playlist", true, "error");
         }
-      }
-      const plTitle = (state.ytOpen && state.ytOpen.title) || "YouTube playlist";
-      toast(`Removed from ${plTitle}`, true, "success");
-      if (state.view === "library") render();
-      loadYtPlaylists(true);
-    } catch (e) {
-      if (String((e && e.message) || "").indexOf("youtube") >= 0) { state.ytReconnect = true; toast("YouTube access expired — reconnect in Settings", true, "error"); }
-      else toast("Couldn't remove from YouTube playlist", true, "error");
-    }
+      },
+    });
   }
   // Pick one of the user's YouTube playlists and add the track to it.
   async function ytAddToPlaylist(track) {
@@ -11602,6 +11983,12 @@
   }
 
   function synthesizeSyncedLyrics(plainText, durSec) {
+    const vocalStartSec = arguments.length > 2 ? arguments[2] : null;
+    const core = (typeof MuchiCore !== "undefined" && MuchiCore) || (typeof window !== "undefined" && window.MuchiCore) || null;
+    const totalDur = Math.max(30, Number(durSec) || Number(duration()) || 180);
+    if (core && typeof core.synthesizeSyncedLyricsCore === "function") {
+      return core.synthesizeSyncedLyricsCore(plainText, totalDur, vocalStartSec);
+    }
     const raw = String(plainText || "").trim();
     if (!raw) return [];
     const rawLines = raw.split(/\r?\n/);
@@ -11613,20 +12000,25 @@
         if (entries.length > 0) pendingStanzaBreak = true;
         continue;
       }
-      if (/^\[(verse|chorus|bridge|intro|outro|pre-chorus|hook|instrumental|refrain|post-chorus).*?\]$/i.test(s)) {
+      if (/^\[(verse|chorus|bridge|intro|outro|pre-chorus|hook|instrumental|refrain|post-chorus|interlude).*?\]$/i.test(s)) {
         if (entries.length > 0) pendingStanzaBreak = true;
         continue;
       }
-      const words = s.split(/\s+/).filter(Boolean).length;
+      const cjkCount = (s.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g) || []).length;
+      const latinWords = s.replace(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g, " ").split(/\s+/).filter(Boolean).length;
+      const effWords = latinWords + cjkCount * 0.65;
       const chars = s.length;
-      const weight = Math.max(1.15, Math.min(4.2, 0.7 + words * 0.26 + chars * 0.014));
+      const weight = Math.max(1.15, Math.min(4.6, 0.7 + effWords * 0.26 + chars * 0.014));
       const pauseBefore = pendingStanzaBreak ? 0.95 : 0;
       pendingStanzaBreak = false;
       entries.push({ text: s, weight, pauseBefore });
     }
     if (!entries.length) return [];
-    const totalDur = Math.max(30, Number(durSec) || Number(duration()) || 180);
-    const startPad = Math.min(7.5, Math.max(2.8, totalDur * 0.048));
+    const detectedStart = Number(vocalStartSec);
+    const defaultStartPad = Math.min(8.0, Math.max(2.8, totalDur * 0.048));
+    const startPad = (Number.isFinite(detectedStart) && detectedStart >= 0.8 && detectedStart < totalDur * 0.38)
+      ? detectedStart
+      : defaultStartPad;
     const endPad = Math.min(9.0, Math.max(4.0, totalDur * 0.06));
     const usableSpan = Math.max(12, totalDur - startPad - endPad);
     const totalWeight = entries.reduce((acc, e) => acc + e.weight + e.pauseBefore, 0) || 1;
@@ -11655,13 +12047,23 @@
         }
       }
     }
+    const fmtTag = (secVal) => {
+      const s = Math.max(0, Number(secVal) || 0);
+      const mm = String(Math.floor(s / 60)).padStart(2, "0");
+      const ss = (s % 60).toFixed(2).padStart(5, "0");
+      return `${mm}:${ss}`;
+    };
     if (Array.isArray(synced) && synced.length) {
       for (const row of synced) {
         if (!row) continue;
-        const sec = Math.max(0, Number(row.t) || 0);
-        const mm = String(Math.floor(sec / 60)).padStart(2, "0");
-        const ss = (sec % 60).toFixed(2).padStart(5, "0");
-        lines.push(`[${mm}:${ss}]${String(row.text || "").replace(/\r?\n/g, " ").trim()}`);
+        if (row.exactWords && Array.isArray(row.words) && row.words.length) {
+          const wordTags = row.words
+            .map((w, idx) => `${idx > 0 && w.spaceBefore ? " " : ""}<${fmtTag(w.t)}>${String(w.w || "").replace(/\r?\n/g, " ")}`)
+            .join("");
+          lines.push(`[${fmtTag(row.t)}]${wordTags}`);
+        } else {
+          lines.push(`[${fmtTag(row.t)}]${String(row.text || "").replace(/\r?\n/g, " ").trim()}`);
+        }
       }
       return lines.join("\n");
     }
@@ -11679,6 +12081,7 @@
     const synced = [];
     const plainLines = [];
     let offsetSec = 0;
+    const core = (typeof MuchiCore !== "undefined" && MuchiCore) || (typeof window !== "undefined" && window.MuchiCore) || null;
     for (const rawLine of str.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line) continue;
@@ -11690,16 +12093,25 @@
       if (/^\[(ti|ar|al|au|by|length|re|ve):/i.test(line)) continue;
       const tags = [...line.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
       if (tags.length > 0) {
-        const text = line
-          .replace(/\[\d+:\d+(?:\.\d+)?\]/g, "")
-          .replace(/<\d+:\d+(?:\.\d+)?>/g, "")
-          .replace(/\s{2,}/g, " ")
-          .trim();
+        const lineBody = line.replace(/\[\d+:\d+(?:\.\d+)?\]/g, "");
+        const primarySec = Math.max(0, Number(tags[0][1]) * 60 + Number(tags[0][2]) - offsetSec);
+        const elrc = (tags.length === 1 && core && typeof core.parseElrcLineWords === "function")
+          ? core.parseElrcLineWords(lineBody, primarySec, offsetSec)
+          : {
+              text: lineBody.replace(/<\d+:\d+(?:\.\d+)?>/g, "").replace(/\s{2,}/g, " ").trim(),
+              words: null,
+              hasExactWordTiming: false,
+            };
         for (const m of tags) {
           const t = Math.max(0, Number(m[1]) * 60 + Number(m[2]) - offsetSec);
-          synced.push({ t: Number(t.toFixed(2)), text });
+          const entry = { t: Number(t.toFixed(2)), text: elrc.text };
+          if (elrc.hasExactWordTiming && Array.isArray(elrc.words) && elrc.words.length) {
+            entry.words = elrc.words;
+            entry.exactWords = true;
+          }
+          synced.push(entry);
         }
-        if (text) plainLines.push(text);
+        if (elrc.text) plainLines.push(elrc.text);
       } else {
         plainLines.push(line);
       }
@@ -11708,6 +12120,18 @@
     const lyrics = plainLines.join("\n").trim();
     if (!synced.length && !lyrics) return null;
     return { lyrics, synced };
+  }
+
+  function ensureLyricsWordTimings(L) {
+    if (!L || !Array.isArray(L.synced) || !L.synced.length || L._synthesized) return L;
+    const core = (typeof MuchiCore !== "undefined" && MuchiCore) || (typeof window !== "undefined" && window.MuchiCore) || null;
+    if (!core || typeof core.enrichSyncedLyricsWordTimings !== "function") return L;
+    const needsEnrich = L.synced.some((r) => r && !Array.isArray(r.words));
+    if (needsEnrich) {
+      L.synced = core.enrichSyncedLyricsWordTimings(L.synced, { synthesized: Boolean(L._synthesized) });
+    }
+    L._hasExactWordTiming = L.synced.some((r) => Boolean(r && r.exactWords && Array.isArray(r.words) && r.words.length));
+    return L;
   }
 
   function candidateLyricsKeys(t) {
@@ -11735,15 +12159,40 @@
   }
 
   async function saveOfflineLyrics(t, data) {
-    if (!t || !data || (!data.lyrics && (!Array.isArray(data.synced) || !data.synced.length))) return;
-    const syncedArr = Array.isArray(data.synced) ? data.synced : [];
+    if (!t || !data || (!data.lyrics && (!Array.isArray(data.synced) || !data.synced.length) && !data._instrumental && data.mode !== "INSTRUMENTAL")) return;
+    const rawSynced = Array.isArray(data.synced) ? data.synced : [];
+    const syncedArr = rawSynced.map((row) => {
+      const base = (row && row.exactWords && Array.isArray(row.words) && row.words.length)
+        ? { t: Number(row.t) || 0, text: String(row.text || ""), exactWords: true, words: row.words }
+        : { t: Number(row && row.t) || 0, text: String((row && row.text) || "") };
+      if (row && Number.isFinite(Number(row.end))) base.end = Number(row.end);
+      if (row && row.isBackground) base.isBackground = true;
+      return base;
+    });
     const plainStr = String(data.lyrics || (syncedArr.length ? syncedArr.map((x) => x.text).filter(Boolean).join("\n") : ""));
     const lrcStr = String(data.lrc || formatSyncedLrc(syncedArr, plainStr, t));
+    const isInst = Boolean(data._instrumental || data.instrumental || data.mode === "INSTRUMENTAL");
+    const hasExactWords = !isInst && syncedArr.some((r) => Boolean(r && r.exactWords));
+    const computedMode = isInst
+      ? "INSTRUMENTAL"
+      : String(data.mode || (hasExactWords ? "WORD" : (syncedArr.length && !data._synthesized ? "LINE" : "PLAIN")));
+    const upgradeVer = (data._wordUpgradeVer !== undefined && data._wordUpgradeVer !== null && Number.isFinite(Number(data._wordUpgradeVer)))
+      ? Number(data._wordUpgradeVer)
+      : (hasExactWords || isInst ? 3 : 0);
+    const matchedDurVal = Number(data._matchedDur || data.duration || data._syncDur || t.duration || 0) || 0;
     const payload = {
       lyrics: plainStr,
       synced: syncedArr,
       lrc: lrcStr,
+      mode: computedMode,
+      lrcOffsetMs: Number(data.lrcOffsetMs) || 0,
+      mvIntroOffsetMs: Number(data.mvIntroOffsetMs) || 0,
+      _providerSource: data._providerSource || "",
+      _instrumental: isInst,
       _synthesized: Boolean(data._synthesized),
+      _wordUpgradeVer: upgradeVer,
+      _matchedDur: matchedDurVal,
+      _matchedArtist: String(data._matchedArtist || ""),
       updatedAt: Date.now(),
     };
     const keys = candidateLyricsKeys(t);
@@ -11772,6 +12221,15 @@
             lyrics: payload.lyrics,
             synced: payload.synced,
             lrc: payload.lrc,
+            mode: payload.mode,
+            lrcOffsetMs: payload.lrcOffsetMs,
+            mvIntroOffsetMs: payload.mvIntroOffsetMs,
+            _providerSource: payload._providerSource,
+            _instrumental: payload._instrumental,
+            _synthesized: payload._synthesized,
+            _wordUpgradeVer: payload._wordUpgradeVer,
+            _matchedDur: payload._matchedDur,
+            _matchedArtist: payload._matchedArtist,
           });
         }
       } catch {}
@@ -11780,35 +12238,65 @@
       saved.lyrics = payload.lyrics;
       saved.synced = payload.synced;
       saved.lrc = payload.lrc;
+      saved.mode = payload.mode;
+      saved.lrcOffsetMs = payload.lrcOffsetMs;
+      saved.mvIntroOffsetMs = payload.mvIntroOffsetMs;
+      saved._providerSource = payload._providerSource;
+      saved._instrumental = payload._instrumental;
+      saved._synthesized = payload._synthesized;
+      saved._wordUpgradeVer = payload._wordUpgradeVer;
+      saved._matchedDur = payload._matchedDur;
+      saved._matchedArtist = payload._matchedArtist;
       saved.hasOfflineLyrics = true;
       save("aura.downloads", state.downloads);
     }
     t.lyrics = payload.lyrics;
-    t.synced = payload.synced;
+    t.synced = rawSynced;
     t.lrc = payload.lrc;
+    t.mode = payload.mode;
+    t.lrcOffsetMs = payload.lrcOffsetMs;
+    t.mvIntroOffsetMs = payload.mvIntroOffsetMs;
+    t._providerSource = payload._providerSource;
+    t._instrumental = payload._instrumental;
+    t._synthesized = payload._synthesized;
+    t._wordUpgradeVer = payload._wordUpgradeVer;
+    t._matchedDur = payload._matchedDur;
+    t._matchedArtist = payload._matchedArtist;
   }
 
-  async function getOfflineLyrics(t) {
+  async function getOfflineLyrics(t, includeTrackData = true) {
     if (!t) return null;
-    if (Array.isArray(t.synced) && t.synced.length) {
-      return { lyrics: t.lyrics || "", synced: t.synced, lrc: t.lrc || "" };
+    const extraFields = (obj) => ({
+      mode: obj.mode || undefined,
+      lrcOffsetMs: Number(obj.lrcOffsetMs) || 0,
+      mvIntroOffsetMs: Number(obj.mvIntroOffsetMs) || 0,
+      _providerSource: obj._providerSource || "",
+      _instrumental: Boolean(obj._instrumental || obj.mode === "INSTRUMENTAL"),
+      _wordUpgradeVer: Number(obj._wordUpgradeVer) || 0,
+      _matchedDur: Number(obj._matchedDur || obj._syncDur || 0) || 0,
+      _matchedArtist: String(obj._matchedArtist || ""),
+    });
+    if (includeTrackData && (t._instrumental || (Array.isArray(t.synced) && t.synced.length))) {
+      return { lyrics: t.lyrics || "", synced: Array.isArray(t.synced) ? t.synced : [], lrc: t.lrc || "", _synthesized: Boolean(t._synthesized), ...extraFields(t) };
     }
-    if (t.lrc) {
+    if (includeTrackData && t.lrc) {
       const parsedT = parseLrcText(t.lrc);
-      if (parsedT && (parsedT.synced.length || parsedT.lyrics)) return { ...parsedT, lrc: t.lrc };
+      if (parsedT && (parsedT.synced.length || parsedT.lyrics)) return { ...parsedT, lrc: t.lrc, _synthesized: Boolean(t._synthesized), ...extraFields(t) };
     }
     const saved = findSavedTrack(t);
     if (saved) {
-      if ((Array.isArray(saved.synced) && saved.synced.length) || saved.lyrics) {
+      if (saved._instrumental || (Array.isArray(saved.synced) && saved.synced.length) || saved.lyrics) {
         return {
           lyrics: saved.lyrics || "",
           synced: Array.isArray(saved.synced) ? saved.synced : [],
           lrc: saved.lrc || "",
+          _synthesized: Boolean(saved._synthesized),
+          ...extraFields(saved),
         };
       }
       if (saved.lrc) {
         const parsedSaved = parseLrcText(saved.lrc);
-        if (parsedSaved && (parsedSaved.synced.length || parsedSaved.lyrics)) return { ...parsedSaved, lrc: saved.lrc };
+        if (parsedSaved && (parsedSaved.synced.length || parsedSaved.lyrics)) return { ...parsedSaved, lrc: saved.lrc, _synthesized: Boolean(saved._synthesized), ...extraFields(saved) };
       }
     }
     const keys = candidateLyricsKeys(t);
@@ -11816,17 +12304,18 @@
       try {
         const rec = await idbGet(`lyrics:${k}`);
         if (rec) {
-          if ((Array.isArray(rec.synced) && rec.synced.length) || rec.lyrics) {
+          if (rec._instrumental || (Array.isArray(rec.synced) && rec.synced.length) || rec.lyrics) {
             return {
               lyrics: rec.lyrics || "",
               synced: Array.isArray(rec.synced) ? rec.synced : [],
               lrc: rec.lrc || "",
               _synthesized: Boolean(rec._synthesized),
+              ...extraFields(rec),
             };
           }
           if (rec.lrc) {
             const parsedRec = parseLrcText(rec.lrc);
-            if (parsedRec) return { ...parsedRec, lrc: rec.lrc };
+            if (parsedRec) return { ...parsedRec, lrc: rec.lrc, _synthesized: Boolean(rec._synthesized), ...extraFields(rec) };
           }
         }
       } catch {}
@@ -11837,16 +12326,18 @@
         const audioRec = await idbGet(k);
         if (!audioRec) continue;
         if (typeof audioRec === "object" && !(audioRec instanceof Blob)) {
-          if ((Array.isArray(audioRec.synced) && audioRec.synced.length) || audioRec.lyrics) {
+          if (audioRec._instrumental || (Array.isArray(audioRec.synced) && audioRec.synced.length) || audioRec.lyrics) {
             return {
               lyrics: audioRec.lyrics || "",
               synced: Array.isArray(audioRec.synced) ? audioRec.synced : [],
               lrc: audioRec.lrc || "",
+              _synthesized: Boolean(audioRec._synthesized),
+              ...extraFields(audioRec),
             };
           }
           if (audioRec.lrc) {
             const parsedAudioLrc = parseLrcText(audioRec.lrc);
-            if (parsedAudioLrc) return { ...parsedAudioLrc, lrc: audioRec.lrc };
+            if (parsedAudioLrc) return { ...parsedAudioLrc, lrc: audioRec.lrc, _synthesized: Boolean(audioRec._synthesized), ...extraFields(audioRec) };
           }
         }
         // Fallback: read embedded USLT / ©lyr metadata directly from the downloaded audio blob if present
@@ -11863,8 +12354,8 @@
         }
       } catch {}
     }
-    if (t.lyrics) {
-      return { lyrics: t.lyrics, synced: [] };
+    if (includeTrackData && t.lyrics) {
+      return { lyrics: t.lyrics, synced: [], _synthesized: Boolean(t._synthesized), ...extraFields(t) };
     }
     return null;
   }
@@ -11872,30 +12363,86 @@
   async function ensureOfflineLyricsForTrack(t) {
     if (!t || t.source === "radio") return null;
     const existing = await getOfflineLyrics(t);
-    if (existing && Array.isArray(existing.synced) && existing.synced.length && !existing._synthesized) {
+    const existingIsInst = Boolean(existing && (existing._instrumental || existing.mode === "INSTRUMENTAL"));
+    const existingHasExactWords = Boolean(
+      existing && !existing._synthesized && Array.isArray(existing.synced) && existing.synced.some((r) => Boolean(r && r.exactWords))
+    );
+    const existingUpgraded = Boolean(existing && Number(existing._wordUpgradeVer || 0) >= 2 && Array.isArray(existing.synced) && existing.synced.length && !existing._synthesized);
+    if (existing && (existingIsInst || existingHasExactWords || existingUpgraded)) {
       await saveOfflineLyrics(t, existing);
+      return existing;
+    }
+    const isNetworkOff = Boolean(
+      state.offlineMode ||
+      state.isNetworkOffline ||
+      (typeof navigator !== "undefined" && navigator.onLine === false)
+    );
+    if (isNetworkOff && existing) {
       return existing;
     }
     const meta = cleanLyricsMeta(t);
     const dur = Math.round(Number(t.duration || duration() || 0)) || 0;
     let found = null;
-    try {
-      const data = await api(
-        `/api/lyrics?title=${encodeURIComponent(meta.cleanTitle)}&artist=${encodeURIComponent(meta.cleanArtist)}${dur ? `&duration=${dur}` : ""}`,
-        8000
-      );
-      if (data && (data.lyrics || (Array.isArray(data.synced) && data.synced.length))) {
-        found = { lyrics: data.lyrics || "", synced: data.synced || [] };
-      }
-    } catch {}
-    if (!found && meta.altTitle) {
+    const lyProv = (typeof MuchiLyricsProviders !== "undefined" && MuchiLyricsProviders) || (typeof window !== "undefined" && window.MuchiLyricsProviders) || null;
+    const lyParse = (typeof MuchiLyricsParsers !== "undefined" && MuchiLyricsParsers) || (typeof window !== "undefined" && window.MuchiLyricsParsers) || null;
+    if (lyProv && lyParse && typeof lyProv.fetchTrackLyricsWaterfall === "function") {
+      try {
+        const ast = await lyProv.fetchTrackLyricsWaterfall(
+          {
+            id: t.id,
+            title: t.title,
+            artist: artistName(t) || t.artist || "",
+            album: t.album || "",
+            duration: dur || 0,
+          },
+          { apiBase: typeof API_BASE === "string" ? API_BASE : "" }
+        );
+        if (ast) {
+          if (ast.mode === "INSTRUMENTAL" || ast.instrumental) {
+            found = { lyrics: "", synced: [], _instrumental: true, mode: "INSTRUMENTAL", _providerSource: ast.source || "lrclib" };
+          } else if (ast.mode === "WORD" || ast.mode === "LINE") {
+            const astRows = lyParse.astToLegacySyncedRows(ast);
+            if (astRows && astRows.length) {
+              found = {
+                lyrics: ast.plainText || astRows.map((r) => r.text).join("\n"),
+                synced: astRows,
+                mode: ast.mode,
+                lrcOffsetMs: ast.lrcOffsetMs || 0,
+                _providerSource: ast.source || "network",
+              };
+            }
+          } else if (ast.mode === "PLAIN" && ast.plainText) {
+            found = { lyrics: ast.plainText, synced: [], mode: "PLAIN", _providerSource: ast.source || "plain" };
+          }
+        }
+      } catch {}
+    }
+    if (!found || (!found._instrumental && (!found.synced || !found.synced.length || !found.synced.some((r) => Boolean(r && r.exactWords))))) {
+      try {
+        const data = await api(
+          `/api/lyrics?title=${encodeURIComponent(meta.cleanTitle)}&artist=${encodeURIComponent(meta.cleanArtist)}${dur ? `&duration=${dur}` : ""}`,
+          8000
+        );
+        if (data && (data.instrumental === true || data.mode === "INSTRUMENTAL")) {
+          found = { lyrics: "", synced: [], _instrumental: true, mode: "INSTRUMENTAL", _providerSource: data.source || "lrclib" };
+        } else if (data && ((Array.isArray(data.synced) && data.synced.length) || (!found && data.lyrics))) {
+          const cand = { lyrics: data.lyrics || "", synced: data.synced || [], lrcOffsetMs: data.lrcOffsetMs || 0, _matchedDur: Number(data.duration) || dur, _providerSource: data.source || "network" };
+          const candExact = Array.isArray(cand.synced) && cand.synced.some((r) => Boolean(r && r.exactWords));
+          const foundExact = Boolean(found && Array.isArray(found.synced) && found.synced.some((r) => Boolean(r && r.exactWords)));
+          if (!found || candExact || (!foundExact && cand.synced.length)) {
+            found = cand;
+          }
+        }
+      } catch {}
+    }
+    if ((!found || (!found._instrumental && (!found.synced || !found.synced.length))) && meta.altTitle) {
       try {
         const dataAlt = await api(
           `/api/lyrics?title=${encodeURIComponent(meta.altTitle)}&artist=${encodeURIComponent(meta.altArtist)}${dur ? `&duration=${dur}` : ""}`,
           7000
         );
         if (dataAlt && (dataAlt.lyrics || (Array.isArray(dataAlt.synced) && dataAlt.synced.length))) {
-          found = { lyrics: dataAlt.lyrics || "", synced: dataAlt.synced || [] };
+          found = { lyrics: dataAlt.lyrics || "", synced: dataAlt.synced || [], lrcOffsetMs: dataAlt.lrcOffsetMs || 0, _matchedDur: Number(dataAlt.duration) || dur, _providerSource: dataAlt.source || "network" };
         }
       } catch {}
     }
@@ -11904,16 +12451,21 @@
         found = await fetchLyricsBrowserFallback(meta, dur);
       } catch {}
     }
-    if (!found && existing) found = existing;
+    const foundHasTimed = Boolean(found && !found._synthesized && Array.isArray(found.synced) && found.synced.length);
+    const existingHasTimed = Boolean(existing && !existing._synthesized && Array.isArray(existing.synced) && existing.synced.length);
+    if (!found || (existing && !found._instrumental && existingHasTimed && !foundHasTimed)) {
+      if (existing) found = existing;
+    }
     if (found) {
-      if ((!Array.isArray(found.synced) || !found.synced.length) && found.lyrics) {
+      if (!found._instrumental && (!Array.isArray(found.synced) || !found.synced.length) && found.lyrics) {
         found.synced = synthesizeSyncedLyrics(found.lyrics, dur || 180);
         found._synthesized = true;
       }
-      if (!found.lyrics && Array.isArray(found.synced) && found.synced.length) {
+      if (!found._instrumental && !found.lyrics && Array.isArray(found.synced) && found.synced.length) {
         found.lyrics = found.synced.map((r) => r.text).filter(Boolean).join("\n");
       }
-      found.lrc = formatSyncedLrc(found.synced, found.lyrics, t);
+      found.lrc = found._instrumental ? "" : formatSyncedLrc(found.synced, found.lyrics, t);
+      found._wordUpgradeVer = 2;
       await saveOfflineLyrics(t, found);
     }
     return found;
@@ -12022,17 +12574,45 @@
   function lyricsBodyHTML() {
     const L = state.lyrics;
     if (!L) return `<div class="ly-wait">Looking up lyrics…</div>`;
+    const isInst = Boolean(L._instrumental || L.mode === "INSTRUMENTAL");
+    const lyView = (typeof MuchiLyricsView !== "undefined" && MuchiLyricsView) || (typeof window !== "undefined" && window.MuchiLyricsView) || null;
+    const lyCache = (typeof MuchiLyricsCache !== "undefined" && MuchiLyricsCache) || (typeof window !== "undefined" && window.MuchiLyricsCache) || null;
+    if (isInst) {
+      return lyView && typeof lyView.instrumentalTrackBadgeHTML === "function"
+        ? lyView.instrumentalTrackBadgeHTML(L._providerSource || "")
+        : `<div class="ly-instrumental-badge" data-lyrics-mode="INSTRUMENTAL"><strong>Instrumental Track</strong><p>No sung vocals detected.</p></div>`;
+    }
     if ((!Array.isArray(L.synced) || !L.synced.length) && L.lyrics) {
       const effDur = Math.round(Number(duration() || (current() && current().duration) || 180));
       L.synced = synthesizeSyncedLyrics(L.lyrics, effDur);
       L._synthesized = true;
       L._syncDur = effDur;
     }
+    if (Array.isArray(L.synced) && L.synced.length && !L._synthesized) {
+      ensureLyricsWordTimings(L);
+    }
     const synced = Array.isArray(L.synced) && L.synced.length ? L.synced : null;
     if (synced) {
-      return synced.map((l, i) =>
-        `<button type="button" class="ly-line${i === lyActive ? " on" : ""}" data-ly="${i}" data-ly-t="${Number(l.t) || 0}">${escapeHTML(l.text || " ")}</button>`
-      ).join("");
+      const activeCalOffset = lyCache
+        ? (typeof lyCache.getEffectiveUserOffsetMs === "function" ? lyCache.getEffectiveUserOffsetMs(current()) : (typeof lyCache.getSyncOffsetMs === "function" ? lyCache.getSyncOffsetMs() : 0))
+        : 0;
+      const calHtml = !L._synthesized && lyView && typeof lyView.calibratorControlsHTML === "function"
+        ? `<div class="ly-native-cal-bar">${lyView.calibratorControlsHTML(activeCalOffset)}</div>`
+        : "";
+      const gapBanner = !L._synthesized && lyView && typeof lyView.instrumentalGapBannerHTML === "function"
+        ? lyView.instrumentalGapBannerHTML(null)
+        : "";
+      return `${calHtml}${gapBanner}${synced.map((l, i) => {
+        const bgCls = l && l.isBackground ? " is-bg-vocal" : "";
+        const words = !L._synthesized && Array.isArray(l.words) && l.words.length ? l.words : null;
+        if (words) {
+          const wordHtml = words.map((w, wi) =>
+            `${wi > 0 && w.spaceBefore ? " " : ""}<span class="ly-word" data-wi="${wi}"${l.exactWords ? ` data-wt="${Number(w.t) || 0}"` : ""}>${escapeHTML(w.w)}</span>`
+          ).join("");
+          return `<button type="button" class="ly-line is-word-timed${bgCls}${i === lyActive ? " on" : ""}" data-ly="${i}" data-ly-t="${Number(l.t) || 0}">${wordHtml}</button>`;
+        }
+        return `<button type="button" class="ly-line${bgCls}${i === lyActive ? " on" : ""}" data-ly="${i}" data-ly-t="${Number(l.t) || 0}">${escapeHTML(l.text || " ")}</button>`;
+      }).join("")}`;
     }
     if (L.lyrics) return `<pre class="ly-plain">${escapeHTML(L.lyrics)}</pre>`;
     return `<div class="ly-wait"><h3>Lyrics aren’t available</h3><p>Not every recording has words on file. Try another version of the song.</p></div>`;
@@ -12040,44 +12620,67 @@
 
   function bindLyricLines(box) {
     if (!box) return;
+    const lyView = (typeof MuchiLyricsView !== "undefined" && MuchiLyricsView) || (typeof window !== "undefined" && window.MuchiLyricsView) || null;
     box.querySelectorAll("[data-ly]").forEach((el) => {
+      if (el._muchiLyricLineBound) return;
+      el._muchiLyricLineBound = true;
       el.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
         hapticFeedback("selection");
         lyFollow = true;
-        seekTo(Number(el.dataset.lyT) || 0);
+        if (lyView && typeof lyView.clearManualScrollPause === "function") {
+          lyView.clearManualScrollPause(box, false);
+        }
+        const wordEl = ev.target && ev.target.closest ? ev.target.closest("[data-wt]") : null;
+        const targetSec = wordEl && Number.isFinite(Number(wordEl.dataset.wt))
+          ? Number(wordEl.dataset.wt)
+          : (Number(el.dataset.lyT) || 0);
+        seekTo(targetSec);
         setTimeout(() => {
           lyFollow = true;
           highlightLyric(position(), true);
         }, 50);
       });
     });
+    if (lyView && typeof lyView.bindCalibratorControls === "function") {
+      lyView.bindCalibratorControls(box, () => highlightLyric(position(), true), () => current());
+    }
+    if (lyView && typeof lyView.bindLyricsScrollOverride === "function") {
+      lyView.bindLyricsScrollOverride(box, () => {
+        lyFollow = true;
+        highlightLyric(position(), true);
+      });
+    }
   }
 
   function paintLyricsBox() {
     const box = $("lyScroll") || document.querySelector(".ly-scroll");
     if (!box) return false;
+    _lyWordActiveLine = -1;
     box.innerHTML = lyricsBodyHTML();
     bindLyricLines(box);
     lyFollow = true;
     highlightLyric(position(), true);
+    scheduleLyricWordLoop();
     return true;
   }
 
   function parseBrowserLyricsHit(hit) {
     if (!hit || hit.instrumental) return null;
     const synced = [];
+    let lrcOffsetMs = 0;
     if (hit.syncedLyrics) {
       const parsedLrc = parseLrcText(hit.syncedLyrics);
       if (parsedLrc && Array.isArray(parsedLrc.synced) && parsedLrc.synced.length) {
         synced.push(...parsedLrc.synced);
+        if (parsedLrc.lrcOffsetMs) lrcOffsetMs = Number(parsedLrc.lrcOffsetMs) || 0;
       }
     }
     const plainFromSynced = synced.length ? synced.map((r) => r.text).filter(Boolean).join("\n") : "";
     const lyrics = String(hit.plainLyrics || plainFromSynced || "").trim();
     if (!lyrics && !synced.length) return null;
-    return { lyrics, synced, duration: Number(hit.duration) || 0 };
+    return { lyrics, synced, lrcOffsetMs, duration: Number(hit.duration) || 0 };
   }
 
   function cleanLyricsMeta(t) {
@@ -12096,6 +12699,7 @@
       .split("·")[0]
       .split("|")[0]
       .replace(/\s*-\s*Topic$/i, "")
+      .replace(/([a-z0-9])vevo\b/gi, "$1")
       .replace(/\bVEVO\b/gi, "")
       .replace(/\s*\b(official|music|channel|records|recordings|entertainment)\b$/i, "")
       .trim();
@@ -12104,13 +12708,13 @@
       /^(youtube|various artists|unknown|unknown artist|topic|t-series|zee music company|sony music india|yash raj films|yrf|saregama|tips official|speed records|desi melodies)$/i.test(String(s || "").trim());
 
     const allArtists = rawArtistBase
-      .split(/\s*(?:,|&|\/|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b)\s*/i)
+      .split(/\s*(?:,|&|\/|、|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b)\s*/i)
       .map((s) => s.trim())
       .filter((s) => s && !isGenericLabel(s));
 
     const featInTitle = rawTitle.match(/(?:feat\.?|ft\.?|featuring|with)\s+([^)\]-]+)/i);
     if (featInTitle) {
-      for (const fp of featInTitle[1].split(/\s*(?:,|&)\s*/)) {
+      for (const fp of featInTitle[1].split(/\s*(?:,|&|、)\s*/)) {
         const fc = fp.trim();
         if (fc && !isGenericLabel(fc) && !allArtists.some((a) => a.toLowerCase() === fc.toLowerCase())) {
           allArtists.push(fc);
@@ -12142,7 +12746,8 @@
       }
     }
     const coreTitle = cleanTitle.replace(/\s*[\[(][^)\]]*[)\]]/g, " ").replace(/\s{2,}/g, " ").trim() || cleanTitle;
-    return { cleanTitle, coreTitle, cleanArtist, altTitle, altArtist, allArtists };
+    const isMv = /\b(official\s+(?:music\s+)?video|music\s+video|official\s+hd\s+video|official\s+4k\s+video|lyric\s+video|visuali[sz]er|m\/v|\bmv\b)\b/i.test(rawTitle);
+    return { cleanTitle, coreTitle, cleanArtist, altTitle, altArtist, allArtists, isMv };
   }
 
   function pickBestBrowserLyricsHit(rows, meta, dur) {
@@ -12157,12 +12762,21 @@
         .trim();
     const wantT = fold(meta.coreTitle || meta.cleanTitle || "");
     const wantArts = ((meta.allArtists && meta.allArtists.length) ? meta.allArtists : [meta.cleanArtist]).map(fold).filter(Boolean);
-    const wantIsAlt = /\b(slowed|sped\s*up|nightcore|remix|live|karaoke)\b/i.test(meta.cleanTitle || "");
+    const altRe = /\b(slowed|sped\s*up|nightcore|remix|live|karaoke|mixed|dj\s*mix|mashup|cover|mtv\s*unplugged|unplugged|acoustic|symphonic|orchestral|stripped|piano\s*version|tribute|8d)\b/i;
+    const wantIsAlt = altRe.test(meta.cleanTitle || "");
+    const allowMvShorter = Boolean(meta.isMv);
     let best = null;
     let bestScore = -Infinity;
     for (const item of rows) {
       const parsed = parseBrowserLyricsHit(item);
       if (!parsed) continue;
+      const itemIsAlt = altRe.test(`${item.trackName || ""} ${item.albumName || ""}`);
+      if (itemIsAlt && !wantIsAlt) continue;
+      const itemDur = Number(item.duration) || (parsed.synced.length ? parsed.synced[parsed.synced.length - 1].t + 6 : 0);
+      const mvTol = (allowMvShorter && itemDur < dur) ? 45 : 18;
+      if (dur > 45 && itemDur > 0 && parsed.synced.length && Math.abs(itemDur - dur) > mvTol) {
+        continue;
+      }
       let sc = 0;
       if (parsed.synced && parsed.synced.length >= 4) sc += 120;
       else if (parsed.lyrics) sc += 20;
@@ -12181,17 +12795,21 @@
         }
       }
       if (wantArts.length && ia) {
-        if (wantArts.some((wa) => ia === wa || ia.includes(wa) || wa.includes(ia))) sc += 70;
-        else sc -= 35;
+        const iaWords = ia.split(" ").filter(Boolean);
+        const exactOrWord = wantArts.some((wa) => {
+          if (ia === wa || ia.includes(wa) || wa.includes(ia)) return true;
+          const waWords = wa.split(" ").filter((w) => w.length >= 2);
+          return waWords.some((w) => iaWords.includes(w));
+        });
+        if (exactOrWord) sc += 70;
+        else continue;
       }
-      const itemIsAlt = /\b(slowed|sped\s*up|nightcore|remix|live|karaoke)\b/i.test(`${item.trackName || ""} ${item.albumName || ""}`);
-      if (itemIsAlt && !wantIsAlt) sc -= 110;
-      const itemDur = Number(item.duration) || (parsed.synced.length ? parsed.synced[parsed.synced.length - 1].t + 6 : 0);
       if (dur > 45 && itemDur > 0) {
         const diff = Math.abs(itemDur - dur);
         if (diff <= 4) sc += 55;
         else if (diff <= 10) sc += 30;
-        else if (diff > 35) sc -= 90;
+        else if (allowMvShorter && itemDur < dur && diff <= 45) sc += 18;
+        else sc -= 90;
       }
       if (sc > bestScore) {
         bestScore = sc;
@@ -12226,9 +12844,9 @@
         if (dur > 0) {
           urls.push(`https://lrclib.net/api/get?artist_name=${encodeURIComponent(p.a)}&track_name=${encodeURIComponent(p.t)}&duration=${dur}`);
         }
-        urls.push(`https://lrclib.net/api/get?artist_name=${encodeURIComponent(p.a)}&track_name=${encodeURIComponent(p.t)}`);
         urls.push(`https://lrclib.net/api/search?track_name=${encodeURIComponent(p.t)}&artist_name=${encodeURIComponent(p.a)}`);
         urls.push(`https://lrclib.net/api/search?q=${encodeURIComponent(`${p.a} ${p.t}`)}`);
+        urls.push(`https://lrclib.net/api/get?artist_name=${encodeURIComponent(p.a)}&track_name=${encodeURIComponent(p.t)}`);
       }
     }
     if (meta.coreTitle) {
@@ -12251,8 +12869,9 @@
             if (picked.synced && picked.synced.length) return picked;
             if (!bestPlain && picked.lyrics) bestPlain = picked;
           }
-        } else {
-          const parsed = parseBrowserLyricsHit(data);
+        } else if (data && typeof data === "object") {
+          const pickedSingle = pickBestBrowserLyricsHit([data], meta, dur);
+          const parsed = pickedSingle || (!dur ? parseBrowserLyricsHit(data) : null);
           if (parsed) {
             if (parsed.synced && parsed.synced.length) return parsed;
             if (!bestPlain && parsed.lyrics) bestPlain = parsed;
@@ -12283,120 +12902,249 @@
     return null;
   }
 
-  async function loadLyrics(t) {
+  async function loadLyrics(t, opts = {}) {
+    if (loadLyrics._abortCtrl) {
+      try { loadLyrics._abortCtrl.abort(); } catch {}
+      loadLyrics._abortCtrl = null;
+    }
     if (!t || t.source === "radio") {
       state.lyrics = { lyrics: "", synced: [], key: lyricsKey(t) };
       if (state.view === "now") paintLyricsBox() || render();
       return;
     }
     const key = lyricsKey(t);
-    if (state.lyrics && state.lyrics.key === key && (state.lyrics.lyrics || (state.lyrics.synced && state.lyrics.synced.length))) {
-      lyActive = -1;
-      if (state.view === "now") paintLyricsBox() || render();
-      highlightLyric(position(), true);
-      if (Array.isArray(state.lyrics.synced) && state.lyrics.synced.length > 0 && !state.lyrics._synthesized) {
-        return;
-      }
-    }
-    if (t._fromNativeAppCache) {
-      const nc = getNativeAppAudioCache(t);
-      const cachedLyr = (nc && nc.lyrics && (nc.lyrics.lyrics || (Array.isArray(nc.lyrics.synced) && nc.lyrics.synced.length)))
-        ? nc.lyrics
-        : null;
-      if (cachedLyr) {
-        const effDur = Math.round(Number(duration() || t.duration || 180));
-        let syncedRows = Array.isArray(cachedLyr.synced) ? cachedLyr.synced : [];
-        let isSynth = Boolean(cachedLyr._synthesized);
-        if ((!syncedRows.length || isSynth) && cachedLyr.lyrics) {
-          syncedRows = synthesizeSyncedLyrics(cachedLyr.lyrics, effDur);
-          isSynth = true;
-        }
-        lyActive = -1;
-        state.lyrics = {
-          lyrics: cachedLyr.lyrics || "",
-          synced: syncedRows,
-          _synthesized: isSynth,
-          _syncDur: effDur,
-          key,
-        };
-        if (state.view === "now") paintLyricsBox() || render();
-        highlightLyric(position(), true);
-        if (syncedRows.length && !isSynth) {
-          return;
-        }
-      }
-    }
-    const gen = ++lyricsGen;
-    lyActive = -1;
-    if (!state.lyrics || state.lyrics.key !== key) {
-      state.lyrics = { key, lyrics: "", synced: [] };
-    }
-    const dur = Math.round(Number(duration() || t.duration || 0)) || 0;
+    const forceDurationRefresh = Boolean(opts && opts.forceDurationRefresh);
+    const expectedDur = Math.round(Number((opts && opts.expectedDuration) || duration() || t.duration || 0)) || 0;
+    const isDurStaleAgainst = (obj) => {
+      if (!obj || expectedDur <= 20) return false;
+      const refD = Math.round(Number(obj._matchedDur || obj._syncDur || 0) || 0);
+      return refD > 20 && Math.abs(refD - expectedDur) > 6;
+    };
     const isNetworkOff = Boolean(
       state.offlineMode ||
       state.isNetworkOffline ||
       (typeof navigator !== "undefined" && navigator.onLine === false)
     );
+    const isOfflinePlayback = Boolean(isNetworkOff || t._playingFromOfflineFile);
+    if (!forceDurationRefresh && state.lyrics && state.lyrics.key === key && (state.lyrics._instrumental || state.lyrics.lyrics || (state.lyrics.synced && state.lyrics.synced.length))) {
+      lyActive = -1;
+      if (!isOfflinePlayback && state.lyrics._source === "offline") {
+        state.lyrics._source = "network";
+      }
+      if (state.view === "now") paintLyricsBox() || render();
+      if (typeof syncNativeLyrics === "function" && $("nativePlayerModal")?.classList.contains("open")) {
+        syncNativeLyrics();
+      }
+      highlightLyric(position(), true);
+      const hasExactWordsMem = Boolean(
+        state.lyrics._instrumental ||
+        state.lyrics.mode === "WORD" ||
+        (Array.isArray(state.lyrics.synced) && state.lyrics.synced.some((r) => Boolean(r && r.exactWords)))
+      );
+      const memUpgraded = Number(state.lyrics._wordUpgradeVer || 0) >= 3 && Array.isArray(state.lyrics.synced) && state.lyrics.synced.length > 0 && !state.lyrics._synthesized;
+      if (isNetworkOff || ((hasExactWordsMem || memUpgraded) && !isDurStaleAgainst(state.lyrics))) {
+        return;
+      }
+    }
+    if (!forceDurationRefresh && t._fromNativeAppCache) {
+      const nc = getNativeAppAudioCache(t);
+      const cachedLyr = (nc && nc.lyrics && (nc.lyrics._instrumental || nc.lyrics.lyrics || (Array.isArray(nc.lyrics.synced) && nc.lyrics.synced.length)))
+        ? nc.lyrics
+        : null;
+      if (cachedLyr) {
+        const effDur = Math.round(Number(expectedDur || duration() || t.duration || 180));
+        const isInstCached = Boolean(cachedLyr._instrumental || cachedLyr.mode === "INSTRUMENTAL");
+        let syncedRows = !isInstCached && Array.isArray(cachedLyr.synced) ? cachedLyr.synced : [];
+        let isSynth = Boolean(cachedLyr._synthesized);
+        if (!isInstCached && (!syncedRows.length || isSynth) && cachedLyr.lyrics) {
+          syncedRows = synthesizeSyncedLyrics(cachedLyr.lyrics, effDur);
+          isSynth = true;
+        }
+        const hasExactWordsNative = Boolean(!isInstCached && syncedRows.some((r) => Boolean(r && r.exactWords)));
+        lyActive = -1;
+        state.lyrics = ensureLyricsWordTimings({
+          lyrics: cachedLyr.lyrics || "",
+          synced: syncedRows,
+          _instrumental: isInstCached,
+          mode: isInstCached ? "INSTRUMENTAL" : (hasExactWordsNative ? "WORD" : (cachedLyr.mode || (syncedRows.length && !isSynth ? "LINE" : "PLAIN"))),
+          lrcOffsetMs: Number(cachedLyr.lrcOffsetMs) || 0,
+          mvIntroOffsetMs: Number(cachedLyr.mvIntroOffsetMs) || 0,
+          _providerSource: cachedLyr._providerSource || "",
+          _wordUpgradeVer: Number(cachedLyr._wordUpgradeVer) || 0,
+          _synthesized: isSynth,
+          _syncDur: Number(cachedLyr._syncDur) || effDur,
+          _matchedDur: Number(cachedLyr._matchedDur || cachedLyr._syncDur) || 0,
+          _matchedArtist: String(cachedLyr._matchedArtist || ""),
+          _source: isOfflinePlayback ? "offline" : "network",
+          key,
+        });
+        if (state.view === "now") paintLyricsBox() || render();
+        if (typeof syncNativeLyrics === "function" && $("nativePlayerModal")?.classList.contains("open")) {
+          syncNativeLyrics();
+        }
+        highlightLyric(position(), true);
+        scheduleLyricWordLoop();
+        const nativeUpgraded = Number(cachedLyr._wordUpgradeVer || 0) >= 3 && syncedRows.length > 0 && !isSynth;
+        if (isNetworkOff || isInstCached || ((hasExactWordsNative || nativeUpgraded) && !isDurStaleAgainst(cachedLyr))) {
+          return;
+        }
+      }
+    }
+    const gen = ++lyricsGen;
+    const abortCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    loadLyrics._abortCtrl = abortCtrl;
+    if (!forceDurationRefresh) lyActive = -1;
+    if (!state.lyrics || state.lyrics.key !== key) {
+      state.lyrics = { key, lyrics: "", synced: [] };
+    }
+    const dur = Math.round(Number(expectedDur || duration() || t.duration || 0)) || 0;
 
     // 1. Check offline cached lyrics (from IndexedDB or saved download track) first!
-    const cached = await getOfflineLyrics(t);
+    const cached = forceDurationRefresh ? null : await getOfflineLyrics(t, false);
     if (gen !== lyricsGen) return;
-    if (cached && ((Array.isArray(cached.synced) && cached.synced.length) || cached.lyrics)) {
-      let syncedRows = Array.isArray(cached.synced) ? cached.synced : [];
+    if (cached && (cached._instrumental || (Array.isArray(cached.synced) && cached.synced.length) || cached.lyrics)) {
+      const isInstCached = Boolean(cached._instrumental || cached.mode === "INSTRUMENTAL");
+      let syncedRows = !isInstCached && Array.isArray(cached.synced) ? cached.synced : [];
       let isSynth = Boolean(cached._synthesized);
       const effDur = Math.round(Number(duration() || dur || 180));
-      if ((!syncedRows.length || isSynth) && cached.lyrics) {
+      if (!isInstCached && (!syncedRows.length || isSynth) && cached.lyrics) {
         syncedRows = synthesizeSyncedLyrics(cached.lyrics, effDur);
         isSynth = true;
       }
+      const hasExactWordsCached = Boolean(!isInstCached && syncedRows.some((r) => Boolean(r && r.exactWords)));
       lyActive = -1;
-      state.lyrics = {
+      state.lyrics = ensureLyricsWordTimings({
         lyrics: cached.lyrics || "",
         synced: syncedRows,
+        _instrumental: isInstCached,
+        mode: isInstCached ? "INSTRUMENTAL" : (hasExactWordsCached ? "WORD" : (cached.mode || (syncedRows.length && !isSynth ? "LINE" : "PLAIN"))),
+        lrcOffsetMs: Number(cached.lrcOffsetMs) || 0,
+        mvIntroOffsetMs: Number(cached.mvIntroOffsetMs) || 0,
+        _providerSource: cached._providerSource || "",
+        _wordUpgradeVer: Number(cached._wordUpgradeVer) || 0,
         _synthesized: isSynth,
-        _syncDur: effDur,
+        _syncDur: Number(cached._syncDur) || effDur,
+        _matchedDur: Number(cached._matchedDur || cached._syncDur) || 0,
+        _matchedArtist: String(cached._matchedArtist || ""),
+        _source: isOfflinePlayback ? "offline" : "network",
         key,
-      };
+      });
       if (state.view === "now") paintLyricsBox() || render();
+      if (typeof syncNativeLyrics === "function" && $("nativePlayerModal")?.classList.contains("open")) {
+        syncNativeLyrics();
+      }
       highlightLyric(position(), true);
-      // If we're offline or already have real time-synced lyrics, we're done!
-      if (isNetworkOff || (syncedRows.length && !isSynth)) {
+      scheduleLyricWordLoop();
+      // If we're offline, instrumental, or already upgraded with word timing + matching duration, we're done!
+      const cachedUpgraded = Number(cached._wordUpgradeVer || 0) >= 3 && syncedRows.length > 0 && !isSynth;
+      if (isNetworkOff || isInstCached || ((hasExactWordsCached || cachedUpgraded) && !isDurStaleAgainst(cached))) {
         return;
       }
     } else if (isNetworkOff) {
-      if (state.view === "now") paintLyricsBox() || render();
+      if (!forceDurationRefresh && state.view === "now") paintLyricsBox() || render();
       return;
     }
 
     const meta = cleanLyricsMeta(t);
     let found = null;
-    try {
-      const data = await api(
-        `/api/lyrics?title=${encodeURIComponent(meta.cleanTitle)}&artist=${encodeURIComponent(meta.cleanArtist)}${dur ? `&duration=${dur}` : ""}`,
-        12000
-      );
-      if (gen !== lyricsGen) return;
-      if (data && (data.lyrics || (Array.isArray(data.synced) && data.synced.length))) {
-        found = { lyrics: data.lyrics || "", synced: data.synced || [] };
+    const lyProv = (typeof MuchiLyricsProviders !== "undefined" && MuchiLyricsProviders) || (typeof window !== "undefined" && window.MuchiLyricsProviders) || null;
+    const lyParse = (typeof MuchiLyricsParsers !== "undefined" && MuchiLyricsParsers) || (typeof window !== "undefined" && window.MuchiLyricsParsers) || null;
+    if (lyProv && lyParse && typeof lyProv.fetchTrackLyricsWaterfall === "function") {
+      try {
+        const ast = await lyProv.fetchTrackLyricsWaterfall(
+          {
+            id: t.id,
+            videoId: t.videoId || "",
+            title: t.title,
+            artist: artistName(t) || t.artist || "",
+            album: t.album || "",
+            duration: dur || Number(t.duration) || 0,
+          },
+          {
+            skipCache: forceDurationRefresh,
+            signal: abortCtrl ? abortCtrl.signal : undefined,
+            apiBase: typeof API_BASE === "string" ? API_BASE : "",
+          }
+        );
+        if (gen !== lyricsGen) return;
+        if (ast) {
+          if (ast.mode === "INSTRUMENTAL" || ast.instrumental) {
+            found = { lyrics: "", synced: [], instrumental: true, mode: "INSTRUMENTAL", _providerSource: ast.source || "lrclib" };
+          } else if (ast.mode === "WORD" || ast.mode === "LINE") {
+            const astRows = lyParse.astToLegacySyncedRows(ast);
+            if (astRows && astRows.length) {
+              found = {
+                lyrics: ast.plainText || astRows.map((r) => r.text).join("\n"),
+                synced: astRows,
+                mode: ast.mode,
+                lrcOffsetMs: ast.lrcOffsetMs || 0,
+                mvIntroOffsetMs: Number(ast.mvIntroOffsetMs) || 0,
+                _matchedDur: Number(ast.matchedDurationSec) || dur,
+                _matchedArtist: String(ast.artist || ""),
+                _providerSource: ast.source || "network",
+              };
+            }
+          } else if (ast.mode === "PLAIN" && ast.plainText) {
+            found = { lyrics: ast.plainText, synced: [], mode: "PLAIN", _providerSource: ast.source || "plain" };
+          }
+        }
+      } catch {
+        if (gen !== lyricsGen) return;
       }
-    } catch {
-      if (gen !== lyricsGen) return;
+    }
+
+    if (!found || (!found.instrumental && (!found.synced || !found.synced.length) && found._providerSource !== "lrclib")) {
+      try {
+        const albumQ = t.album ? `&album=${encodeURIComponent(t.album)}` : "";
+        const vidQ = t.videoId ? `&videoId=${encodeURIComponent(t.videoId)}` : "";
+        const data = await api(
+          `/api/lyrics?title=${encodeURIComponent(meta.cleanTitle)}&artist=${encodeURIComponent(meta.cleanArtist)}${albumQ}${dur ? `&duration=${dur}` : ""}${vidQ}`,
+          12000
+        );
+        if (gen !== lyricsGen) return;
+        if (data && (data.instrumental === true || data.mode === "INSTRUMENTAL")) {
+          found = { lyrics: "", synced: [], instrumental: true, mode: "INSTRUMENTAL", _providerSource: data.source || "lrclib" };
+        } else if (data && ((Array.isArray(data.synced) && data.synced.length) || (!found && data.lyrics))) {
+          found = {
+            lyrics: data.lyrics || "",
+            synced: data.synced || [],
+            lrcOffsetMs: data.lrcOffsetMs || 0,
+            mvIntroOffsetMs: Number(data.mvIntroOffsetMs) || 0,
+            _matchedDur: Number(data.duration) || dur,
+            _matchedArtist: String(data.artist || ""),
+            _providerSource: data.source || "network",
+          };
+        }
+      } catch {
+        if (gen !== lyricsGen) return;
+      }
     }
     // If primary call came back without synced lyrics and we have an alternate title/artist or collaborating artist, try that too
-    if ((!found || !found.synced || !found.synced.length) && meta.altTitle) {
+    if ((!found || (!found.instrumental && (!found.synced || !found.synced.length))) && meta.altTitle) {
       try {
+        const vidQ = t.videoId ? `&videoId=${encodeURIComponent(t.videoId)}` : "";
         const data2 = await api(
-          `/api/lyrics?title=${encodeURIComponent(meta.altTitle)}&artist=${encodeURIComponent(meta.altArtist)}${dur ? `&duration=${dur}` : ""}`,
+          `/api/lyrics?title=${encodeURIComponent(meta.altTitle)}&artist=${encodeURIComponent(meta.altArtist)}${dur ? `&duration=${dur}` : ""}${vidQ}`,
           10000
         );
         if (gen !== lyricsGen) return;
-        if (data2 && ((Array.isArray(data2.synced) && data2.synced.length) || (!found && data2.lyrics))) {
-          found = { lyrics: data2.lyrics || "", synced: data2.synced || [] };
+        if (data2 && (data2.instrumental === true || data2.mode === "INSTRUMENTAL")) {
+          found = { lyrics: "", synced: [], instrumental: true, mode: "INSTRUMENTAL", _providerSource: data2.source || "lrclib" };
+        } else if (data2 && ((Array.isArray(data2.synced) && data2.synced.length) || (!found && data2.lyrics))) {
+          found = {
+            lyrics: data2.lyrics || "",
+            synced: data2.synced || [],
+            lrcOffsetMs: data2.lrcOffsetMs || 0,
+            mvIntroOffsetMs: Number(data2.mvIntroOffsetMs) || 0,
+            _matchedDur: Number(data2.duration) || dur,
+            _matchedArtist: String(data2.artist || ""),
+            _providerSource: data2.source || "network",
+          };
         }
       } catch {}
     }
     // Client-side direct fallback (LRCLIB + lyrics.ovh) if server returned empty or had no synced timestamps
-    if (!found || !found.synced || !found.synced.length) {
+    if (!found || (!found.instrumental && (!found.synced || !found.synced.length) && found._providerSource !== "lrclib")) {
       try {
         const fb = await fetchLyricsBrowserFallback(meta, Math.round(Number(duration() || dur || 0)));
         if (fb && ((Array.isArray(fb.synced) && fb.synced.length) || (!found && fb.lyrics))) {
@@ -12405,37 +13153,174 @@
       } catch {}
       if (gen !== lyricsGen) return;
     }
+    if (forceDurationRefresh && (!found || (!found.instrumental && (!found.synced || !found.synced.length) && !found.lyrics))) {
+      if (state.lyrics && state.lyrics.key === key) state.lyrics._reconciledDur = dur;
+      return;
+    }
+    const cachedHasExactWords = Boolean(
+      cached &&
+      !cached._synthesized &&
+      Array.isArray(cached.synced) &&
+      cached.synced.some((r) => Boolean(r && r.exactWords))
+    );
+    const foundHasExactWords = Boolean(
+      found &&
+      !found._synthesized &&
+      Array.isArray(found.synced) &&
+      found.synced.some((r) => Boolean(r && r.exactWords))
+    );
     if (!found && cached) {
       found = cached;
+    } else if (cached && cachedHasExactWords && !foundHasExactWords && !(found && found.instrumental) && !isDurStaleAgainst(cached) && Number(cached._wordUpgradeVer || 0) >= 3) {
+      found = cached;
+    } else if (cached && Array.isArray(cached.synced) && cached.synced.length && !cached._synthesized && (!found || !Array.isArray(found.synced) || !found.synced.length) && !(found && found.instrumental)) {
+      found = cached;
     }
-    let finalSynced = (found && Array.isArray(found.synced)) ? found.synced : [];
-    let isSynth = Boolean(found && found._synthesized);
-    const finalPlain = (found && found.lyrics) || (finalSynced.length ? finalSynced.map((r) => r.text).filter(Boolean).join("\n") : "");
-    const effDur = Math.round(Number(duration() || t.duration || dur || 180));
-    if (!finalSynced.length && finalPlain) {
+    const isInst = Boolean(found && (found.instrumental || found.mode === "INSTRUMENTAL"));
+    let finalSynced = !isInst && found && Array.isArray(found.synced) ? found.synced : [];
+    let isSynth = !isInst && Boolean(found && found._synthesized);
+    const finalPlain = isInst ? "" : ((found && found.lyrics) || (finalSynced.length ? finalSynced.map((r) => r.text).filter(Boolean).join("\n") : ""));
+    const effDur = Math.round(Number(dur || duration() || t.duration || 180));
+    if (!isInst && !finalSynced.length && finalPlain) {
       finalSynced = synthesizeSyncedLyrics(finalPlain, effDur);
       isSynth = true;
     }
     lyActive = -1;
-    state.lyrics = {
+    const computedMode = isInst
+      ? "INSTRUMENTAL"
+      : (finalSynced.length && !isSynth
+        ? (finalSynced.some((r) => Boolean(r && r.exactWords)) ? "WORD" : "LINE")
+        : "PLAIN");
+    state.lyrics = ensureLyricsWordTimings({
       lyrics: finalPlain,
       synced: finalSynced,
+      _instrumental: isInst,
+      mode: computedMode,
+      _providerSource: (found && found._providerSource) || "network",
+      lrcOffsetMs: (found && found.lrcOffsetMs) || 0,
+      mvIntroOffsetMs: Number(found && found.mvIntroOffsetMs) || 0,
+      _matchedArtist: String((found && found._matchedArtist) || ""),
+      _wordUpgradeVer: 3,
       _synthesized: isSynth,
       _syncDur: effDur,
+      _matchedDur: Number(found && (found._matchedDur || found.duration)) || effDur,
+      _reconciledDur: effDur,
+      _source: isOfflinePlayback ? "offline" : "network",
       key,
-    };
-    if (finalPlain || finalSynced.length) {
+    });
+    if (isInst || finalPlain || finalSynced.length) {
       saveOfflineLyrics(t, state.lyrics).catch(() => {});
     }
     if (IS_NATIVE) {
       storeNativeAppAudioCache(t, { lyrics: state.lyrics, lyricsChecked: true });
     }
     if (state.view === "now") paintLyricsBox() || render();
+    if (typeof syncNativeLyrics === "function" && $("nativePlayerModal")?.classList.contains("open")) {
+      syncNativeLyrics();
+    }
     highlightLyric(position(), true);
+    scheduleLyricWordLoop();
+  }
+
+  let _lyWordActiveLine = -1;
+  let _lyWordRafId = 0;
+
+  function syncActiveLyricWords(posSec, lines, activeIdx, jumped = false) {
+    if (!lines || !lines.length || !state.lyrics || state.lyrics._synthesized || !Array.isArray(state.lyrics.synced)) {
+      _lyWordActiveLine = -1;
+      return;
+    }
+    if (_lyWordActiveLine !== activeIdx) {
+      const prevLine = _lyWordActiveLine >= 0 && _lyWordActiveLine < lines.length ? lines[_lyWordActiveLine] : null;
+      if (prevLine) {
+        const markPast = activeIdx > _lyWordActiveLine && !jumped;
+        prevLine.querySelectorAll(".ly-word").forEach((wEl) => {
+          wEl.classList.remove("is-word-on");
+          wEl.classList.toggle("is-word-past", markPast);
+          wEl.style.removeProperty("--ly-w-prog");
+          wEl.style.removeProperty("--word-progress");
+        });
+      }
+      if (jumped && lines[0] && lines[0].parentElement) {
+        lines[0].parentElement.querySelectorAll(".ly-word.is-word-on, .ly-word.is-word-past").forEach((wEl) => {
+          wEl.classList.remove("is-word-on", "is-word-past");
+          wEl.style.removeProperty("--ly-w-prog");
+          wEl.style.removeProperty("--word-progress");
+        });
+      }
+      _lyWordActiveLine = activeIdx;
+    }
+    if (activeIdx < 0 || activeIdx >= lines.length) return;
+    const row = state.lyrics.synced[activeIdx];
+    const activeEl = lines[activeIdx];
+    if (!row || !activeEl || !Array.isArray(row.words) || !row.words.length) return;
+    const core = (typeof MuchiCore !== "undefined" && MuchiCore) || (typeof window !== "undefined" && window.MuchiCore) || null;
+    const lySync = (typeof MuchiLyricsSync !== "undefined" && MuchiLyricsSync) || (typeof window !== "undefined" && window.MuchiLyricsSync) || null;
+    const lyCache = (typeof MuchiLyricsCache !== "undefined" && MuchiLyricsCache) || (typeof window !== "undefined" && window.MuchiLyricsCache) || null;
+    const userOffsetMs = lyCache
+      ? (typeof lyCache.getEffectiveUserOffsetMs === "function" ? lyCache.getEffectiveUserOffsetMs(current()) : (typeof lyCache.getSyncOffsetMs === "function" ? lyCache.getSyncOffsetMs() : 0))
+      : 0;
+    const effMs = lySync
+      ? lySync.computeEffectiveMs((Number(posSec) || 0) * 1000, 0, userOffsetMs, {
+          outputLatencyMs: typeof lySync.getAutoAudioLatencyMs === "function"
+            ? lySync.getAutoAudioLatencyMs(current() && current()._playingViaAudio && typeof fx !== "undefined" && fx && fx.ctx)
+            : 0,
+          mvIntroOffsetMs: Number(state.lyrics && state.lyrics.mvIntroOffsetMs) || 0,
+        })
+      : Math.max(0, (Number(posSec) || 0) * 1000 + userOffsetMs - (Number(state.lyrics && state.lyrics.mvIntroOffsetMs) || 0));
+    const effSec = effMs / 1000;
+    const res = lySync && typeof lySync.findActiveWordProgress === "function"
+      ? lySync.findActiveWordProgress(row.words, effMs)
+      : (core && typeof core.getWordTimingProgressAt === "function" ? core.getWordTimingProgressAt(row.words, effSec) : null);
+    if (!res) return;
+    const wordEls = activeEl.querySelectorAll(".ly-word");
+    for (let wi = 0; wi < wordEls.length; wi++) {
+      const wEl = wordEls[wi];
+      const isPast = Boolean(res.allDone || wi < res.wordIdx || (wi === res.wordIdx && res.progress >= 1));
+      const isOn = !isPast && wi === res.wordIdx;
+      if (wEl.classList.contains("is-word-past") !== isPast) wEl.classList.toggle("is-word-past", isPast);
+      if (wEl.classList.contains("is-word-on") !== isOn) wEl.classList.toggle("is-word-on", isOn);
+      if (isOn) {
+        const pct = `${(res.progress * 100).toFixed(1)}%`;
+        const norm = res.progress.toFixed(4);
+        if (wEl.style.getPropertyValue("--ly-w-prog") !== pct) {
+          wEl.style.setProperty("--ly-w-prog", pct);
+        }
+        if (wEl.style.getPropertyValue("--word-progress") !== norm) {
+          wEl.style.setProperty("--word-progress", norm);
+        }
+      } else {
+        if (wEl.style.getPropertyValue("--ly-w-prog")) wEl.style.removeProperty("--ly-w-prog");
+        if (wEl.style.getPropertyValue("--word-progress")) wEl.style.removeProperty("--word-progress");
+      }
+    }
+  }
+
+  function isLyricsWordLoopEligible() {
+    if (!state.playing || !state.lyrics || state.lyrics._synthesized || state.lyrics._instrumental || !Array.isArray(state.lyrics.synced) || !state.lyrics.synced.length) return false;
+    if (typeof document !== "undefined" && document.hidden) return false;
+    if (typeof isBatterySaver === "function" && isBatterySaver()) return false;
+    if (typeof prefersReducedMotion === "function" && prefersReducedMotion()) return false;
+    const npModal = $("nativePlayerModal");
+    const npLyOv = $("npLyricsOverlay");
+    const npOpen = Boolean(npModal && npModal.classList.contains("open") && npLyOv && (!npLyOv.hidden || npLyOv.classList.contains("open")));
+    return state.view === "now" || npOpen;
+  }
+
+  function scheduleLyricWordLoop() {
+    if (_lyWordRafId) return;
+    if (typeof requestAnimationFrame !== "function" || !isLyricsWordLoopEligible()) return;
+    const tick = () => {
+      _lyWordRafId = 0;
+      if (!isLyricsWordLoopEligible()) return;
+      highlightLyric(position(), false);
+      _lyWordRafId = requestAnimationFrame(tick);
+    };
+    _lyWordRafId = requestAnimationFrame(tick);
   }
 
   function highlightLyric(p, forceScroll) {
-    if (!state.lyrics) return;
+    if (!state.lyrics || state.lyrics._instrumental || state.lyrics.mode === "INSTRUMENTAL") return;
     const effDur = Math.round(Number(duration() || (current() && current().duration) || 0));
     if (state.lyrics.lyrics && (!Array.isArray(state.lyrics.synced) || !state.lyrics.synced.length || (state.lyrics._synthesized && effDur > 15 && Math.abs((state.lyrics._syncDur || 0) - effDur) > 2))) {
       const useDur = effDur > 15 ? effDur : 180;
@@ -12450,31 +13335,72 @@
         }
       }
     }
-    const npLyBox = $("nativePlayerModal") && $("nativePlayerModal").classList.contains("open") && $("npLyricsOverlay") && $("npLyricsOverlay").classList.contains("open") && $("npLyricsBody");
+    const npLyOv = $("npLyricsOverlay");
+    const npLyBox = $("nativePlayerModal") && $("nativePlayerModal").classList.contains("open") && npLyOv && (!npLyOv.hidden || npLyOv.classList.contains("open")) && $("npLyricsBody");
     const box = npLyBox || $("lyScroll") || document.querySelector(".ly-scroll") || document.querySelector(".lyrics");
     let lines = box ? box.querySelectorAll("[data-ly]") : document.querySelectorAll("[data-ly]");
-    if (!lines.length && box && state.lyrics.synced && state.lyrics.synced.length) {
+    if (!lines.length && box && !state.lyrics._synthesized && state.lyrics.synced && state.lyrics.synced.length) {
       box.innerHTML = lyricsBodyHTML();
       bindLyricLines(box);
       lines = box.querySelectorAll("[data-ly]");
     }
     if (!lines.length || !state.lyrics.synced || !state.lyrics.synced.length) return;
-    const syncP = Math.max(0, (Number(p) || 0) + 0.22);
-    let active = -1;
+    const rawPos = Number(p) || 0;
     const rows = state.lyrics.synced;
-    for (let i = 0; i < rows.length; i++) {
-      if (syncP >= (Number(rows[i].t) || 0)) active = i;
+    const lySync = (typeof MuchiLyricsSync !== "undefined" && MuchiLyricsSync) || (typeof window !== "undefined" && window.MuchiLyricsSync) || null;
+    const lyCache = (typeof MuchiLyricsCache !== "undefined" && MuchiLyricsCache) || (typeof window !== "undefined" && window.MuchiLyricsCache) || null;
+    const lyView = (typeof MuchiLyricsView !== "undefined" && MuchiLyricsView) || (typeof window !== "undefined" && window.MuchiLyricsView) || null;
+    let active = -1;
+    if (lySync) {
+      if (!state.lyrics._astLines || state.lyrics._astLinesLen !== rows.length) {
+        state.lyrics._astLines = rows.map((r) => ({
+          startMs: Math.round((Number(r.t) || 0) * 1000),
+          endMs: r.end != null ? Math.round(Number(r.end) * 1000) : undefined,
+          words: Array.isArray(r.words) ? r.words : null,
+          text: r.text || "",
+        }));
+        state.lyrics._astLinesLen = rows.length;
+      }
+      const userOffsetMs = lyCache
+        ? (typeof lyCache.getEffectiveUserOffsetMs === "function" ? lyCache.getEffectiveUserOffsetMs(current()) : (typeof lyCache.getSyncOffsetMs === "function" ? lyCache.getSyncOffsetMs() : 0))
+        : 0;
+      const effectiveMs = lySync.computeEffectiveMs(rawPos * 1000, 0, userOffsetMs, {
+        outputLatencyMs: typeof lySync.getAutoAudioLatencyMs === "function"
+          ? lySync.getAutoAudioLatencyMs(current() && current()._playingViaAudio && typeof fx !== "undefined" && fx && fx.ctx)
+          : 0,
+        mvIntroOffsetMs: Number(state.lyrics && state.lyrics.mvIntroOffsetMs) || 0,
+      });
+      active = lySync.findActiveLineIndex(state.lyrics._astLines, effectiveMs);
+      if (box && lyView && typeof lyView.updateInstrumentalGapDOM === "function") {
+        const gap = lySync.detectInstrumentalGap(state.lyrics._astLines, effectiveMs);
+        lyView.updateInstrumentalGapDOM(box, gap);
+      }
+    } else {
+      const mvOffSec = (Number(state.lyrics && state.lyrics.mvIntroOffsetMs) || 0) / 1000;
+      const syncP = Math.max(0, Number(p) || 0);
+      const effP = Math.max(0, syncP - mvOffSec);
+      for (let i = 0; i < rows.length; i++) {
+        if (effP >= (Number(rows[i].t) || 0)) active = i;
+      }
     }
     const changed = active !== lyActive;
+    const jumped = Boolean(forceScroll || (changed && active < lyActive));
+    if (changed || forceScroll) {
+      lines.forEach((el, i) => {
+        el.classList.toggle("on", i === active);
+        el.classList.toggle("past", i < active);
+      });
+      lyActive = active;
+    }
+    syncActiveLyricWords(rawPos, lines, active, jumped);
     if (!changed && !forceScroll) return;
-    lines.forEach((el, i) => {
-      el.classList.toggle("on", i === active);
-      el.classList.toggle("past", i < active);
-    });
-    lyActive = active;
     const on = active >= 0 ? lines[active] : null;
-    if (!on || (!lyFollow && !forceScroll)) return;
+    const scrollPaused = Boolean(!forceScroll && lyView && typeof lyView.isAutoScrollPaused === "function" && lyView.isAutoScrollPaused(box));
+    if (!on || (!lyFollow && !forceScroll) || scrollPaused) return;
     lyProg = true;
+    if (box && lyView && typeof lyView.markProgrammaticScroll === "function") {
+      lyView.markProgrammaticScroll(box, 420);
+    }
     if (box) {
       const scrollBehavior = isBatterySaver() ? "auto" : "smooth";
       const boxH = Number(box.clientHeight) || 0;
@@ -12502,8 +13428,9 @@
     if (!state.playing || !state.lyrics || !Array.isArray(state.lyrics.synced) || !state.lyrics.synced.length) return;
     if (typeof document !== "undefined" && document.hidden) return;
     const npLyOv = $("npLyricsOverlay");
-    if (state.view === "now" || (npLyOv && !npLyOv.hidden && npLyOv.classList.contains("open"))) {
-      highlightLyric(position(), false);
+    if (state.view === "now" || (npLyOv && (!npLyOv.hidden || npLyOv.classList.contains("open")))) {
+      scheduleLyricWordLoop();
+      if (!_lyWordRafId) highlightLyric(position(), false);
     }
   }, 180);
 
@@ -12548,7 +13475,7 @@
 
   let themedId = "";
   function themeFromTrack(t) {
-    const id = t ? t.id : "";
+    const id = t ? `${t.id || ""}|${artUrl(t)}|${resolvedTheme()}` : "";
     if (id === themedId) return;
     themedId = id;
     applySongTheme(hueFromText(t ? `${t.title}|${t.artist}` : "aura"));
@@ -12776,9 +13703,7 @@
     const npLike = $("npLikeBtn");
     if (npLike) {
       const liked = !!(t && isLiked(t));
-      npLike.classList.toggle("on", liked);
-      npLike.title = liked ? "Liked" : "Like";
-      npLike.setAttribute("aria-pressed", liked ? "true" : "false");
+      syncLikeButtonState(npLike, liked);
     }
 
     // 5. Controls
@@ -12892,9 +13817,11 @@
       body.innerHTML = `<p class="np-empty-state">No song currently playing.</p>`;
       return;
     }
+    _lyWordActiveLine = -1;
     body.innerHTML = lyricsBodyHTML();
     bindLyricLines(body);
     highlightLyric(position(), true);
+    scheduleLyricWordLoop();
   }
 
   function syncNativeQueueUI() {
@@ -13704,11 +14631,7 @@
     }
     const liked = !!(t && isLiked(t));
     const likeBtn = $("likeBtn");
-    if (likeBtn) {
-      likeBtn.classList.toggle("on", liked);
-      likeBtn.setAttribute("aria-pressed", liked ? "true" : "false");
-      likeBtn.title = liked ? "Liked" : "Like";
-    }
+    if (likeBtn) syncLikeButtonState(likeBtn, liked);
     const dl = $("dlBtn");
     if (dl) {
       const can = !!(t && (t.trackId || t.videoId || t.source === "apple" || t.source === "itunes" || t.source === "deezer"));
@@ -14286,6 +15209,10 @@
     state.notifications = notificationEntries().map((item) => item.read ? item : { ...item, read: true, readAt: now });
     saveNotificationEntries();
   }
+  function clearAllNotifications() {
+    state.notifications = [];
+    saveNotificationEntries();
+  }
   function openReleaseNotification(id) {
     const item = notificationEntries().find((candidate) => candidate.id === String(id || ""));
     if (!item) return;
@@ -14333,6 +15260,7 @@
         </div>
         <div class="notification-drawer-actions">
           <button type="button" class="notification-icon-btn" id="markAllNotifications" title="Mark all as read" aria-label="Mark all as read" ${unread ? "" : "disabled"}><span class="material-symbols-outlined">done_all</span></button>
+          <button type="button" class="notification-icon-btn" id="clearAllNotifications" title="Clear notifications" aria-label="Clear notifications" ${items.length ? "" : "disabled"}><span class="material-symbols-outlined">delete_sweep</span></button>
           <button type="button" class="notification-icon-btn" id="closeNotifications" title="Close notifications" aria-label="Close notifications"><span class="material-symbols-outlined">close</span></button>
         </div>
       </div>
@@ -14475,6 +15403,12 @@
     if (markAll) markAll.addEventListener("click", (e) => {
       e.stopPropagation();
       markAllNotificationsRead();
+      syncNotificationSurface({ rebuild: true, animate: false });
+    });
+    const clearAll = drawer.querySelector("#clearAllNotifications");
+    if (clearAll) clearAll.addEventListener("click", (e) => {
+      e.stopPropagation();
+      clearAllNotifications();
       syncNotificationSurface({ rebuild: true, animate: false });
     });
     drawer.querySelectorAll("[data-open-release-notification]").forEach((item) => {
@@ -14861,9 +15795,9 @@
       ${section(`Top songs in ${region}`, local, "local")}
       ${playlistSection("Global trending playlists", h.globalPlaylists || [], "global")}
       ${shelves.map((s) => section(s.title, s.tracks, s.id || s.title)).join("")}
-      ${section("Independent artists", h.audius, "audius")}
-      ${section("Underground", h.underground, "underground")}
-      ${section("Live radio", h.radio, "radio")}
+      ${playlistSection("Hidden Gems & Rising", independentPlaylistsList(), "independent")}
+      ${playlistSection("Underground Radar", undergroundPlaylistsList(), "underground-pl")}
+      ${playlistSection(`Hidden Gems in ${region}`, countryRisingPlaylistsList(), "country-rising")}
       <footer class="home-legal-footer" style="text-align:center;padding:20px 12px 12px;font-size:0.78rem;color:var(--md-sys-color-on-surface-variant,rgba(255,255,255,0.62))">
         <span>Muchi</span> · <a href="/privacy.html" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">Privacy Policy</a> · <a href="/terms.html" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">Terms of Service</a>
       </footer>
@@ -14889,23 +15823,33 @@
     const art = p.artwork || (firstTrack && firstTrack.artwork) || "/cover-default.jpg";
     const seedTitle = (firstTrack && firstTrack.title) || p.title || "";
     const seedArtist = (firstTrack && firstTrack.artist) || p.artist || "";
+    const badgeCls = group === "independent" ? "au" : (group === "underground-pl" ? "rd" : "yt");
+    const badgeLabel = p.badgeLabel || (group === "independent" ? "iTunes" : group === "underground-pl" ? "Deezer" : group === "country-rising" ? `${p.country || "Local"} Mix` : "Playlist");
+    const isRisingGroup = group === "independent" || group === "underground-pl" || group === "country-rising";
+    const countHTML = isRisingGroup && Array.isArray(p.tracks) && p.tracks.length
+      ? `<em class="fy-count">${p.tracks.length} songs</em>`
+      : "";
+    const imgLoadAttr = isRisingGroup ? `decoding="async"` : `loading="lazy"`;
     return `<div class="card-wrap">
       <button type="button" class="card card-hit" data-open-home-pl="${escapeAttr(group)}" data-pl-i="${i}" data-title="${escapeAttr(seedTitle)}" data-artist="${escapeAttr(seedArtist)}">
         <div class="art">
-          <img src="${escapeAttr(art)}" alt="" loading="lazy" data-err="img-err"/>
-          <span class="badge yt">Playlist</span>
+          <img src="${escapeAttr(art)}" alt="" ${imgLoadAttr} data-err="img-err"/>
+          <span class="badge ${badgeCls}">${escapeHTML(badgeLabel)}</span>
         </div>
         <h3>${escapeHTML(p.title || "Playlist")}</h3>
         <p>${escapeHTML(p.subtitle || p.artist || "Daily mix")}</p>
+        ${countHTML}
       </button>
     </div>`;
   }
 
   function playlistSection(title, playlists, group) {
     const rows = playlists || [];
+    const isRising = group === "independent" || group === "underground-pl" || group === "country-rising";
     if (!rows.length) {
       const skelPls = [...Array(6)].map(() => `<div class="card-wrap"><div class="card skel"></div></div>`).join("");
-      return `<div class="section"><div class="section-head"><h2>${title}</h2><span>${group === "country" ? 17 : 12}</span></div><div class="row">${skelPls}</div></div>`;
+      const defCount = group === "country" ? 17 : (isRising ? 10 : 12);
+      return `<div class="section"><div class="section-head"><h2>${title}</h2><span>${defCount}</span></div><div class="row">${skelPls}</div></div>`;
     }
     return `<div class="section"><div class="section-head"><h2>${title}</h2><span>${rows.length}</span></div><div class="row">${rows.map((p, i) => plCardHTML(p, group, i)).join("")}</div></div>`;
   }
@@ -14967,6 +15911,220 @@
     return score;
   }
 
+  function risingClientCanonicalSig(t) {
+    if (!t) return "";
+    const tk = String(t.title || "")
+      .toLowerCase()
+      .replace(/\([^)]*\)|\[[^\]]*\]/g, " ")
+      .replace(/\b(feat\.?|ft\.?|with|prod\.?|official|video|audio|music|lyric|lyrics|hd|hq|4k|remastered|version|edit|mix)\b/gi, " ")
+      .replace(/[^a-z0-9\u00C0-\u024F\u0400-\u04FF\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]+/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const ak = String(t.artist || "")
+      .replace(/\s*[|–—-]\s*topic$/i, "")
+      .split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b|\bwith\b|\/)\s*/i)[0]
+      .toLowerCase()
+      .replace(/[^a-z0-9\u00C0-\u024F\u0400-\u04FF\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]+/gi, " ")
+      .trim();
+    if (!tk) return String(t.id || "").toLowerCase();
+    return `${tk}|${ak}`;
+  }
+
+  function mergeTastePrefsForRising() {
+    const base = tasteProfile();
+    const genresMap = new Map();
+    for (const [k, v] of (base.genres || [])) {
+      const kl = String(k || "").toLowerCase().trim();
+      if (kl) genresMap.set(kl, (genresMap.get(kl) || 0) + (Number(v) || 1));
+    }
+    const artistsMap = new Map();
+    for (const [k, v] of (base.artists || [])) {
+      const kl = String(k || "").toLowerCase().trim();
+      if (kl) artistsMap.set(kl, (artistsMap.get(kl) || 0) + (Number(v) || 1));
+    }
+    const prefGenres = Array.isArray(state.prefs && state.prefs.tasteGenres) ? state.prefs.tasteGenres : [];
+    const prefMoods = Array.isArray(state.prefs && state.prefs.tasteMoods) ? state.prefs.tasteMoods : [];
+    const prefArtists = Array.isArray(state.prefs && state.prefs.tasteArtists) ? state.prefs.tasteArtists : [];
+    const followed = Array.isArray(state.following) ? state.following.map((f) => f && f.name).filter(Boolean) : [];
+    prefGenres.forEach((g, idx) => {
+      const kl = String(g || "").toLowerCase().trim();
+      if (kl) genresMap.set(kl, (genresMap.get(kl) || 0) + Math.max(2, 6 - idx));
+    });
+    prefMoods.forEach((m, idx) => {
+      const kl = String(m || "").toLowerCase().trim();
+      if (kl) genresMap.set(kl, (genresMap.get(kl) || 0) + Math.max(1, 4 - idx));
+    });
+    prefArtists.forEach((a) => {
+      const kl = String(a || "").toLowerCase().trim();
+      if (kl) artistsMap.set(kl, (artistsMap.get(kl) || 0) + 4);
+    });
+    followed.forEach((a) => {
+      const kl = String(a || "").toLowerCase().trim();
+      if (kl) artistsMap.set(kl, (artistsMap.get(kl) || 0) + 5);
+    });
+    return {
+      genres: Array.from(genresMap.entries()),
+      artists: Array.from(artistsMap.entries()),
+    };
+  }
+
+  function risingTasteScore(p, taste) {
+    if (!p || !taste) return 0;
+    const g = (Array.isArray(p.genres) ? p.genres : []).map((x) => String(x).toLowerCase());
+    const tags = (Array.isArray(p.tasteTags) ? p.tasteTags : []).map((x) => String(x).toLowerCase());
+    const mood = String(p.mood || "").toLowerCase().replace(/^mod:/, "");
+    const hay = `${String(p.title || "").toLowerCase()} ${String(p.subtitle || "").toLowerCase()} ${g.join(" ")} ${tags.join(" ")} ${mood}`;
+    let score = 0;
+    for (const [name, n] of (taste.genres || [])) {
+      const raw = String(name || "").toLowerCase().trim();
+      const norm = raw === "hip-hop" ? "hiphop" : (raw === "r&b" ? "rnb" : raw);
+      if (!norm) continue;
+      if (mood === norm || g.includes(norm) || g.includes(raw)) score += (n || 1) * 14;
+      else if (tags.some((t) => t.includes(norm) || norm.includes(t)) || hay.includes(norm)) score += (n || 1) * 8;
+    }
+    const tracks = Array.isArray(p.tracks) ? p.tracks : [];
+    for (const [artist, n] of (taste.artists || [])) {
+      const w = String(artist || "").toLowerCase().trim();
+      if (!w || w.length < 2) continue;
+      const wFirst = w.split(" ")[0];
+      if (tags.some((t) => t === w || t.includes(w))) score += (n || 1) * 10;
+      for (const tr of tracks) {
+        if (!tr) continue;
+        const ta = String(tr.artist || "").toLowerCase();
+        if (ta && (ta === w || ta.includes(w) || (wFirst.length >= 3 && ta.split(" ")[0] === wFirst))) {
+          score += (n || 1) * 6;
+        }
+      }
+    }
+    return score;
+  }
+
+  function sortRisingPlaylistsClient(list) {
+    const rows = Array.isArray(list) ? list.slice() : [];
+    const taste = mergeTastePrefsForRising();
+    if (!taste.genres.length && !taste.artists.length) return rows;
+    return rows
+      .map((p, i) => ({ p, i, s: risingTasteScore(p, taste) }))
+      .sort((a, b) => (b.s - a.s) || (a.i - b.i))
+      .map((x) => x.p);
+  }
+
+  function independentPlaylistsList() {
+    const h = state.home || {};
+    let srcRows = Array.isArray(h.independentPlaylists) ? h.independentPlaylists : [];
+    if (!srcRows.length) {
+      const cat = typeof getMuchiRisingCatalog === "function" ? getMuchiRisingCatalog() : null;
+      if (cat && typeof cat.curateIndependentItunesPlaylists === "function") {
+        srcRows = cat.curateIndependentItunesPlaylists([], 20, mergeTastePrefsForRising()).playlists;
+      }
+    }
+    const raw = srcRows.slice(0, 10).map((p) => {
+      const trs = (Array.isArray(p && p.tracks) ? p.tracks : []).map((t, idx) => (t ? {
+        ...t,
+        source: "apple",
+        id: String(t.id || "").startsWith("apple:") ? t.id : `apple:hgem:${idx}:${t.id || idx}`,
+      } : null)).filter(Boolean);
+      const out = {
+        ...p,
+        providerMode: "apple",
+        badgeLabel: (p && p.badgeLabel) || "iTunes",
+        curatedCollection: true,
+        tracks: trs,
+      };
+      healPlaylistCoversClient(out);
+      return out;
+    });
+    return sortRisingPlaylistsClient(raw);
+  }
+
+  function undergroundPlaylistsList() {
+    const h = state.home || {};
+    const itPls = (Array.isArray(h.independentPlaylists) && h.independentPlaylists.length)
+      ? h.independentPlaylists
+      : independentPlaylistsList();
+    const forbidden = new Set();
+    for (const pl of itPls) {
+      for (const t of (pl && pl.tracks) || []) {
+        const sig = risingClientCanonicalSig(t);
+        if (sig) forbidden.add(sig);
+      }
+    }
+    const isColliding = (t) => {
+      const sig = risingClientCanonicalSig(t);
+      if (!sig) return false;
+      if (forbidden.has(sig)) return true;
+      const [tk, ak] = sig.split("|");
+      for (const fs of forbidden) {
+        const [ft, fa] = fs.split("|");
+        if (ft && tk && ft === tk && (!fa || !ak || fa === ak || fa.includes(ak) || ak.includes(fa))) return true;
+      }
+      return false;
+    };
+    let srcRows = Array.isArray(h.undergroundPlaylists) ? h.undergroundPlaylists : [];
+    if (!srcRows.length) {
+      const cat = typeof getMuchiRisingCatalog === "function" ? getMuchiRisingCatalog() : null;
+      if (cat && typeof cat.curateUndergroundDeezerPlaylists === "function") {
+        srcRows = cat.curateUndergroundDeezerPlaylists([], forbidden, 20, mergeTastePrefsForRising());
+      }
+    }
+    const raw = srcRows.slice(0, 10).map((p) => {
+      const trs = (Array.isArray(p && p.tracks) ? p.tracks : [])
+        .filter((t) => t && !isColliding(t))
+        .map((t, idx) => ({
+          ...t,
+          source: "deezer",
+          id: String(t.id || "").startsWith("deezer:") ? t.id : `deezer:ugem:${idx}:${t.id || idx}`,
+        }));
+      const out = {
+        ...p,
+        providerMode: "deezer",
+        badgeLabel: (p && p.badgeLabel) || "Deezer",
+        curatedCollection: true,
+        tracks: trs,
+      };
+      healPlaylistCoversClient(out);
+      return out;
+    });
+    return sortRisingPlaylistsClient(raw);
+  }
+
+  function countryRisingPlaylistsList() {
+    const h = state.home || {};
+    const curCountry = String(h.country || (state.prefs && state.prefs.country) || "US").toUpperCase();
+    let srcRows = Array.isArray(h.countryRisingPlaylists) ? h.countryRisingPlaylists : [];
+    if (!srcRows.length) {
+      const cat = typeof getMuchiRisingCatalog === "function" ? getMuchiRisingCatalog() : null;
+      if (cat && typeof cat.curateCountryRisingPlaylists === "function") {
+        srcRows = cat.curateCountryRisingPlaylists(curCountry, [], [], null, 20, mergeTastePrefsForRising());
+      }
+    }
+    const raw = srcRows.slice(0, 10).map((p) => {
+      const filtered = (Array.isArray(p && p.tracks) ? p.tracks : []).filter((t) => {
+        if (!t) return false;
+        if (typeof isUnwantedIndianTrackClient === "function" && isUnwantedIndianTrackClient(t, curCountry)) return false;
+        return true;
+      }).map((t, idx) => {
+        const src = (t.source === "deezer") ? "deezer" : "apple";
+        return {
+          ...t,
+          source: src,
+          id: String(t.id || "").startsWith(src + ":") ? t.id : `${src}:cgem:${idx}:${t.id || idx}`,
+        };
+      });
+      const out = {
+        ...p,
+        providerMode: "apple_deezer",
+        country: (p && p.country) || curCountry,
+        badgeLabel: (p && p.badgeLabel) || `${curCountry} Mix`,
+        curatedCollection: true,
+        tracks: filtered.length >= 6 ? filtered : ((p && p.tracks) || []),
+      };
+      healPlaylistCoversClient(out);
+      return out;
+    });
+    return sortRisingPlaylistsClient(raw);
+  }
+
   const CLIENT_FY_MOOD_SPEC = {
     pop: { genres: ["pop"], moods: ["upbeat", "feelgood"], disallow: ["rock", "lofi", "lo-fi", "desi"], energy: 0.74 },
     hiphop: { genres: ["hiphop", "hip-hop", "rap", "trap", "drill"], moods: ["upbeat", "workout", "party"], disallow: ["rock", "indie", "country", "lofi", "lo-fi", "desi"], energy: 0.80 },
@@ -14982,7 +16140,7 @@
 
   const CLIENT_FY_JUNK_RE = /\b(playlist|mixtape|mix\s*20\d\d|hits\s*20\d\d|songs\s*20\d\d|best\s+of\s+\d{4}|hip\s*hop\s*mix|r\s*&\s*b\s*mix|rap\s*mix|pop\s*mix|chill\s*mix|workout\s*mix|throwback\s*mix|old\s*school\s+rap\s+songs|top\s+\d+\s+songs|nonstop|non\s*stop|megamix|mashup|full\s+album|1\s+hour|2\s+hours|3\s+hours|karaoke|tribute|in\s+the\s+style\s+of|made\s+famous\s+by|crash\s+cars|my\s+little\s+pony|equestria|kidz\s+bop|peppa\s+pig|cocomelon|nursery\s+rhyme|lullaby|hatsune\s+miku|vocaloid|sunset\s+playlist|chill\s+soul\s+radio|dj\s+noize|west\s+coast\s+finest|r&b\s+hit)\b/i;
 
-  function clientMatchesForYouMood(t, moodKey) {
+  function clientMatchesForYouMood(t, moodKey, countryCode = null) {
     if (!t || !t.title || !t.artist || t.source === "radio") return false;
     const titleStr = String(t.title || "");
     const hay = `${titleStr} ${t.artist || ""} ${t.album || ""}`;
@@ -14991,7 +16149,15 @@
     if (/\b(spotify|billboard|tiktok)\b.*\b(hits|playlist|viral|chart)\b/i.test(titleStr)) return false;
     const dur = Number(t.duration) || 0;
     if (dur > 0 && (dur < 70 || dur > 600)) return false;
-    if (!isEnglishTrack(t) || isUnwantedIndianTrackClient(t, "US")) return false;
+    const curCountry = String(countryCode || (state.home && state.home.country) || (state.prefs && state.prefs.country) || "US").toUpperCase();
+    if (isUnwantedIndianTrackClient(t, curCountry)) return false;
+    const allowRegionalLead = Boolean(
+      t._isCountryChart ||
+      t._fySlotType === "country" ||
+      (curCountry !== "US" && curCountry !== "GB" && curCountry !== "CA" && curCountry !== "AU" && curCountry !== "NZ" && curCountry !== "IE")
+    );
+    if (!allowRegionalLead && !isEnglishTrack(t)) return false;
+    if (t._isCountryChart || t._fySlotType === "country") return true;
     const cleanMood = String(moodKey || "pop").toLowerCase().replace(/^mod:/, "");
     const key = cleanMood === "throw" ? "throwback" : cleanMood;
     const tag = String(t._tag || t.mood || "").toLowerCase().replace(/^mod:/, "");
@@ -15010,25 +16176,52 @@
 
   function personalizeForYouCardTracks(p, globalUsedSigs) {
     const moodKey = String((p && p.mood) || "pop").toLowerCase().replace(/^mod:/, "");
+    const curCountry = String((p && p.country) || (state.home && state.home.country) || (state.prefs && state.prefs.country) || "US").toUpperCase();
+    const viralExclude = viralUsedSigsSet();
+    const cooldownSigs = weeklyCooldownMap().sigs || {};
     const rawList = Array.isArray(p && p.tracks) ? p.tracks : [];
-    const strictBase = rawList.filter((t) => clientMatchesForYouMood(t, moodKey));
-    const cleanBase = rawList.filter((t) => t && t.title && t.artist && !CLIENT_FY_JUNK_RE.test(`${t.title || ""} ${t.artist || ""}`) && !/[🔥🎧|【】~]|#\d+\b/.test(String(t.title || "")) && isEnglishTrack(t) && !isUnwantedIndianTrackClient(t, "US"));
+    const strictBase = rawList.filter((t) => {
+      const sig = canonicalSongKey(t);
+      if (sig && viralExclude.has(sig)) return false;
+      return clientMatchesForYouMood(t, moodKey, curCountry);
+    });
+    const cleanBase = rawList.filter((t) => {
+      if (!t || !t.title || !t.artist) return false;
+      const sig = canonicalSongKey(t);
+      if (sig && viralExclude.has(sig)) return false;
+      if (CLIENT_FY_JUNK_RE.test(`${t.title || ""} ${t.artist || ""}`) || /[🔥🎧|【】~]|#\d+\b/.test(String(t.title || ""))) return false;
+      if (isUnwantedIndianTrackClient(t, curCountry)) return false;
+      const allowRegionalLead = Boolean(
+        t._isCountryChart ||
+        t._fySlotType === "country" ||
+        (curCountry !== "US" && curCountry !== "GB" && curCountry !== "CA" && curCountry !== "AU" && curCountry !== "NZ" && curCountry !== "IE")
+      );
+      return allowRegionalLead || isEnglishTrack(t);
+    });
     const baseTracks = (strictBase.length >= 6 ? strictBase : cleanBase).map((t) => (t && (t.previewUrl || t.preview) ? { ...t, previewUrl: "", preview: "" } : t));
     if (!baseTracks.length) return baseTracks;
-    const familiarPool = [...(state.liked || []), ...(state.recents || [])].filter((t) => clientMatchesForYouMood(t, moodKey));
+    const countryLeadPool = baseTracks.filter((t) => t && (t._isCountryChart || t._fySlotType === "country")).slice(0, 4);
+    const nonLeadBase = baseTracks.filter((t) => !(t && (t._isCountryChart || t._fySlotType === "country")));
+    const familiarPool = [...(state.liked || []), ...(state.recents || [])].filter((t) => {
+      const sig = canonicalSongKey(t);
+      return !(sig && viralExclude.has(sig)) && clientMatchesForYouMood(t, moodKey, curCountry);
+    });
     const discoveryPool = [
       ...(state.tasteTracks || []),
       ...(state.followedArtistTracks || []),
       ...(state.forYou || []),
       ...((state.discovery && state.discovery.tracks) || []),
-    ].filter((t) => clientMatchesForYouMood(t, moodKey));
+    ].filter((t) => {
+      const sig = canonicalSongKey(t);
+      return !(sig && viralExclude.has(sig)) && clientMatchesForYouMood(t, moodKey, curCountry);
+    });
 
-    // If user has no mood-matching personal tracks and no cross-playlist collisions, keep sequenced base tracks
-    const merged = [...familiarPool.slice(0, 6), ...baseTracks, ...discoveryPool.slice(0, 8)];
+    // Country-first slots lead -> then user habit + fresh trending discovery, with seen cooldown demoted to end
+    const mergedRaw = [...countryLeadPool, ...familiarPool.slice(0, 6), ...nonLeadBase, ...discoveryPool.slice(0, 8)];
     const httpArtBySig = new Map();
     const httpArtByArtist = new Map();
     let fallbackHttpArt = "";
-    for (const t of merged) {
+    for (const t of mergedRaw) {
       if (!t || !t.title || !t.artist) continue;
       if (t.artwork && /^https?:\/\//i.test(String(t.artwork))) {
         if (!fallbackHttpArt) fallbackHttpArt = t.artwork;
@@ -15038,30 +16231,37 @@
         if (pa && !httpArtByArtist.has(pa)) httpArtByArtist.set(pa, t.artwork);
       }
     }
-    const unique = [];
+    const uniqueFresh = [];
+    const uniqueCooldown = [];
     const localSigs = new Set();
-    for (const t of merged) {
+    for (const t of mergedRaw) {
       if (!t || !t.title || !t.artist) continue;
       const sig = canonicalSongKey(t) || String(t.id || "");
-      if (!sig || localSigs.has(sig) || (globalUsedSigs && globalUsedSigs.has(sig))) continue;
+      if (!sig || localSigs.has(sig) || (globalUsedSigs && globalUsedSigs.has(sig)) || viralExclude.has(sig)) continue;
       localSigs.add(sig);
       const pa = canonicalPrimaryArtistClient(t);
       const bestArt = (t.artwork && /^https?:\/\//i.test(String(t.artwork)))
         ? t.artwork
         : (httpArtBySig.get(sig) || (pa && httpArtByArtist.get(pa)) || fallbackHttpArt || t.artwork);
-      unique.push(bestArt !== t.artwork ? { ...t, artwork: bestArt } : t);
+      const enriched = bestArt !== t.artwork ? { ...t, artwork: bestArt } : t;
+      if (cooldownSigs[sig] && !(t._isCountryChart || t._fySlotType === "country")) {
+        uniqueCooldown.push(enriched);
+      } else {
+        uniqueFresh.push(enriched);
+      }
     }
-    // Top up from baseTracks if globalUsedSigs filtered too aggressively
+    const unique = [...uniqueFresh, ...uniqueCooldown];
+    // Top up from baseTracks if globalUsedSigs filtered too aggressively (still never overlap viralExclude)
     if (unique.length < 20) {
       for (const t of baseTracks) {
         if (unique.length >= 20) break;
         const sig = canonicalSongKey(t) || String(t.id || "");
-        if (!sig || localSigs.has(sig)) continue;
+        if (!sig || localSigs.has(sig) || viralExclude.has(sig)) continue;
         localSigs.add(sig);
         unique.push(t);
       }
     }
-    // Sequence with artist spacing (no back-to-back same artist)
+    // Sequence with artist spacing (no back-to-back same artist) while keeping country-first leads intact
     const normFyArtist = (c) =>
       normalizeKeyText(String(artistName(c) || "").split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\swith\s|\/)\s*/i)[0]);
     const out = [];
@@ -15453,28 +16653,147 @@
     });
   }
 
+  const CLIENT_VIRAL_JUNK_RE = /\b(top\s+\d+\s*(songs|hits|tracks|videos|viral)?|playlist|mixtape|mix\s*20\d\d|hits\s*20\d\d|songs\s*20\d\d|best\s+of\s+\d{4}|nonstop|non\s*stop|megamix|continuous\s*mix|dj\s*mix|mashup|full\s+album|\d+\s*(?:min|mins|minute|minutes|hr|hrs|hour|hours)\s*(?:mix|songs|hits|playlist|compilation)?|compilation|1\s+hour|2\s+hours|3\s+hours|karaoke|tribute|in\s+the\s+style\s+of|made\s+famous\s+by|nursery\s+rhyme|cocomelon|kidz\s+bop|peppa\s+pig)\b/i;
+
+  function weeklyCooldownMap() {
+    const curWeek = mondayWeekKey();
+    const sevenDaysMs = 7 * 86400000;
+    const now = Date.now();
+    try {
+      const raw = JSON.parse(localStorage.getItem("aura.weekly_seen_v1") || "null");
+      if (raw && raw.week === curWeek && raw.sigs && typeof raw.sigs === "object") {
+        const clean = {};
+        for (const [k, ts] of Object.entries(raw.sigs)) {
+          if (k && Number(ts) > 0 && (now - Number(ts)) < sevenDaysMs) {
+            clean[k] = Number(ts);
+          }
+        }
+        return { week: curWeek, sigs: clean };
+      }
+    } catch {}
+    return { week: curWeek, sigs: {} };
+  }
+
+  function recordSeenPlaylistTracks(tracks) {
+    if (!Array.isArray(tracks) || !tracks.length) return;
+    const map = weeklyCooldownMap();
+    const now = Date.now();
+    for (const t of tracks) {
+      if (!t || !t.title || !t.artist) continue;
+      const sig = canonicalSongKey(t);
+      if (sig) map.sigs[sig] = now;
+    }
+    const entries = Object.entries(map.sigs).sort((a, b) => b[1] - a[1]).slice(0, 140);
+    map.sigs = Object.fromEntries(entries);
+    try { localStorage.setItem("aura.weekly_seen_v1", JSON.stringify(map)); } catch {}
+  }
+
+  function weeklyCooldownCsv(max = 80) {
+    const sigs = Object.keys(weeklyCooldownMap().sigs || {});
+    return sigs.slice(0, max).join(",");
+  }
+
+  function viralUsedSigsSet() {
+    const out = new Set();
+    const pls = (state.home && Array.isArray(state.home.viralPlaylists)) ? state.home.viralPlaylists : [];
+    for (const p of pls) {
+      for (const t of (p && p.tracks) || []) {
+        const s = canonicalSongKey(t);
+        if (s) out.add(s);
+      }
+    }
+    return out;
+  }
+
+  function forYouUsedSigsSet() {
+    const out = new Set();
+    const pls = (state.home && Array.isArray(state.home.forYouPlaylists)) ? state.home.forYouPlaylists : [];
+    for (const p of pls) {
+      for (const t of (p && p.tracks) || []) {
+        const s = canonicalSongKey(t);
+        if (s) out.add(s);
+      }
+    }
+    return out;
+  }
+
+  function isCleanViralClientTrack(t, countryCode = null) {
+    if (!t || !t.title || !t.artist || t.source === "radio") return false;
+    const titleStr = String(t.title || "");
+    const hay = `${titleStr} ${t.artist || ""} ${t.album || ""}`;
+    if (CLIENT_VIRAL_JUNK_RE.test(hay) || CLIENT_FY_JUNK_RE.test(hay) || /[🔥🎧|【】~]|#\d+\b/.test(titleStr)) return false;
+    if ((titleStr.match(/,/g) || []).length >= 3) return false;
+    const dur = Number(t.duration) || 0;
+    if (dur > 0 && (dur < 65 || dur > 420)) return false;
+    const curCountry = String(countryCode || (state.home && state.home.country) || (state.prefs && state.prefs.country) || "US").toUpperCase();
+    if (isUnwantedIndianTrackClient(t, curCountry)) return false;
+    return true;
+  }
+
+  function personalizeViralCardTracks(p, globalUsedSigs, fyExcludeSigs) {
+    const curCountry = String((p && p.country) || (state.home && state.home.country) || (state.prefs && state.prefs.country) || "US").toUpperCase();
+    const fyEx = fyExcludeSigs || new Set();
+    const cooldownSigs = weeklyCooldownMap().sigs || {};
+    const taste = tasteProfile();
+    const topArtists = new Set((taste.artists || []).map((x) => normalizeKeyText(x[0])).filter(Boolean));
+    const topGenres = new Set((taste.genres || []).map((x) => String(x[0] || "").toLowerCase()).filter(Boolean));
+    const rawList = Array.isArray(p && p.tracks) ? p.tracks : [];
+    const seenLocal = new Set();
+    const scored = [];
+    for (const raw of rawList) {
+      if (!isCleanViralClientTrack(raw, curCountry)) continue;
+      const sig = canonicalSongKey(raw) || String(raw.id || "");
+      if (!sig || seenLocal.has(sig) || fyEx.has(sig) || (globalUsedSigs && globalUsedSigs.has(sig))) continue;
+      seenLocal.add(sig);
+      const t = (raw.previewUrl || raw.preview) ? { ...raw, previewUrl: "", preview: "" } : raw;
+      const yr = Number(String(t.releaseDate || t.year || "").slice(0, 4)) || 2025;
+      let sc = yr >= 2026 ? 35 : yr === 2025 ? 25 : 5;
+      const artKey = normalizeKeyText(String(artistName(t) || "").split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0]);
+      if (artKey && topArtists.has(artKey)) sc += 22;
+      const vibe = inferTrackVibeClient(t);
+      if (vibe && topGenres.has(String(vibe.genre || "").toLowerCase())) sc += 14;
+      if (t._isCountryChart || (t._countryCode && t._countryCode === curCountry)) sc += 18;
+      if (cooldownSigs[sig]) sc -= 120;
+      scored.push({ track: t, sig, artKey, sc });
+    }
+    scored.sort((a, b) => b.sc - a.sc);
+    const out = [];
+    const rem = scored.slice();
+    let lastArt = "";
+    const artCounts = new Map();
+    while (out.length < 20 && rem.length) {
+      let idx = rem.findIndex((c) => c.artKey !== lastArt && (artCounts.get(c.artKey) || 0) < 2);
+      if (idx < 0) idx = rem.findIndex((c) => c.artKey !== lastArt);
+      if (idx < 0) idx = 0;
+      const [picked] = rem.splice(idx, 1);
+      if (picked.artKey) {
+        lastArt = picked.artKey;
+        artCounts.set(picked.artKey, (artCounts.get(picked.artKey) || 0) + 1);
+      }
+      if (picked.sig && globalUsedSigs) globalUsedSigs.add(picked.sig);
+      out.push(picked.track);
+    }
+    return out;
+  }
+
   // ---- "Viral & Trending worldwide" home shelf ---------------------------
-  // 10 playlist cards, each a different viral taste (TikTok, Reels, Facebook,
-  // Shorts, sped-up, sudden breakouts, global buzz, soundtracks, dance
-  // challenges, breakouts). Rendered straight from the home payload's
-  // `viralPlaylists`; the server resolves each query against the live catalog
-  // and KV-caches the build per utc-day, so the row auto-refreshes with new
-  // trends like every other shelf. If the server hasn't sent them yet (older
-  // backend), fall back to the same "Made for you" defaults so the section
-  // never renders empty.
+  // 10 distinct viral-taste playlist cards, strictly separated from "Made for
+  // you", personalized with user listening habits & region, blocked from
+  // compilations/megamixes (>7 min / top-N), and rehydrated every 7 days.
   function viralPlaylistList() {
     const h = state.home || {};
-    let pls = (h.viralPlaylists || []).slice(0, 10);
-    // Backend hasn't sent the viral row yet (older server / still building):
-    // fall back to the curated "Made for you" cards so the section is fully
-    // populated rather than empty. Prefer trend/global/pop-facing titles, and
-    // top up to a full row from the rest of the curated list.
-    if (!pls.length) {
-      const fy = forYouPlaylistList().slice();
-      pls = fy.filter((p) => /trend|viral|pop|chill|dance/i.test(String(p.title || ""))).slice(0, 10);
-      if (pls.length < 5) pls = fy.slice(0, 10);
-    }
-    return pls;
+    const rawPls = (h.viralPlaylists || []).slice(0, 10);
+    if (!rawPls.length) return [];
+    const fyExclude = forYouUsedSigsSet();
+    const globalUsed = new Set();
+    return rawPls.map((p) => {
+      const tracks = personalizeViralCardTracks(p, globalUsed, fyExclude);
+      return {
+        ...p,
+        artwork: (tracks[0] && tracks[0].artwork && !String(tracks[0].artwork).startsWith("/cover")) ? tracks[0].artwork : (p.artwork || (tracks[0] && tracks[0].artwork) || ""),
+        tracks,
+      };
+    });
   }
 
   function viralCardHTML(p, i) {
@@ -15505,13 +16824,16 @@
     const p = viralPlaylistList()[i];
     if (!p) return;
     openCatalogPlaylist({
+      id: p.id || `viral-${i}`,
       title: p.title || "Viral Hit",
       artist: p.subtitle || "Trending worldwide",
       artwork: p.artwork || (p.tracks && p.tracks[0] && p.tracks[0].artwork) || "",
       playlistId: p.playlistId || "",
       query: p.query || "",
       tracks: (p.tracks || []).slice(),
-      forYouMix: p.kind === "mix",
+      viralTaste: p.taste || "",
+      viralIndex: i,
+      forYouMix: false,
     });
   }
 
@@ -16089,7 +17411,12 @@
   function renderSearch() {
     if (state.artistPage) return renderArtistPage();
     const s = state.search;
-    const chips = searchChips();
+    const hasQuery = Boolean(String(state.query || "").trim());
+    const prevHadQuery = Boolean(renderSearch._prevHadQuery);
+    renderSearch._prevHadQuery = hasQuery;
+    if (prevHadQuery && !hasQuery) renderSearch._enterUntil = Date.now() + 600;
+    const playEnterAnim = !hasQuery && Date.now() < (renderSearch._enterUntil || 0);
+    const chips = hasQuery ? `<div class="chips">${searchChips()}</div>` : "";
     const historyBlock = `
       <div class="section">
         <div class="section-head"><h2>History</h2><span>${state.recents.length}</span></div>
@@ -16097,17 +17424,20 @@
           ? state.recents.map((t, i) => rowHTML(t, i)).join("")
           : `<p class="empty">Play a song and it will show up here.</p>`}</div>
       </div>`;
-    if (state.filter === "history") {
+    if (state.filter === "history" && hasQuery) {
       return `
         <div class="hero"><div><h1>History</h1><p>Songs you’ve played on this device.</p></div></div>
-        <div class="chips">${chips}</div>
+        ${chips}
         ${historyBlock}`;
     }
+    const titleHtml = hasQuery
+      ? ""
+      : `<h1 class="search-word-anim search-anim-title${playEnterAnim ? " search-word-enter" : ""}">Search</h1>`;
     return `
-      <div class="hero"><div><h1 class="search-word-anim search-anim-title">Search</h1><p>${state.query ? `Results for “${escapeHTML(state.query)}”` : "Type an artist, song, or album."}</p></div></div>
-      <div class="chips">${chips}</div>
-      ${!s ? (state.query ? skeleton() : `<div class="empty"><h3>Start typing</h3><p>Try “Adele”, “Heeriye”, or a playlist name.</p></div>`) : searchBody(s)}
-      ${!state.query ? historyBlock : ""}
+      <div class="hero${hasQuery ? " hero-search-active" : ""}"><div>${titleHtml}<p>${hasQuery ? `Results for “${escapeHTML(state.query)}”` : "Type an artist, song, or album."}</p></div></div>
+      ${chips}
+      ${hasQuery ? (!s ? skeleton() : searchBody(s)) : ""}
+      ${!hasQuery ? historyBlock : ""}
     `;
   }
 
@@ -18992,7 +20322,6 @@
         <div class="empty"><h3>No song selected</h3></div>`;
     }
     const isMix = /hits|mix|playlist|top\s*\d|billboard|compilation/i.test(t.title || "") && (Number(t.duration) || 0) > 20 * 60;
-    const dur = Number(t.duration) || 0;
     const rawRel = String(t.releaseDate || t.year || t.albumYear || "").trim();
     const parsedRel = rawRel && !/^\d{4}$/.test(rawRel) ? new Date(rawRel) : null;
     const year = parsedRel && !Number.isNaN(parsedRel.getTime())
@@ -19001,12 +20330,6 @@
     const singer = artistName(t) || t.artist || "Unknown artist";
     const kind = t.source === "radio" ? "Live radio" : isMix ? "Album / mix" : "Song";
     const srcLabel = t.source === "audius" ? "Independent" : t.source === "radio" ? "Radio" : t.source === "apple" ? "Catalog" : "Official audio";
-    const facts = [
-      ["Singer", singer],
-      ["Length", dur ? fmt(dur) : isMix ? "Long mix" : "Single"],
-      ["Released", year ? String(year) : "Not listed"],
-      ["From", t.album ? t.album : srcLabel],
-    ];
     const playingThis = current() && current().id === t.id;
     const playGlyph = playingThis && state.playing ? "pause" : "play_arrow";
     const playLabel = playingThis && state.playing ? "Playing" : playingThis ? "Resume" : "Play";
@@ -19024,9 +20347,6 @@
             <p class="lib-kicker">${kind}</p>
             <h1>${escapeHTML(t.title)}${explicitBadgeHTML(t)}</h1>
             ${detailArtistHTML}
-            <div class="detail-facts">
-              ${facts.map(([k, v]) => `<div class="detail-fact"><span>${escapeHTML(k)}</span><strong>${escapeHTML(v)}</strong></div>`).join("")}
-            </div>
             <p class="detail-blurb">${escapeHTML(isMix
               ? `A longer ${kind.toLowerCase()} by ${singer}. Open play to start this mix — it will not restart if it is already on.`
               : `${t.title} is a ${kind.toLowerCase()} by ${singer}${year ? `, listed around ${year}` : ""}. ${srcLabel}.`)}</p>
@@ -19116,6 +20436,7 @@
         } else if (!state.query && inp.value) {
           inp.value = "";
         }
+        syncSearchClearButtons();
       }
     }
   }
@@ -19166,12 +20487,45 @@
     viewEl.classList.add(target);
   }
 
+  function syncSearchClearButtons() {
+    document.querySelectorAll(".search-wrap").forEach((wrap) => {
+      const inp = wrap.querySelector("input");
+      const clearBtn = wrap.querySelector(".search-clear-btn");
+      const hasValue = Boolean(inp && String(inp.value || "").length > 0);
+      wrap.classList.toggle("has-value", hasValue);
+      if (clearBtn) {
+        clearBtn.hidden = !hasValue;
+        clearBtn.setAttribute("aria-hidden", hasValue ? "false" : "true");
+      }
+    });
+  }
+
+  function clearSearchFromInput(targetInput) {
+    state.query = "";
+    document.querySelectorAll("#searchInput").forEach((el) => {
+      if (el.value) el.value = "";
+    });
+    if (state.filter === "history") state.filter = "all";
+    const wasSearch = state.view === "search" && (state.search || state.artistPage);
+    if (state.view === "search") {
+      state.search = null;
+      state.artistPage = null;
+      if (wasSearch) render();
+    }
+    syncSearchClearButtons();
+    const refocus = targetInput || $("searchInput");
+    if (refocus && typeof refocus.focus === "function") {
+      try { refocus.focus(); } catch {}
+    }
+  }
+
   function bindSearchWrapInteractions(root) {
     const parent = root || document;
     parent.querySelectorAll(".search-wrap").forEach((wrap) => {
       if (!wrap || wrap._boundInteraction) return;
       wrap._boundInteraction = true;
-      wrap.addEventListener("pointerdown", () => {
+      wrap.addEventListener("pointerdown", (e) => {
+        if (e.target && e.target.closest && e.target.closest(".search-clear-btn")) return;
         wrap.classList.add("is-pressed");
         if (typeof hapticFeedback === "function") hapticFeedback("light");
       });
@@ -19180,11 +20534,27 @@
       wrap.addEventListener("pointercancel", endPress);
       wrap.addEventListener("pointerleave", endPress);
       wrap.addEventListener("click", (e) => {
+        if (e.target && e.target.closest && e.target.closest(".search-clear-btn")) return;
         const inp = wrap.querySelector("input");
         if (inp && e.target !== inp) {
           inp.focus();
         }
       });
+      const clearBtn = wrap.querySelector(".search-clear-btn");
+      if (clearBtn && !clearBtn._muchiClearBound) {
+        clearBtn._muchiClearBound = true;
+        clearBtn.addEventListener("pointerdown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          wrap.classList.remove("is-pressed");
+        });
+        clearBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (typeof hapticFeedback === "function") hapticFeedback("light");
+          clearSearchFromInput(wrap.querySelector("input"));
+        });
+      }
       const wrapInp = wrap.querySelector("input");
       if (wrapInp) {
         wrapInp.addEventListener("focus", () => {
@@ -19196,6 +20566,7 @@
         });
       }
     });
+    syncSearchClearButtons();
   }
 
   function bindView() {
@@ -19377,7 +20748,7 @@
         };
         const fromSearch = state.view === "search";
         let list = [];
-        if (state.view === "library" && state.activePlaylist === "liked") list = state.liked;
+        if (state.view === "library" && state.activePlaylist === "liked") list = sortSongsList(state.liked);
         else if (state.view === "library" && state.activePlaylist === "downloads") list = state.downloads;
         else if (state.view === "library" && state.activePlaylist === "yt-liked") {
           const rawRows = (state.ytLiked && state.ytLiked.tracks) || [];
@@ -19389,7 +20760,7 @@
         }
         else if (state.view === "library" && state.activePlaylist === "discovery") list = (state.discovery && state.discovery.tracks) || [];
         else if (state.view === "library" && state.activePlaylist === "catalog") list = (state.catalogPlaylist && state.catalogPlaylist.tracks) || [];
-        else if (state.view === "library" && typeof state.activePlaylist === "number") list = state.playlists[state.activePlaylist].tracks;
+        else if (state.view === "library" && typeof state.activePlaylist === "number") list = sortSongsList(state.playlists[state.activePlaylist].tracks);
         else if (state.view === "settings") list = state.downloads;
         else if (fromSearch && state.artistPage) {
           const seenArtistTrackIds = new Set();
@@ -19454,9 +20825,17 @@
         }
         if (!track) return;
         if (fromSearch && !state.artistPage && state.filter !== "history" && track.source !== "radio") {
-          const upcoming = (list && list.length > 1 && i >= 0) ? list.slice(i) : [track];
-          playFromList(upcoming, 0);
-          fillRelatedQueue(track);
+          const trackTitleKey = canonicalSongTitleClient(track.title || "");
+          const excludeSearchDupes = (list || []).filter((cand) => {
+            if (!cand || cand === track) return false;
+            if (cand.id && track.id && cand.id === track.id) return true;
+            if (isSameSongClient(cand, track)) return true;
+            const candTitleKey = canonicalSongTitleClient(cand.title || "");
+            return Boolean(trackTitleKey && candTitleKey && candTitleKey === trackTitleKey);
+          });
+          playFromList([track], 0, {
+            relatedOpts: { fresh: true, excludeTracks: excludeSearchDupes },
+          });
           return;
         }
         if (i >= 0) playFromList(list, i);
@@ -19631,8 +21010,14 @@
         const group = el.dataset.openHomePl;
         const i = Number(el.dataset.plI);
         const list = group === "country"
-          ? (state.home && state.home.countryPlaylists) || []
-          : (state.home && state.home.globalPlaylists) || [];
+          ? ((state.home && state.home.countryPlaylists) || [])
+          : group === "independent"
+            ? independentPlaylistsList()
+            : group === "underground-pl"
+              ? undergroundPlaylistsList()
+              : group === "country-rising"
+                ? countryRisingPlaylistsList()
+                : ((state.home && state.home.globalPlaylists) || []);
         const p = list[i];
         if (p) openCatalogPlaylist(p);
       });
@@ -19935,7 +21320,7 @@
       });
     });
     const playLiked = viewEl.querySelector("#playLiked");
-    if (playLiked) playLiked.addEventListener("click", () => { if (state.liked[0]) playFromList(state.liked, 0); });
+    if (playLiked) playLiked.addEventListener("click", () => { const list = sortSongsList(state.liked); if (list[0]) playFromList(list, 0); });
     const shuffleLiked = viewEl.querySelector("#shuffleLiked");
     if (shuffleLiked) shuffleLiked.addEventListener("click", () => shufflePlayList(sortSongsList(state.liked)));
     const playDownloads = viewEl.querySelector("#playDownloads");
@@ -20015,7 +21400,8 @@
     if (playPl) {
       playPl.addEventListener("click", () => {
         const p = state.playlists[state.activePlaylist];
-        if (p && p.tracks[0]) playFromList(p.tracks, 0);
+        const list = p ? sortSongsList(p.tracks) : [];
+        if (list[0]) playFromList(list, 0);
       });
     }
     const shufflePl = viewEl.querySelector("#shufflePl");
@@ -20094,14 +21480,17 @@
     const lyScroll = viewEl.querySelector("#lyScroll");
     if (lyScroll) {
       bindLyricLines(lyScroll);
-      const pauseFollow = () => {
-        if (lyProg) return;
-        lyFollow = false;
-        clearTimeout(lyResumeT);
-        lyResumeT = setTimeout(() => { lyFollow = true; }, 2200);
-      };
-      lyScroll.addEventListener("wheel", pauseFollow, { passive: true });
-      lyScroll.addEventListener("touchmove", pauseFollow, { passive: true });
+      const lyView = (typeof MuchiLyricsView !== "undefined" && MuchiLyricsView) || (typeof window !== "undefined" && window.MuchiLyricsView) || null;
+      if (!lyView || typeof lyView.bindLyricsScrollOverride !== "function") {
+        const pauseFollow = () => {
+          if (lyProg) return;
+          lyFollow = false;
+          clearTimeout(lyResumeT);
+          lyResumeT = setTimeout(() => { lyFollow = true; }, 3000);
+        };
+        lyScroll.addEventListener("wheel", pauseFollow, { passive: true });
+        lyScroll.addEventListener("touchmove", pauseFollow, { passive: true });
+      }
     }
     const settingsBack = viewEl.querySelector("#settingsBack");
     if (settingsBack) settingsBack.addEventListener("click", requestBack);
@@ -22091,6 +23480,7 @@
     if (sInput && document.activeElement !== sInput && sInput.value.trim() !== qTrim) {
       sInput.value = qTrim;
     }
+    syncSearchClearButtons();
 
     if (state.offlineMode || state.isNetworkOffline) {
       const qLower = qTrim.toLowerCase();
@@ -22569,29 +23959,52 @@
     const rawPreview = cleanPlaylistTracks(Array.isArray(meta.tracks) ? meta.tracks.slice() : []);
     const playlistId = meta.playlistId || "";
     const fallbackQ = meta.query || meta.title || "";
-    const isCountryTrendPl = isCountryTrendPlId(meta.id || meta.shelfId || "");
-    const shelfId = meta.shelfId || (isCountryTrendPl ? meta.id : "") || "";
+    const metaIdStr = String(meta.id || meta.shelfId || "");
+    const isCountryTrendPl = isCountryTrendPlId(metaIdStr);
+    const providerMode = meta.providerMode || (metaIdStr.startsWith("hgem-") ? "apple" : metaIdStr.startsWith("ugem-") ? "deezer" : metaIdStr.startsWith("cgem:") ? "apple_deezer" : "");
+    const isRisingCuratedPl = !!(meta.curatedCollection || /^(hgem-|ugem-|cgem:)/.test(metaIdStr));
+    const shelfId = meta.shelfId || ((isCountryTrendPl || isRisingCuratedPl) ? meta.id : "") || "";
     const forYouMix = !!meta.forYouMix;
     const fyIndex = meta.fyIndex != null ? Number(meta.fyIndex) : null;
     const fyMood = String(meta.fyMood || (fyIndex != null && forYouPlaylistList()[fyIndex] ? forYouPlaylistList()[fyIndex].mood : "") || "");
-    const preview = (shelfId === "audius" || shelfId === "radio" || !rawPreview.length)
+    const viralIndex = meta.viralIndex != null ? Number(meta.viralIndex) : null;
+    const viralTaste = String(meta.viralTaste || (viralIndex != null && viralPlaylistList()[viralIndex] ? viralPlaylistList()[viralIndex].taste : "") || "");
+    const isViralCard = viralIndex != null || Boolean(viralTaste);
+    let preview = (shelfId === "audius" || shelfId === "radio" || !rawPreview.length)
       ? rawPreview
-      : (fyIndex != null
-          ? personalizeForYouCardTracks({ mood: fyMood, tracks: rawPreview }, null)
-          : mixThreeSourcesClient(rawPreview, isCountryTrendPl ? [] : homeCatalogPool(), rawPreview.length));
+      : (isViralCard
+          ? personalizeViralCardTracks({ taste: viralTaste, tracks: rawPreview }, null, forYouUsedSigsSet())
+          : (fyIndex != null
+              ? personalizeForYouCardTracks({ mood: fyMood, tracks: rawPreview }, null)
+              : ((isRisingCuratedPl || providerMode)
+                  ? rawPreview
+                  : mixThreeSourcesClient(rawPreview, isCountryTrendPl ? [] : homeCatalogPool(), rawPreview.length))));
+    if (providerMode === "apple") {
+      preview = preview.map((t, idx) => (t ? { ...t, source: "apple", id: String(t.id || "").startsWith("apple:") ? t.id : `apple:pl:${idx}:${t.id || idx}` } : null)).filter(Boolean);
+    } else if (providerMode === "deezer") {
+      preview = preview.map((t, idx) => (t ? { ...t, source: "deezer", id: String(t.id || "").startsWith("deezer:") ? t.id : `deezer:pl:${idx}:${t.id || idx}` } : null)).filter(Boolean);
+    } else if (providerMode === "apple_deezer") {
+      preview = preview.map((t) => {
+        if (!t) return null;
+        const src = t.source === "deezer" ? "deezer" : "apple";
+        return { ...t, source: src };
+      }).filter(Boolean);
+    }
     for (const tr of preview) healTrackCoverClient(tr);
-    const needFill = (isCountryTrendPl && preview.length >= 15)
+    const needFill = ((isCountryTrendPl && preview.length >= 15) || (isRisingCuratedPl && preview.length >= 10))
       ? false
-      : !!(forYouMix || fyIndex != null || shelfId || playlistId || fallbackQ);
+      : !!(forYouMix || fyIndex != null || isViralCard || shelfId || playlistId || fallbackQ);
     state.catalogPlaylist = {
       title: meta.title || "Playlist",
       artist: meta.subtitle || meta.artist || "",
-      artwork: (isCountryTrendPl && preview[0] && preview[0].artwork)
+      artwork: ((isCountryTrendPl || isRisingCuratedPl) && preview[0] && preview[0].artwork)
         ? preview[0].artwork
         : (meta.artwork || (preview[0] && preview[0].artwork) || ""),
       playlistId,
       query: fallbackQ,
       shelfId,
+      providerMode,
+      curatedCollection: isRisingCuratedPl,
       tracks: preview,
       loading: needFill,
     };
@@ -22605,9 +24018,13 @@
       playlistId,
       query: fallbackQ,
       shelfId,
+      providerMode,
+      curatedCollection: isRisingCuratedPl,
       forYouMix,
       fyMood,
       fyIndex,
+      viralTaste,
+      viralIndex,
     };
     if (!refill) {
       const originView = (state.view === "library" && state.activePlaylist != null)
@@ -22627,8 +24044,25 @@
     let got = [];
     let shelfTitle = "";
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    // 0) Taste-driven mix or "Made for you" mood playlist — fetch from /api/for-you.
-    if (forYouMix || fyIndex != null) {
+    // 0a) "Viral & trending this week" taste playlist — fetch from /api/viral.
+    if (isViralCard) {
+      const tasteParam = viralTaste ? `&taste=${encodeURIComponent(viralTaste)}` : "";
+      const fetchViralCard = async () => {
+        const data = await api(`/api/viral?${viralQs()}${tasteParam}&${glq()}`, 25000);
+        if (viralTaste && data && Array.isArray(data.playlists)) {
+          const matched = data.playlists.find((pl) => pl && pl.taste === viralTaste);
+          if (matched && Array.isArray(matched.tracks) && matched.tracks.length) return matched.tracks;
+        }
+        return (data && data.tracks) || [];
+      };
+      try { got = await fetchViralCard(); } catch {}
+      if (!got.length && preview.length) got = preview.slice();
+      if (!got.length) {
+        try { await wait(1200); got = await fetchViralCard(); } catch {}
+      }
+    }
+    // 0b) Taste-driven mix or "Made for you" mood playlist — fetch from /api/for-you.
+    if (!isViralCard && (forYouMix || fyIndex != null)) {
       const moodParam = fyMood ? `&mood=${encodeURIComponent(fyMood)}` : "";
       const fetchMix = async () => {
         const data = await api(`/api/for-you?${forYouQs()}${moodParam}&${glq()}`, 25000);
@@ -22647,7 +24081,7 @@
         try { await wait(1200); got = await fetchMix(); } catch {}
       }
     }
-    if (!forYouMix && fyIndex == null && (shelfId || (fallbackQ && !playlistId))) {
+    if (!isViralCard && !forYouMix && fyIndex == null && (shelfId || (fallbackQ && !playlistId))) {
       const q = fallbackQ || "";
       const countryGl = encodeURIComponent((state.home && state.home.country) || state.prefs.country || "US");
       const fetchShelf = async (full, timeoutMs) => {
@@ -22671,6 +24105,14 @@
       }
       if (shelfTitle && state.catalogPlaylist) state.catalogPlaylist.title = shelfTitle;
     }
+    if (!got.length && isRisingCuratedPl) {
+      const cat = typeof getMuchiRisingCatalog === "function" ? getMuchiRisingCatalog() : null;
+      const curCountry = String((state.home && state.home.country) || (state.prefs && state.prefs.country) || "US").toUpperCase();
+      const resolved = cat ? cat.resolveRisingPlaylistById(metaIdStr || shelfId, curCountry) : null;
+      if (resolved && Array.isArray(resolved.tracks) && resolved.tracks.length) {
+        got = resolved.tracks;
+      }
+    }
     if (!got.length && playlistId) {
       try {
         const qParam = fallbackQ ? `&q=${encodeURIComponent(fallbackQ)}` : "";
@@ -22685,13 +24127,13 @@
     }
     // "Made for you" real-playlist cards without a resolved id yet: resolve the
     // playlist in the browser (works even when the server is old/unreachable).
-    if (!got.length && !forYouMix && !playlistId && fallbackQ && API_BASE) {
+    if (!got.length && !isViralCard && !forYouMix && !playlistId && fallbackQ && API_BASE) {
       try {
         const r = await browserResolvePlaylist(fallbackQ);
         got = await browserPlaylistTracks(r.playlistId);
       } catch {}
     }
-    if (!got.length && fallbackQ && !forYouMix) {
+    if (!got.length && fallbackQ && !forYouMix && !isViralCard) {
       try {
         const data = await api(`/api/search?q=${encodeURIComponent(fallbackQ)}&${glq()}`, 18000);
         got = [].concat(data.youtube || [], data.apple || [], data.deezer || [], data.audius || []);
@@ -22700,7 +24142,7 @@
     // If `got` only has YouTube tracks (e.g., from Piped or a raw YouTube playlist),
     // enrich with iTunes + Deezer tracks via /api/search or preview/home pool so
     // every opened playlist mixes all 3 APIs (YouTube, iTunes, Deezer).
-    if (got.length && shelfId !== "audius" && shelfId !== "radio") {
+    if (got.length && shelfId !== "audius" && shelfId !== "radio" && !isRisingCuratedPl && !providerMode) {
       const hasItunes = got.some((t) => t && (t.source === "apple" || t.source === "itunes"));
       const hasDeezer = got.some((t) => t && t.source === "deezer");
       if ((!hasItunes || !hasDeezer) && fallbackQ) {
@@ -22716,21 +24158,29 @@
           }
         } catch {}
       }
-      const fallbackMixPool = fyIndex != null ? preview : [...preview, ...homeCatalogPool()];
+      const fallbackMixPool = (fyIndex != null || isViralCard) ? preview : [...preview, ...homeCatalogPool()];
       got = mixThreeSourcesClient(got, fallbackMixPool, Math.max(got.length, preview.length, 20));
     }
     if (state.activePlaylist !== "catalog" || !state.catalogPlaylist) return;
     if (got.length) {
-      // "Made for you" rows stay English-only: filter out Hindi/regional songs
-      // that slip in from the playlist/YouTube search (the reported bug).
-      const filtered = (fyIndex != null || forYouMix) ? englishOnlyTracks(got) : got;
-      const cleaned = cleanPlaylistTracks(filtered);
-      const tracks = (shelfId === "audius" || shelfId === "radio")
+      const filtered = (fyIndex != null || forYouMix)
+        ? got.filter((t) => clientMatchesForYouMood(t, fyMood || "pop"))
+        : (isViralCard ? got.filter((t) => isCleanViralClientTrack(t)) : got);
+      const cleaned = cleanPlaylistTracks(filtered.length ? filtered : got);
+      let tracks = (shelfId === "audius" || shelfId === "radio" || isRisingCuratedPl || providerMode)
         ? cleaned
-        : (fyIndex != null
-            ? personalizeForYouCardTracks({ mood: fyMood, tracks: [...cleaned, ...preview] }, null)
-            : mixThreeSourcesClient(cleaned, [...preview, ...homeCatalogPool()], Math.max(cleaned.length, 20)));
+        : (isViralCard
+            ? personalizeViralCardTracks({ taste: viralTaste, tracks: [...cleaned, ...preview] }, null, forYouUsedSigsSet())
+            : (fyIndex != null
+                ? personalizeForYouCardTracks({ mood: fyMood, tracks: [...cleaned, ...preview] }, null)
+                : mixThreeSourcesClient(cleaned, [...preview, ...homeCatalogPool()], Math.max(cleaned.length, 20))));
+      if (providerMode === "apple") {
+        tracks = tracks.map((t, idx) => (t ? { ...t, source: "apple", id: String(t.id || "").startsWith("apple:") ? t.id : `apple:pl:${idx}:${t.id || idx}` } : null)).filter(Boolean);
+      } else if (providerMode === "deezer") {
+        tracks = tracks.map((t, idx) => (t ? { ...t, source: "deezer", id: String(t.id || "").startsWith("deezer:") ? t.id : `deezer:pl:${idx}:${t.id || idx}` } : null)).filter(Boolean);
+      }
       state.catalogPlaylist.tracks = tracks;
+      if (isViralCard || fyIndex != null || forYouMix) recordSeenPlaylistTracks(tracks);
       if (!state.catalogPlaylist.artwork && tracks[0]) state.catalogPlaylist.artwork = tracks[0].artwork;
       hydrateMissingTrackCovers(tracks, () => {
         if (state.view === "library" && state.activePlaylist === "catalog") render();
@@ -22747,6 +24197,9 @@
             fyCardCacheSave(cache);
           }
         }
+      } else if (viralIndex != null) {
+        const vPl = state.home && Array.isArray(state.home.viralPlaylists) ? state.home.viralPlaylists[viralIndex] : null;
+        if (vPl && tracks[0] && tracks[0].artwork) vPl.artwork = tracks[0].artwork;
       }
     }
     state.catalogPlaylist.loading = false;
@@ -23140,12 +24593,74 @@
     return new Date().toISOString().slice(0, 10);
   }
 
+  function getMuchiRisingCatalog() {
+    if (typeof window !== "undefined" && window.MuchiRisingCatalog) return window.MuchiRisingCatalog;
+    if (typeof globalThis !== "undefined" && globalThis.MuchiRisingCatalog) return globalThis.MuchiRisingCatalog;
+    return null;
+  }
+
+  function validRisingPlaylistList(list) {
+    return Array.isArray(list) && list.length >= 10 && list.slice(0, 10).every((p) => p && Array.isArray(p.tracks) && p.tracks.length >= 10);
+  }
+
+  function ensureRisingHomeShelves(h, countryCode, liveItunes = [], liveDeezer = [], forceCurate = false) {
+    if (!h) return h;
+    const cc = String(countryCode || h.country || (state.prefs && state.prefs.country) || "US").toUpperCase();
+    const cat = getMuchiRisingCatalog();
+    if (!cat) return h;
+    const taste = mergeTastePrefsForRising();
+    const threeDayMs = Number(cat.THREE_DAY_MS) || (3 * 86400000);
+    const curEpoch = typeof cat.risingEpoch3d === "function" ? cat.risingEpoch3d() : Math.floor(Date.now() / threeDayMs);
+    const cachedEpoch = Number(h.risingEpoch);
+    const epochExpired = (Number.isFinite(cachedEpoch) && cachedEpoch > 0 && cachedEpoch !== curEpoch)
+      || (Number(h.risingHydratedAt) > 0 && (Date.now() - Number(h.risingHydratedAt)) >= threeDayMs);
+    const hasLiveArgs = (Array.isArray(liveItunes) && liveItunes.length > 0) || (Array.isArray(liveDeezer) && liveDeezer.length > 0);
+    const shouldCurate = Boolean(forceCurate || epochExpired);
+    let usedSigs = null;
+    if (shouldCurate || !validRisingPlaylistList(h.independentPlaylists)) {
+      const res = cat.curateIndependentItunesPlaylists(liveItunes, 20, taste, curEpoch);
+      h.independentPlaylists = res.playlists;
+      usedSigs = res.usedSigs;
+    } else {
+      usedSigs = new Set();
+      for (const pl of h.independentPlaylists) {
+        for (const tr of (pl && pl.tracks) || []) {
+          const sig = cat.risingCanonicalSig(tr);
+          if (sig) usedSigs.add(sig);
+        }
+      }
+    }
+    if (shouldCurate || !validRisingPlaylistList(h.undergroundPlaylists)) {
+      h.undergroundPlaylists = cat.curateUndergroundDeezerPlaylists(liveDeezer, usedSigs, 20, taste, curEpoch);
+    }
+    const firstCountry = Array.isArray(h.countryRisingPlaylists) && h.countryRisingPlaylists[0]
+      ? String(h.countryRisingPlaylists[0].country || "").toUpperCase()
+      : "";
+    if (shouldCurate || (firstCountry && firstCountry !== cc) || !validRisingPlaylistList(h.countryRisingPlaylists)) {
+      h.countryRisingPlaylists = cat.curateCountryRisingPlaylists(cc, liveItunes, liveDeezer, usedSigs, 20, taste, curEpoch);
+    }
+    h.risingEpoch = curEpoch;
+    if (hasLiveArgs) {
+      h.risingHydratedAt = Date.now();
+    } else if (epochExpired) {
+      h._risingLiveHydrated = false;
+      h._risingFromApi = false;
+      h.risingHydratedAt = 0;
+    }
+    return h;
+  }
+
   function seedHome() {
     const code = state.prefs.country || "US";
-    return {
+    const cat = getMuchiRisingCatalog();
+    const curEpoch = cat && typeof cat.risingEpoch3d === "function" ? cat.risingEpoch3d() : Math.floor(Date.now() / (3 * 86400000));
+    const h = {
       country: code,
       moods: [],
       day: utcDayClient(),
+      week: mondayWeekKey(),
+      risingEpoch: curEpoch,
+      risingHydratedAt: 0,
       shelves: FALLBACK_SHELVES.map((s) => ({
         ...s,
         query: shelfQueryForCountryClient(s.id, code, s.query),
@@ -23156,10 +24671,17 @@
       youtubeLocal: [],
       countryPlaylists: [],
       globalPlaylists: [],
+      forYouPlaylists: [],
+      viralPlaylists: [],
+      independentPlaylists: [],
+      undergroundPlaylists: [],
+      countryRisingPlaylists: [],
       audius: [],
       underground: [],
       radio: [],
+      _risingFromApi: false,
     };
+    return ensureRisingHomeShelves(h, code);
   }
 
   function persistHomeCache() {
@@ -23172,7 +24694,20 @@
 
   async function loadHome(force) {
     const targetCountry = state.prefs.country || "IN";
-    if (!force && state.home && state.home.country === targetCountry && Date.now() - homeFetchedAt < 86400000 && state.home.day === utcDayClient()) {
+    const curWeek = mondayWeekKey();
+    const cat = getMuchiRisingCatalog();
+    const threeDayMs = (cat && Number(cat.THREE_DAY_MS)) || (3 * 86400000);
+    const curRisingEpoch = cat && typeof cat.risingEpoch3d === "function" ? cat.risingEpoch3d() : Math.floor(Date.now() / threeDayMs);
+    const isRisingStale = (obj) => {
+      if (!obj) return true;
+      const ep = Number(obj.risingEpoch || 0);
+      if (ep !== curRisingEpoch) return true;
+      const hydAt = Number(obj.risingHydratedAt || 0);
+      if (hydAt > 0 && (Date.now() - hydAt) >= threeDayMs) return true;
+      return false;
+    };
+    if (!force && state.home && state.home.country === targetCountry && Date.now() - homeFetchedAt < 86400000 && state.home.day === utcDayClient() && (!state.home.week || state.home.week === curWeek) && !isRisingStale(state.home)) {
+      ensureRisingHomeShelves(state.home, targetCountry);
       if (state.view === "home") render();
       return;
     }
@@ -23185,16 +24720,32 @@
             Array.isArray(pl && pl.tracks) && pl.tracks.some((tr) => !tr || !tr.artwork || String(tr.artwork).startsWith("/cover"))
           );
           const hasStaleCountryPls = !parsed || !Array.isArray(parsed.countryPlaylists) || parsed.countryPlaylists.length !== 17 || !parsed.countryPlaylists.every((pl) => pl && String(pl.id || "").startsWith("ctrend:"));
-          if (!hasStaleFyCovers && !hasStaleCountryPls && parsed && parsed.country === targetCountry && Array.isArray(parsed.shelves) && parsed.shelves.some((s) => s.tracks && s.tracks.length)) {
+          const hasStaleRisingPls = !parsed || !Array.isArray(parsed.independentPlaylists) || parsed.independentPlaylists.length !== 10 || !Array.isArray(parsed.undergroundPlaylists) || parsed.undergroundPlaylists.length !== 10 || !Array.isArray(parsed.countryRisingPlaylists) || parsed.countryRisingPlaylists.length !== 10;
+          const hasStaleRisingEpoch = isRisingStale(parsed);
+          const hasStaleWeek = Boolean(parsed && parsed.week && parsed.week !== curWeek);
+          if (!hasStaleFyCovers && !hasStaleCountryPls && !hasStaleRisingPls && !hasStaleRisingEpoch && !hasStaleWeek && parsed && parsed.country === targetCountry && Array.isArray(parsed.shelves) && parsed.shelves.some((s) => s.tracks && s.tracks.length)) {
             if (Array.isArray(parsed.countryPlaylists)) {
               parsed.countryPlaylists.forEach((p) => healPlaylistCoversClient(p));
             }
             if (Array.isArray(parsed.forYouPlaylists)) {
               parsed.forYouPlaylists.forEach((p) => healPlaylistCoversClient(p));
             }
+            if (Array.isArray(parsed.viralPlaylists)) {
+              parsed.viralPlaylists.forEach((p) => healPlaylistCoversClient(p));
+            }
+            if (Array.isArray(parsed.independentPlaylists)) {
+              parsed.independentPlaylists.forEach((p) => healPlaylistCoversClient(p));
+            }
+            if (Array.isArray(parsed.undergroundPlaylists)) {
+              parsed.undergroundPlaylists.forEach((p) => healPlaylistCoversClient(p));
+            }
+            if (Array.isArray(parsed.countryRisingPlaylists)) {
+              parsed.countryRisingPlaylists.forEach((p) => healPlaylistCoversClient(p));
+            }
+            ensureRisingHomeShelves(parsed, targetCountry);
             state.home = parsed;
             if (state.view === "home") render();
-          } else if (hasStaleFyCovers || hasStaleCountryPls) {
+          } else if (hasStaleFyCovers || hasStaleCountryPls || hasStaleRisingPls || hasStaleRisingEpoch || hasStaleWeek) {
             localStorage.removeItem("aura.home_cache");
           }
         }
@@ -23211,6 +24762,7 @@
       state.home = seedHome();
       if (state.view === "home") render();
     } else if (state.view === "home" && (!viewEl || !viewEl.children || !viewEl.children.length)) {
+      ensureRisingHomeShelves(state.home, targetCountry);
       render();
     }
     hydrateShelves();
@@ -23230,7 +24782,17 @@
           if ((!s.tracks || !s.tracks.length) && filled[s.id]) s.tracks = filled[s.id];
         });
       }
+      const apiHadRising = validRisingPlaylistList(data.independentPlaylists)
+        && validRisingPlaylistList(data.undergroundPlaylists)
+        && validRisingPlaylistList(data.countryRisingPlaylists);
+      if (!apiHadRising && prev && prev.country === data.country && prev._risingLiveHydrated) {
+        data.independentPlaylists = prev.independentPlaylists;
+        data.undergroundPlaylists = prev.undergroundPlaylists;
+        data.countryRisingPlaylists = prev.countryRisingPlaylists;
+        data._risingLiveHydrated = true;
+      }
       state.home = data;
+      if (!state.home.week) state.home.week = curWeek;
       // Home rows list real songs (Spotify-style). If a provider is degraded
       // and fewer than 3 songs survive, keep the best available rows so a
       // Home row is never left empty (queue + vertical playlists share
@@ -23276,16 +24838,51 @@
             hydrateMissingTrackCovers(trs, () => paintHomeSoon());
             return {
               ...p,
+              week: p.week || curWeek,
+              country: p.country || curCountry,
               tracks: trs,
             };
           });
         }
         if (Array.isArray(state.home.viralPlaylists)) {
-          state.home.viralPlaylists = state.home.viralPlaylists.map((p) => ({
-            ...p,
-            tracks: mixThreeSourcesClient(p.tracks || [], state.home.youtubeCharts || [], 20),
-          }));
+          const viralGlobalUsed = new Set();
+          const fyEx = forYouUsedSigsSet();
+          state.home.viralPlaylists = state.home.viralPlaylists.map((p) => {
+            const cleanTracks = personalizeViralCardTracks({ ...p, country: curCountry }, viralGlobalUsed, fyEx);
+            const trs = mixThreeSourcesClient(cleanTracks.length ? cleanTracks : (p.tracks || []), [], 20);
+            hydrateMissingTrackCovers(trs, () => paintHomeSoon());
+            return {
+              ...p,
+              week: p.week || curWeek,
+              country: p.country || curCountry,
+              artwork: (trs[0] && trs[0].artwork) || p.artwork || "",
+              tracks: trs,
+            };
+          });
         }
+        if (Array.isArray(state.home.independentPlaylists)) {
+          state.home.independentPlaylists = state.home.independentPlaylists.slice(0, 10).map((p) => {
+            const healed = healPlaylistCoversClient({ ...p, providerMode: "apple", curatedCollection: true });
+            hydrateMissingTrackCovers(healed.tracks || [], () => paintHomeSoon());
+            return healed;
+          });
+        }
+        if (Array.isArray(state.home.undergroundPlaylists)) {
+          state.home.undergroundPlaylists = state.home.undergroundPlaylists.slice(0, 10).map((p) => {
+            const healed = healPlaylistCoversClient({ ...p, providerMode: "deezer", curatedCollection: true });
+            hydrateMissingTrackCovers(healed.tracks || [], () => paintHomeSoon());
+            return healed;
+          });
+        }
+        if (Array.isArray(state.home.countryRisingPlaylists)) {
+          state.home.countryRisingPlaylists = state.home.countryRisingPlaylists.slice(0, 10).map((p) => {
+            const healed = healPlaylistCoversClient({ ...p, providerMode: "apple_deezer", curatedCollection: true });
+            hydrateMissingTrackCovers(healed.tracks || [], () => paintHomeSoon());
+            return healed;
+          });
+        }
+        ensureRisingHomeShelves(state.home, curCountry);
+        state.home._risingFromApi = apiHadRising;
         persistHomeCache();
       }
       homeRetries = 0;
@@ -23293,6 +24890,7 @@
     } catch (e) {
       state.apiStatus = "slow";
       if (!state.home) state.home = seedHome();
+      ensureRisingHomeShelves(state.home, (state.home && state.home.country) || targetCountry);
       // Auto-retry with backoff: a sleeping free-tier API can take ~30-60s to
       // wake, so keep trying until it answers instead of leaving an empty page.
       if (homeRetries < 4) {
@@ -23310,9 +24908,11 @@
         tracks: [],
       }));
     }
+    ensureRisingHomeShelves(state.home, (state.home && state.home.country) || targetCountry);
     homeFetchedAt = Date.now();
     persistHomeCache();
     loadForYou();
+    loadViral();
     loadTasteRecommendations();
     checkFollowReleases();
     if (state.view === "home") render();
@@ -23407,6 +25007,60 @@
         }
       } catch {}
     }
+    void hydrateRisingShelves(state.home || cur, countryCode);
+  }
+
+  async function hydrateRisingShelves(targetHome, countryCode) {
+    const h = targetHome || state.home;
+    if (!h) return;
+    const cat = getMuchiRisingCatalog();
+    if (!cat) return;
+    const cc = String(countryCode || h.country || (state.prefs && state.prefs.country) || "US").toUpperCase();
+    const threeDayMs = Number(cat.THREE_DAY_MS) || (3 * 86400000);
+    const curEpoch = typeof cat.risingEpoch3d === "function" ? cat.risingEpoch3d() : Math.floor(Date.now() / threeDayMs);
+    const staleEpoch = Number(h.risingEpoch || 0) !== curEpoch
+      || (Number(h.risingHydratedAt) > 0 && (Date.now() - Number(h.risingHydratedAt)) >= threeDayMs);
+    if (staleEpoch) {
+      h._risingFromApi = false;
+      h._risingLiveHydrated = false;
+    }
+    ensureRisingHomeShelves(h, cc);
+    if (h._risingFromApi || h._risingHydrating || h._risingLiveHydrated) return;
+    h._risingHydrating = true;
+    try {
+      const glParam = encodeURIComponent(cc);
+      const queries = typeof cat.getRisingLiveQueriesForEpoch === "function"
+        ? cat.getRisingLiveQueriesForEpoch(curEpoch, cc)
+        : { itunes: ["indie bedroom pop acoustic"], deezer: ["alt hip hop neo soul"], country: [] };
+      const q1 = (queries.itunes && queries.itunes[0]) || "indie bedroom pop acoustic";
+      const q2 = (queries.deezer && queries.deezer[0]) || "alt hip hop neo soul";
+      const q3 = (queries.country && queries.country[0]) || "";
+      const [r1, r2, r3] = await Promise.all([
+        api(`/api/search?q=${encodeURIComponent(q1)}&gl=${glParam}`, 10000).catch(() => null),
+        api(`/api/search?q=${encodeURIComponent(q2)}&gl=${glParam}`, 10000).catch(() => null),
+        q3 ? api(`/api/search?q=${encodeURIComponent(q3)}&gl=${glParam}`, 10000).catch(() => null) : Promise.resolve(null),
+      ]);
+      const itTracks = [
+        ...((r1 && (r1.apple || r1.itunes)) || []),
+        ...((r2 && (r2.apple || r2.itunes)) || []),
+        ...((r3 && (r3.apple || r3.itunes)) || []),
+      ];
+      const dzTracks = [
+        ...((r1 && r1.deezer) || []),
+        ...((r2 && r2.deezer) || []),
+        ...((r3 && r3.deezer) || []),
+      ];
+      const target = (state.home && String(state.home.country || "").toUpperCase() === cc) ? state.home : h;
+      if (target && !target._risingFromApi && (itTracks.length || dzTracks.length)) {
+        ensureRisingHomeShelves(target, cc, itTracks, dzTracks, true);
+        target.risingEpoch = curEpoch;
+        target.risingHydratedAt = Date.now();
+        target._risingLiveHydrated = true;
+        paintHomeSoon(120);
+      }
+    } catch {} finally {
+      h._risingHydrating = false;
+    }
   }
 
   function forYouQs() {
@@ -23434,6 +25088,38 @@
       liked: likedPairs.join(","),
       history: historyPairs.join(","),
       skip: skipKeys.join(","),
+      cooldown: weeklyCooldownCsv(80),
+      week: mondayWeekKey(),
+    });
+    return qs.toString();
+  }
+
+  function viralQs() {
+    const taste = tasteProfile();
+    const cur = current() || state.recents[0] || null;
+    const curVibe = cur ? inferTrackVibeClient(cur) : null;
+    const prefMoods = Array.isArray(state.prefs && state.prefs.tasteMoods) ? state.prefs.tasteMoods : [];
+    const followedNames = (state.following || []).map((f) => f && f.name).filter(Boolean).slice(0, 6);
+    const likedPairs = (state.liked || [])
+      .slice(0, 8)
+      .map((t) => (t && t.title && t.artist ? `${t.title} - ${artistName(t)}` : ""))
+      .filter(Boolean);
+    const historyPairs = (state.recents || [])
+      .slice(0, 8)
+      .map((t) => (t && t.title && t.artist ? `${t.title} - ${artistName(t)}` : ""))
+      .filter(Boolean);
+    const skipKeys = _sessionPlayedKeys.slice(0, 25);
+    const excludeCsv = [...forYouUsedSigsSet()].slice(0, 100).join(",");
+    const qs = new URLSearchParams({
+      artists: taste.artists.slice(0, 6).map((x) => x[0]).join(","),
+      followed: followedNames.join(","),
+      genres: taste.genres.slice(0, 4).map((x) => x[0]).join(","),
+      moods: [...new Set([curVibe && curVibe.mood, ...prefMoods].filter(Boolean))].slice(0, 3).join(","),
+      liked: likedPairs.join(","),
+      history: historyPairs.join(","),
+      skip: skipKeys.join(","),
+      cooldown: weeklyCooldownCsv(80),
+      exclude: excludeCsv,
       week: mondayWeekKey(),
     });
     return qs.toString();
@@ -23443,7 +25129,7 @@
     const taste = tasteProfile();
     const curWeek = mondayWeekKey();
     const homeFy = (state.home && Array.isArray(state.home.forYouPlaylists)) ? state.home.forYouPlaylists : [];
-    const needsWeeklyRefresh = homeFy.length === 10 && homeFy.some((p) => p && p.week && p.week !== curWeek);
+    const needsWeeklyRefresh = homeFy.length !== 10 || homeFy.some((p) => p && p.week && p.week !== curWeek);
     if (!taste.hasTaste && !taste.artists.length && !taste.genres.length && !needsWeeklyRefresh) return;
     try {
       const data = await api(`/api/for-you?${forYouQs()}&${glq()}`);
@@ -23453,12 +25139,42 @@
       if (data && Array.isArray(data.playlists) && data.playlists.length === 10 && state.home) {
         state.home.forYouPlaylists = data.playlists.map((p) => ({
           ...p,
+          week: p.week || curWeek,
           tracks: mixThreeSourcesClient(p.tracks || [], [], 20),
         }));
         persistHomeCache();
       }
       if (state.view === "home") render();
     } catch { state.forYou = []; }
+  }
+
+  async function loadViral() {
+    const taste = tasteProfile();
+    const curWeek = mondayWeekKey();
+    const curCountry = String((state.home && state.home.country) || (state.prefs && state.prefs.country) || "US").toUpperCase();
+    const homeViral = (state.home && Array.isArray(state.home.viralPlaylists)) ? state.home.viralPlaylists : [];
+    const needsRefresh = homeViral.length !== 10 || homeViral.some((p) => (p && p.week && p.week !== curWeek) || (p && p.country && p.country !== curCountry));
+    if (!taste.hasTaste && !taste.artists.length && !taste.genres.length && !needsRefresh) return;
+    try {
+      const data = await api(`/api/viral?${viralQs()}&${glq()}`);
+      if (data && Array.isArray(data.playlists) && data.playlists.length === 10 && state.home) {
+        const viralGlobalUsed = new Set();
+        const fyEx = forYouUsedSigsSet();
+        state.home.viralPlaylists = data.playlists.map((p) => {
+          const cleanTracks = personalizeViralCardTracks({ ...p, country: curCountry }, viralGlobalUsed, fyEx);
+          const trs = mixThreeSourcesClient(cleanTracks.length ? cleanTracks : (p.tracks || []), [], 20);
+          return {
+            ...p,
+            week: p.week || curWeek,
+            country: curCountry,
+            artwork: (trs[0] && trs[0].artwork) || p.artwork || "",
+            tracks: trs,
+          };
+        });
+        persistHomeCache();
+        if (state.view === "home") render();
+      }
+    } catch {}
   }
 
   async function loadDiscoveryMix(force) {
@@ -23813,9 +25529,11 @@
     $("searchInput").addEventListener("input", (e) => {
       const raw = e.target.value || "";
       const val = raw.trim();
+      syncSearchClearButtons();
       clearTimeout(searchLiveTimer);
       if (!val) {
         state.query = "";
+        if (state.filter === "history") state.filter = "all";
         if (state.view === "search") {
           state.search = null;
           state.artistPage = null;
@@ -23830,6 +25548,14 @@
           runSearch(curVal);
         }
       }, 350);
+    });
+    $("searchInput").addEventListener("search", (e) => {
+      if (!String(e.target.value || "").trim() && (state.query || state.search || state.artistPage)) {
+        clearTimeout(searchLiveTimer);
+        clearSearchFromInput(e.target);
+      } else {
+        syncSearchClearButtons();
+      }
     });
     $("searchInput").addEventListener("keydown", (e) => {
       if ((e.key === "Enter" || e.key === "search") && e.target.value.trim()) {
@@ -24373,10 +26099,29 @@
           audio.currentTime = target;
         } catch {}
       }
-      if (!npActive) updateProgress();
+      if (!npActive) {
+        if (audio.duration && isFinite(audio.duration) && audio.duration > 20 && typeof maybeReconcileLyricsWithActualDuration === "function") {
+          maybeReconcileLyricsWithActualDuration(audio.duration);
+        }
+        updateProgress();
+      }
     });
     audio.addEventListener("durationchange", () => {
-      if (!npActive) updateProgress();
+      if (!npActive) {
+        if (audio.duration && isFinite(audio.duration) && audio.duration > 20 && typeof maybeReconcileLyricsWithActualDuration === "function") {
+          maybeReconcileLyricsWithActualDuration(audio.duration);
+        }
+        updateProgress();
+      }
+    });
+    audio.addEventListener("ratechange", () => {
+      if (!npActive && typeof highlightLyric === "function") highlightLyric(position(), false);
+    });
+    audio.addEventListener("seeked", () => {
+      if (!npActive) {
+        highlightLyric(position(), true);
+        if (typeof scheduleLyricWordLoop === "function") scheduleLyricWordLoop();
+      }
     });
     audio.addEventListener("waiting", onPlaybackWaiting);
     audio.addEventListener("stalled", onPlaybackWaiting);

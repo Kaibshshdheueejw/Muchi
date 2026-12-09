@@ -44,11 +44,13 @@ const SAFE_SHARED_PATHS = [
   "logo.png",
   "logo.svg",
   "lottie.min.js",
+  "lyrics",
   "manifest.json",
   "material-symbols-outlined.woff2",
   "meta.js",
   "muchi-core.js",
   "privacy.html",
+  "rising-catalog.js",
   "sw.js",
   "terms.html",
 ];
