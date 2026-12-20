@@ -15,7 +15,7 @@ on:
 
 jobs:
   ios:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -36,16 +36,34 @@ jobs:
           npm run native:sync
           npm run native:check
 
+      - name: Confirm Xcode 26 toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
       - name: Build unsigned archive (works without Apple credentials)
         working-directory: ios/App
         run: |
+          set -o pipefail
           xcodebuild -project App.xcodeproj -scheme App \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath ./DerivedData \
             -archivePath ./output/Muchi.xcarchive \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            archive
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive | tee build.log
+
+      - name: Show iOS archive errors on failure
+        if: failure()
+        working-directory: ios/App
+        run: |
+          if [ -f build.log ]; then
+            grep -n -C 5 -E "(error:|BUILD FAILED|ARCHIVE FAILED)" build.log | tail -n 100 || true
+            tail -n 80 build.log
+          else
+            echo "build.log was not created."
+          fi
 
       - name: Export unsigned IPA
         working-directory: ios/App

@@ -26,10 +26,14 @@ jobs:
           SDKMGR="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDKMGR" ]; then
             yes | "$SDKMGR" --licenses || true
-            "$SDKMGR" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "build-tools;35.0.0" || true
+            "$SDKMGR" "platforms;android-37.0" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "build-tools;35.0.0" || true
           else
             yes | sdkmanager --licenses || true
-            sdkmanager "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "build-tools;35.0.0" || true
+            sdkmanager "platforms;android-37.0" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "build-tools;35.0.0" || true
+          fi
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
+            ln -s "$SDK_ROOT/platforms/android-37.0" "$SDK_ROOT/platforms/android-37"
           fi
       - name: Grant execute permission for gradlew
         run: chmod +x android/gradlew
@@ -93,7 +97,7 @@ jobs:
           if-no-files-found: warn
 
   ios:
-    runs-on: macos-15
+    runs-on: macos-26
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -109,16 +113,32 @@ jobs:
           rm -rf ios/App/App/public/vendor/ffmpeg ios/App/App/public/ffmpeg-transcode.js
           npm run native:sync
           npm run native:check
+      - name: Confirm Xcode 26 toolchain
+        run: |
+          xcodebuild -version
+          swift --version
       - name: Build archive (works without Apple credentials)
         working-directory: ios/App
         run: |
+          set -o pipefail
           xcodebuild -project App.xcodeproj -scheme App \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath ./DerivedData \
             -archivePath ./output/Muchi.xcarchive \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            archive
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive | tee build.log
+      - name: Show iOS archive errors on failure
+        if: failure()
+        working-directory: ios/App
+        run: |
+          if [ -f build.log ]; then
+            grep -n -C 5 -E "(error:|BUILD FAILED|ARCHIVE FAILED)" build.log | tail -n 100 || true
+            tail -n 80 build.log
+          else
+            echo "build.log was not created."
+          fi
       - name: Package archive for release
         working-directory: ios/App
         run: |
