@@ -26,10 +26,10 @@ jobs:
           SDKMGR="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDKMGR" ]; then
             yes | "$SDKMGR" --licenses || true
-            "$SDKMGR" "platforms;android-37.0" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "build-tools;35.0.0" || true
+            "$SDKMGR" "platforms;android-37.0" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "build-tools;35.0.0"
           else
             yes | sdkmanager --licenses || true
-            sdkmanager "platforms;android-37.0" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "build-tools;35.0.0" || true
+            sdkmanager "platforms;android-37.0" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "build-tools;35.0.0"
           fi
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
@@ -78,17 +78,34 @@ jobs:
           else
             node scripts/check-release.mjs --assert-release
           fi
+      - name: Print Android toolchain versions
+        run: |
+          java -version
+          echo "ANDROID_HOME=${ANDROID_HOME:-} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
+          ls -la "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/platforms" "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools"
+          cat android/gradle/wrapper/gradle-wrapper.properties
       - name: Build release APK + AAB
         working-directory: android
         run: |
+          set -o pipefail
           chmod +x ./gradlew
-          ./gradlew assembleRelease bundleRelease --no-daemon
+          ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace 2>&1 | tee android-build.log
           mkdir -p release-assets
           cp app/build/outputs/apk/release/*.apk "release-assets/Muchi-${GITHUB_REF_NAME}.apk" || true
           cp app/build/outputs/bundle/release/*.aab "release-assets/Muchi-${GITHUB_REF_NAME}.aab" || true
           # Stable, always-current name so the in-app updater link always resolves.
           cp app/build/outputs/apk/release/*.apk "release-assets/Muchi.apk" || true
           ls -la release-assets
+      - name: Show Android build errors on failure
+        if: failure()
+        working-directory: android
+        run: |
+          if [ -f android-build.log ]; then
+            grep -n -C 8 -E "(FAILURE:|What went wrong:|BUILD FAILED|Execution failed|Could not|error:|ERROR:)" android-build.log | tail -n 120 || true
+            tail -n 80 android-build.log
+          else
+            echo "android-build.log was not created."
+          fi
       - name: Upload Android assets
         uses: actions/upload-artifact@v4
         with:
