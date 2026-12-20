@@ -41,12 +41,15 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private boolean shouldKeepWebViewAwake() {
+        return !MuchiAudioService.isNativeEngineOwningPlayback();
+    }
+
     @Override
     public void onPause() {
         super.onPause();
-        if (isFinishing()) return;
-        // Keep WebView media & JS timers active so YouTube IFrame fallback
-        // and queue progression continue uninterrupted when screen is off or backgrounded.
+        if (isFinishing() || !shouldKeepWebViewAwake()) return;
+        // Keep WebView media & JS timers active only when WebView itself owns fallback/video playback.
         keepWebViewAwake();
         mainHandler.postDelayed(this::keepWebViewAwake, 60);
         mainHandler.postDelayed(this::keepWebViewAwake, 250);
@@ -55,7 +58,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onStop() {
         super.onStop();
-        if (isFinishing()) return;
+        if (isFinishing() || !shouldKeepWebViewAwake()) return;
         keepWebViewAwake();
         mainHandler.postDelayed(this::keepWebViewAwake, 80);
         mainHandler.postDelayed(this::keepWebViewAwake, 300);
@@ -64,7 +67,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (!hasFocus && !isFinishing()) {
+        if (!hasFocus && !isFinishing() && shouldKeepWebViewAwake()) {
             keepWebViewAwake();
             mainHandler.postDelayed(this::keepWebViewAwake, 100);
         }

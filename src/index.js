@@ -26,7 +26,7 @@ import {
 import {
   handleHome, handleShelf, handleSearch, handleYoutubeSearch, handleYtPlaylist,
   handleArtist, handleRadio, handleRadioClick, handleDiscover, handleViral, handleRelated,
-  handleLyrics, handleSimilarArtists, handleYtStream, handleItunesSearch, handleDeezerProxy,
+  handleLyrics, handleLyricsConfig, handleSimilarArtists, handleYtStream, handleItunesSearch, handleDeezerProxy,
 } from "./aggregate.js";
 import { handleStream, handleImg, handleAudiusStream, handleAudiusFile, handleDownload } from "./stream.js";
 import { handleSpotifyResolve } from "./spotify.js";
@@ -121,7 +121,7 @@ export default {
 
 function rateLimitForPath(request, url) {
   const p = url.pathname;
-  if (p === "/api/health" || p === "/api/version" || p === "/api/moods" || p === "/api/geo") return null;
+  if (p === "/api/health" || p === "/api/version" || p === "/api/moods" || p === "/api/geo" || p === "/api/lyrics/config") return null;
   if (p === "/api/preview/audio") return rateLimit(request, "preview-audio", 20, 60 * 1000);
   if (/^\/api\/auth\//.test(p)) return rateLimit(request, "auth", 20, 10 * 60 * 1000);
   if (p === "/api/download") return rateLimit(request, "download", 20, 60 * 1000);
@@ -266,7 +266,7 @@ async function handleApi(request, env, url) {
   }
   if (p === "/api/youtube/search") return handleYoutubeSearch(url);
   if (p === "/api/yt/playlist") return handleYtPlaylist(url);
-  if (p === "/api/yt/stream") return handleYtStream(url);
+  if (p === "/api/yt/stream") return handleYtStream(url, env);
   if (p === "/api/spotify/resolve" || p === "/api/spotify") return handleSpotifyResolve(url);
   if (p === "/api/artist") return handleArtist(url);
   if (p === "/api/radio") return handleRadio(url);
@@ -279,6 +279,7 @@ async function handleApi(request, env, url) {
   if (p === "/api/discover" || p === "/api/for-you") return handleDiscover(url);
   if (p === "/api/viral") return handleViral(url);
   if (p === "/api/related") return handleRelated(url);
+  if (p === "/api/lyrics/config") return handleLyricsConfig(request, env);
   if (p === "/api/lyrics") return handleLyrics(url);
   if (p === "/api/similar-artists") return handleSimilarArtists(url);
 

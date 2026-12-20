@@ -63,6 +63,7 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
     private long pendingPlayAt = 0L;
     private Runnable bindTimeout;
     private volatile boolean playTimedOut = false;
+    private volatile boolean appInForeground = true;
 
     private final ServiceConnection conn = new ServiceConnection() {
         @Override
@@ -96,9 +97,22 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
     @Override
     public void load() {
         super.load();
+        appInForeground = true;
         activeInstances.add(this);
         MuchiAudioService.setStaticListener(this);
         ensureService(null);
+    }
+
+    @Override
+    protected void handleOnResume() {
+        appInForeground = true;
+        super.handleOnResume();
+    }
+
+    @Override
+    protected void handleOnPause() {
+        appInForeground = false;
+        super.handleOnPause();
     }
 
     @Override
@@ -219,6 +233,9 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
         if (call.hasOption("spatial")) {
             i.putExtra(MuchiAudioService.EXTRA_SPATIAL, call.getString("spatial", "phone"));
         }
+        if (call.hasOption("quality")) {
+            i.putExtra(MuchiAudioService.EXTRA_QUALITY, call.getString("quality", "auto"));
+        }
 
         if (service != null) {
             try {
@@ -267,7 +284,8 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
         String title = call.getString("title", "");
         String artist = call.getString("artist", "");
         String isrc = call.getString("isrc", "");
-        MuchiAudioService.preloadStream(videoId, candidates, title, artist, isrc);
+        String quality = call.getString("quality", "auto");
+        MuchiAudioService.preloadStream(videoId, candidates, title, artist, isrc, quality);
         call.resolve();
     }
 
@@ -295,6 +313,9 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
         i.putExtra(MuchiAudioService.EXTRA_DURATION_MS, duration);
         i.putExtra(MuchiAudioService.EXTRA_NEXT_SEQUENCE, sequence);
         i.putExtra(MuchiAudioService.EXTRA_PRELOAD, shouldPreload == null || shouldPreload);
+        if (call.hasOption("quality")) {
+            i.putExtra(MuchiAudioService.EXTRA_QUALITY, call.getString("quality", "auto"));
+        }
         startService(i);
         ensureService(() -> {
             if (service != null) service.nextTrackIntent(i);
@@ -339,10 +360,47 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
         if (call.hasOption("spatial")) {
             i.putExtra(MuchiAudioService.EXTRA_SPATIAL, call.getString("spatial", "phone"));
         }
+        if (call.hasOption("quality")) {
+            i.putExtra(MuchiAudioService.EXTRA_QUALITY, call.getString("quality", "auto"));
+        }
         ensureService(() -> {
             if (service != null) service.prefsIntent(i);
         });
         call.resolve();
+    }
+
+    @PluginMethod
+    public void setQuality(PluginCall call) {
+        String quality = call.getString("quality", "auto");
+        Intent i = new Intent(getContext(), MuchiAudioService.class);
+        i.setAction(MuchiAudioService.ACTION_PREFS);
+        i.putExtra(MuchiAudioService.EXTRA_QUALITY, quality);
+        ensureService(() -> {
+            if (service != null) service.prefsIntent(i);
+        });
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void switchQuality(PluginCall call) {
+        String quality = call.getString("quality", "auto");
+        Intent i = new Intent(getContext(), MuchiAudioService.class);
+        i.setAction(MuchiAudioService.ACTION_SWITCH_QUALITY);
+        i.putExtra(MuchiAudioService.EXTRA_QUALITY, quality);
+        if (call.hasOption("videoId")) i.putExtra(MuchiAudioService.EXTRA_VIDEO_ID, call.getString("videoId", ""));
+        if (call.hasOption("candidates")) i.putExtra(MuchiAudioService.EXTRA_CANDIDATES, call.getString("candidates", ""));
+        if (call.hasOption("title")) i.putExtra(MuchiAudioService.EXTRA_TITLE, call.getString("title", ""));
+        if (call.hasOption("artist")) i.putExtra(MuchiAudioService.EXTRA_ARTIST, call.getString("artist", ""));
+        if (call.hasOption("isrc")) i.putExtra(MuchiAudioService.EXTRA_ISRC, call.getString("isrc", ""));
+        if (call.hasOption("duration")) i.putExtra(MuchiAudioService.EXTRA_DURATION_MS, readLong(call, "duration", 0L));
+        if (call.hasOption("position")) i.putExtra(MuchiAudioService.EXTRA_POSITION_MS, readLong(call, "position", 0L));
+        ensureService(() -> {
+            if (service != null) service.switchQualityIntent(i);
+        });
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("quality", quality);
+        call.resolve(ret);
     }
 
     @PluginMethod
@@ -385,6 +443,32 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
     public void seekTo(PluginCall call) {
         long position = readLong(call, "position", 0L);
         ensureService(() -> { if (service != null) service.seekToPlayback(position); });
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void nextTrack(PluginCall call) {
+        if (service != null) {
+            service.nextTrack();
+            call.resolve();
+            return;
+        }
+        Intent i = new Intent(getContext(), MuchiAudioService.class);
+        i.setAction(MuchiAudioService.ACTION_NEXT);
+        startService(i);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void prevTrack(PluginCall call) {
+        if (service != null) {
+            service.prevTrack();
+            call.resolve();
+            return;
+        }
+        Intent i = new Intent(getContext(), MuchiAudioService.class);
+        i.setAction(MuchiAudioService.ACTION_PREV);
+        startService(i);
         call.resolve();
     }
 
@@ -645,9 +729,19 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
 
     @Override
     public void onControls(String message, long positionMs) {
+        onQualityControls(message, positionMs, "", false, "");
+    }
+
+    @Override
+    public void onQualityControls(String message, long positionMs, String quality, boolean lossless, String format) {
         JSObject data = new JSObject();
         data.put("message", message);
         data.put("position", positionMs);
+        if (quality != null && !quality.isEmpty()) data.put("quality", quality);
+        if ("quality-switched".equals(message)) {
+            data.put("lossless", lossless);
+            if (format != null && !format.isEmpty()) data.put("format", format);
+        }
         notifyListeners("muchiControls", data);
         for (MuchiAudioPlugin inst : activeInstances) {
             if (inst != null && inst != this) {
@@ -667,12 +761,13 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
             if (host.getBridge() != null && host.getBridge().getWebView() != null) {
                 final android.webkit.WebView wv = host.getBridge().getWebView();
                 final String safeMsg = message != null ? message.replace("\\", "\\\\").replace("'", "\\'") : "";
+                final String safeQ = quality != null ? quality.replace("\\", "\\\\").replace("'", "\\'") : "";
+                final String safeFmt = format != null ? format.replace("\\", "\\\\").replace("'", "\\'") : "";
+                final String extra = "quality:'" + safeQ + "',lossless:" + (lossless ? "true" : "false") + ",format:'" + safeFmt + "'";
                 final String js = "try{if(window._onMuchiNativeControls)window._onMuchiNativeControls({message:'"
-                        + safeMsg + "',position:" + positionMs + "});}catch(e){}";
+                        + safeMsg + "',position:" + positionMs + "," + extra + "});}catch(e){}";
                 wv.post(() -> {
                     try {
-                        wv.onResume();
-                        wv.resumeTimers();
                         wv.evaluateJavascript(js, null);
                     } catch (Exception ignored) {}
                 });
@@ -692,6 +787,7 @@ public class MuchiAudioPlugin extends Plugin implements MuchiAudioService.Plugin
                 try { inst.notifyListeners("muchiProgress", data); } catch (Exception ignored) {}
             }
         }
+        if (!appInForeground) return;
         try {
             MuchiAudioPlugin host = this;
             if ((host.getBridge() == null || host.getBridge().getWebView() == null) && !activeInstances.isEmpty()) {

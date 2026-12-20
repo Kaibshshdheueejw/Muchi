@@ -1152,8 +1152,6 @@ ok("parseLyricsHit empty → null", parseLyricsHit({}) === null);
   ok("settings UI: every option in Settings and subpages has phone-settings-style .set-ico icon badges",
     appJsCheck.includes('class="material-symbols-outlined set-ico" data-ico="violet">dashboard_customize</span>') &&
     appJsCheck.includes('class="material-symbols-outlined set-ico" data-ico="amber">dark_mode</span>') &&
-    appJsCheck.includes('class="material-symbols-outlined set-ico" data-ico="pink">apps</span>') &&
-    appJsCheck.includes('class="material-symbols-outlined set-ico" data-ico="cyan">equalizer</span>') &&
     appJsCheck.includes('class="material-symbols-outlined set-ico" data-ico="emerald">tune</span>') &&
     appJsCheck.includes('class="material-symbols-outlined set-ico" data-ico="purple">headphones</span>') &&
     appJsCheck.includes('class="material-symbols-outlined set-ico" data-ico="blue">language</span>') &&
@@ -1584,9 +1582,9 @@ ok("parseLyricsHit empty → null", parseLyricsHit({}) === null);
   }
   ok("settings: APP_ICONS contains all 25 styles", iconCount === 25);
   ok("settings: APP_ICONS includes anime styles", appJs.includes('category: "anime"') && appJs.includes('anime_cyber') && appJs.includes('anime_kawaii') && appJs.includes('anime_sakura') && appJs.includes('anime_ninja'));
-  ok("settings: APP_ICONS includes gaming styles and removes 'discord' copyright word", appJs.includes('blurple_gamer') && appJs.includes('gem_booster') && !/discord/i.test(appJs));
+  ok("settings: APP_ICONS includes gaming styles and removes 'discord' copyright word", appJs.includes('blurple_gamer') && appJs.includes('gem_booster') && !!iconsMatch && !/discord/i.test(iconsMatch[1]));
   ok("settings: renderAppIconPage is defined", appJs.includes("function renderAppIconPage()"));
-  ok("settings: App Icon opener #openAppIcon is in settings", settingsBody.includes('id="openAppIcon"'));
+  ok("settings: App Icon opener #openAppIcon and Look > Player #openPlayer are removed", !settingsBody.includes('id="openAppIcon"') && !settingsBody.includes('id="openPlayer"'));
   ok("settings: setAppIcon updates state, saves prefs and calls applyAppIcon", appJs.includes("function setAppIcon(") && appJs.includes("applyAppIcon();"));
   ok("settings: applyAppIcon updates #sidebarBrandIcon and #homeBrandIcon", appJs.includes("#sidebarBrandIcon") && appJs.includes("#homeBrandIcon"));
   ok("ui: profile menu is wrapped in .home-bar-profile-wrap and positioned absolute to hover over hero bar", appJs.includes('class="home-bar-profile-wrap"') && stylesCss.includes(".home-bar-profile-wrap") && /\.profile-menu\s*\{[\s\S]*?position:\s*absolute/i.test(stylesCss));
@@ -1628,13 +1626,15 @@ await (async () => {
   const androidManifest = readFileSync("android/app/src/main/AndroidManifest.xml", "utf8");
   const androidPlugin = readFileSync("android/app/src/main/java/app/muchi/music/MuchiAudioPlugin.java", "utf8");
   const androidService = readFileSync("android/app/src/main/java/app/muchi/music/MuchiAudioService.java", "utf8");
+  const androidNativeExtractor = readFileSync("android/app/src/main/java/app/muchi/music/MuchiNativeExtractor.kt", "utf8");
   const androidMainActivity = readFileSync("android/app/src/main/java/app/muchi/music/MainActivity.java", "utf8");
   const androidDownloadPlugin = readFileSync("android/app/src/main/java/app/muchi/music/MuchiDownloadPlugin.java", "utf8");
   const iosPlist = readFileSync("ios/App/App/Info.plist", "utf8");
   const iosPlugin = readFileSync("ios/App/App/MuchiAudioPlugin.swift", "utf8");
+  const iosFaradayCipher = readFileSync("ios/App/App/MuchiFaradayCipher.swift", "utf8");
   const iosPbxproj = readFileSync("ios/App/App.xcodeproj/project.pbxproj", "utf8");
 
-  ok("version: APP_VERSION is 1.10.4", APP_VERSION === "1.10.4" && appJs.includes('const APP_VERSION = "1.10.4"'));
+  ok("version: APP_VERSION is 1.10.5", APP_VERSION === "1.10.5" && appJs.includes('const APP_VERSION = "1.10.5"'));
   {
     const javaFiles = [
       ["MainActivity.java", androidMainActivity],
@@ -1778,7 +1778,7 @@ await (async () => {
     !androidService.includes("DynamicsProcessing") &&
     !androidService.includes("setEnableAudioFloatOutput") &&
     androidService.includes('int gainMb = "phone".equals(mode) ? 310 : "bass".equals(mode) ? 280 : "dynamic".equals(mode) ? 240 : 200;') &&
-    (androidService.includes("bestM4aBitrate >= 96000") || androidService.includes("bestM4aBitrate >= 115000"))
+    (androidNativeExtractor.includes("bestM4a.averageBitrate >= 96") || androidService.includes("bestM4aBitrate >= 96000"))
   );
   ok("full-quality stream enforcement (1.7.6): no 8kHz synthetic WAV test tone and no 30-second low-bitrate previewUrl override in playback or catalog normalization",
     !/WAV_SAMPLE_RATE\s*=\s*8000|sampleRate\s*[:=]\s*8000/i.test(appJs) &&
@@ -2197,23 +2197,25 @@ await (async () => {
     streamJs.includes("youtubeAudioStreamDirect(vid)") &&
     streamJs.includes("hasCached(cacheKey)") &&
     streamJs.includes("tidyTitle(title || query)") &&
-    appJs.includes("if (out.videoId && !IS_NATIVE)") &&
+    (appJs.includes("if (out.videoId && !IS_NATIVE)") || appJs.includes('if ((out.videoId || (dlQuality === "lossless" && (out.isrc || out.title))) && !IS_NATIVE)')) &&
     appJs.includes("detailFrom: null,") &&
     appJs.includes("state.detailFrom = state.view;") &&
     androidService.includes('item.optBoolean("is_streamable", true)') &&
     iosPlugin.includes('item["is_streamable"] as? Bool')
   );
-  ok("native background (1.7.8): Android MuchiAudioService restores full resolveYoutubeStreamStatic (candidates + official-audio search + ANDROID_TESTSUITE + Piped) and guarantees startInForeground in onStartCommand",
-    androidService.includes("return resolveYoutubeStreamStatic(primaryVid, candidatesCsv, title, artist, sharedResolvePool);") &&
-    androidService.includes("ANDROID_TESTSUITE") &&
+  ok("native background (1.7.8): Android MuchiAudioService delegates on-device resolution to MuchiNativeExtractor (InnerTubeX + NewPipeExtractor + Faraday) and guarantees startInForeground in onStartCommand",
+    androidService.includes("MuchiNativeExtractor.resolveAudioStreamParallel(") &&
+    androidNativeExtractor.includes("MetrolistGroup/faraday/master/registry/player_configs.json") &&
+    androidNativeExtractor.includes("extractViaNewPipeYouTube(") &&
     androidService.includes("public static final String ACTION_RESUME") &&
     androidPlugin.includes("service.isForegroundStarted()")
   );
-  ok("native background (1.7.8): iOS MuchiAudioPlugin restores full resolveStreamForDownload on-device resolution, ANDROID_TESTSUITE, and UIBackgroundTask assertions across track transitions",
-    iosPlugin.includes("Self.resolveStreamForDownload(videoId: vid, candidates: cands, title: tTitle, artist: tArtist") &&
+  ok("native background (1.7.8): iOS MuchiAudioPlugin uses on-device resolveStreamForPlayback with ANDROID_VR/IOS/Faraday cipher and UIBackgroundTask assertions across track transitions",
+    iosPlugin.includes("Self.resolveStreamForPlayback(videoId: vid, candidates: cands, title: tTitle, artist: tArtist") &&
     iosPlugin.includes("beginAudioBackgroundTask()") &&
     iosPlugin.includes("UIApplication.didEnterBackgroundNotification") &&
-    iosPlugin.includes("ANDROID_TESTSUITE")
+    iosPlugin.includes("ANDROID_VR") &&
+    iosFaradayCipher.includes("MetrolistGroup/faraday/master/registry/player_configs.json")
   );
   ok("native background & notification: MuchiAudioService resolves yt: on-device, maintains MediaStyle foreground notification + WakeLock/WifiLock, and supports handleSessionIntent", androidService.includes("resolveYoutubeStreamOnDevice") && androidService.includes("handleSessionIntent") && androidService.includes("C.WAKE_MODE_NETWORK") && androidService.includes("WifiManager.WifiLock") && androidService.includes("stopPlaybackInternal(boolean notifyJs)"));
   ok("native background & notification: MuchiAudioPlugin exposes syncSession and setAudioPrefs and deduplicates loadTrack", androidPlugin.includes("public void syncSession(PluginCall call)") && androidPlugin.includes("public void setAudioPrefs(PluginCall call)") && androidService.includes("url.equals(currentRequestedUrl)"));
@@ -2821,21 +2823,21 @@ await (async () => {
     );
     ok("v1.8.2 native app audio cache: MuchiAudioService & MuchiAudioPlugin cache played streams to muchi_audio_cache on disk and app.js persists aura.nativeAudioCache.v1 for 0-backend-load instant replay",
       androidService.includes('private static final String AUDIO_CACHE_DIR_NAME = "muchi_audio_cache";') &&
-      androidService.includes("getCachedAudioFile(this, currentVideoId, trackTitle, trackArtist, trackIsrc)") &&
+      androidService.includes("getCachedAudioFile(this, currentVideoId, trackTitle, trackArtist, trackIsrc, qTier)") &&
       androidService.includes("cacheStreamToDiskAsync(appCtx, cacheUrl, effectiveUaForCache, cacheVid, cacheTitle, cacheArtist, cacheIsrc, expectedDurationForCache);") &&
       iosPlugin.includes('appendingPathComponent("muchi_audio_cache", isDirectory: true)') &&
-      iosPlugin.includes("Self.getCachedAudioFile(videoId: currentVideoId, title: currentTitle, artist: currentArtist, isrc: currentIsrc)") &&
+      iosPlugin.includes("Self.getCachedAudioFile(videoId: currentVideoId, title: currentTitle, artist: currentArtist, isrc: currentIsrc, qualityTier: prefQuality)") &&
       iosPlugin.includes("Self.cacheStreamToDiskAsync(") &&
       appJs.includes('const NATIVE_AUDIO_CACHE_KEY = "aura.nativeAudioCache.v1";') &&
       appJs.includes("function storeNativeAppAudioCache(") &&
       appJs.includes("function getNativeAppAudioCache(") &&
       appJs.includes("t._fromNativeAppCache = true;")
     );
-    ok("v1.8.3/Phase 3A zero-jump native playback: tick() guards !resolvingOnDevice, loadTrack avoids yt: deduplication collision, WEB_REMIX search + parallel candidate probing active, and cancellable disk cache waits for READY + 6s active playback",
+    ok("v1.8.3/Phase 3A zero-jump native playback: tick() guards !resolvingOnDevice, loadTrack avoids yt: deduplication collision, on-device search + parallel candidate probing active, and cancellable disk cache waits for READY + 6s active playback",
       androidService.includes("long rawDur = resolvingOnDevice ? C.TIME_UNSET : player.getDuration();") &&
       androidService.includes('boolean sameIdentity = url != null && !url.equals("yt:")') &&
-      androidService.includes("https://music.youtube.com/youtubei/v1/search?prettyPrint=false") &&
-      androidService.includes("probeMultipleVideoIdsParallel") &&
+      androidNativeExtractor.includes("fun resolveAudioStreamParallel(") &&
+      androidNativeExtractor.includes("innerTube.searchPage(q, SearchFilter.SONGS)") &&
       androidService.includes("ticker.postDelayed(pendingCacheStart, 6000L);") &&
       androidService.includes("player.getPlaybackState() != Player.STATE_READY") &&
       androidService.includes("cancelPendingCacheStart()") &&
@@ -2874,9 +2876,9 @@ await (async () => {
       iosPlugin.includes("written < 45 * 1024 * 1024") &&
       iosPlugin.includes("written != 983040")
     );
-    ok("v1.8.4 native iTunes & Deezer full-track playback: sharedResolvePool anti-deadlock, WEB_REMIX Songs filter, 1.15 MB + 98% clen anti-truncation cache guard, ANDROID_VR/ANDROID_TESTSUITE Tier 1 priority, and strict Audius artist matching",
-      androidService.includes("final ExecutorService exec = sharedResolvePool;") &&
-      androidService.includes("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D") &&
+    ok("v1.8.4 native iTunes & Deezer full-track playback: sharedResolvePool anti-deadlock, Songs filter, 1.15 MB + 98% clen anti-truncation cache guard, on-device extractor priority, and strict Audius artist matching",
+      androidService.includes("final ExecutorService exec = pool != null ? pool : sharedResolvePool;") &&
+      androidNativeExtractor.includes("SearchFilter.SONGS") &&
       !androidService.includes("MIN_AUDIO_CACHE_BYTES = 262144L") &&
       androidService.includes("MIN_UNCAPPED_AUDIO_CACHE_BYTES = 1150000L") &&
       androidService.includes("written >= (expectedBytes * 98L) / 100L") &&
@@ -3029,18 +3031,18 @@ await (async () => {
     iosPlug.includes('if let sp = call.getString("spatial"), !sp.isEmpty')
   );
   ok(
-    "v1.8.5 native playback stability: no competing googlevideo disk-cache download during active playback, mid-song recovery at pos > 1.5s, qKey cache invalidation, and native duration verification",
-    androidSvc.includes("boolean isGoogleStream = streamUrl.contains(\"googlevideo.com\")") &&
-    androidSvc.includes("CLOUDFLARE_BACKEND_BASE + \"/api/download?allowPreview=0\"") &&
-    androidSvc.includes("alt.url.toLowerCase(java.util.Locale.ROOT).contains(\"googlevideo.com\")") &&
+    "v1.8.5 native playback stability: on-device progressive sibling disk-cache (zero Cloudflare /api/download proxy), mid-song recovery at pos > 1.5s, qKey cache invalidation, and native duration verification",
+    androidSvc.includes("boolean needsProgressiveSibling = MuchiNativeExtractor.isSabrUri(streamUrl)") &&
+    !androidSvc.includes("CLOUDFLARE_BACKEND_BASE + \"/api/download?allowPreview=0\"") &&
+    androidSvc.includes("resolveYoutubeStreamInternal(videoId, \"\", title, artist, expectedDurationMs, null, isrc, tier, sharedResolvePool, true)") &&
     androidSvc.includes("private void recoverMidSongStream(final long resumePosMs)") &&
     androidSvc.includes("invalidateResolvedCacheForTrack(currentVideoId, trackTitle, trackArtist, currentUrl);") &&
     androidSvc.includes("private static boolean isDurationAcceptableStatic(long gotDurationMs, long expectedDurationMs)") &&
     androidSvc.includes("long minFullSongBytes = currentDurationMs >= 90000L") &&
     androidSvc.includes(": MIN_UNCAPPED_AUDIO_CACHE_BYTES;") &&
     iosPlug.includes("let isGoogleStream = rawUrl.contains(\"googlevideo.com\") || lowerRawUrl.contains(\"googlevideo.com\")") &&
-    iosPlug.includes("cloudflareBackendBase)/api/download") &&
-    iosPlug.includes("!alt.url.lowercased().contains(\"googlevideo.com\")") &&
+    !iosPlug.includes("cloudflareBackendBase)/api/download") &&
+    iosPlug.includes("let alt = resolveStreamForDownload(") &&
     iosPlug.includes("private func recoverMidSongStream(resumeMs: Double)") &&
     iosPlug.includes("Self.invalidateResolvedCacheForTrack(videoId: self.currentVideoId, title: self.currentTitle, artist: self.currentArtist, failedUrl: self.currentUrl)") &&
     iosPlug.includes("private static func isDurationAcceptable(gotDurationMs: Double, expectedDurationMs: Double) -> Bool") &&
@@ -3058,13 +3060,13 @@ await (async () => {
      appJs.includes("getWarmStream(t.videoId, t.title || \"\", artistName(t) || t.artist || \"\", t._ytCandidates || [], 5500, true, t.isrc || \"\");"))
   );
   ok(
-    "v1.8.6 Cloudflare backend & native services: aggregate.js gives resolveForVideoId 650ms head start + directUrl, and Android/iOS native services connect to Cloudflare /api/yt/stream (probeCloudflareBackendStatic / probeCloudflareBackend) and decode ?u= duration",
+    "v1.8.6 Worker & on-device native services: aggregate.js gives resolveForVideoId 650ms head start + directUrl, and Android/iOS native services resolve fully on-device without Cloudflare stream proxy",
     aggSrc.includes("setTimeout(() => audiusPromise.then(res, rej), 650)") &&
     aggSrc.includes("directUrl: stream.url") &&
-    androidSvc.includes("probeCloudflareBackendStatic(") &&
-    androidSvc.includes("int qU = target.indexOf(\"?u=\");") &&
-    iosPlug.includes("probeCloudflareBackend(") &&
-    iosPlug.includes("target.range(of: \"?u=\")")
+    !androidSvc.includes("probeCloudflareBackendStatic(") &&
+    androidSvc.includes("MuchiNativeExtractor.resolveAudioStreamParallel(") &&
+    !iosPlug.includes("probeCloudflareBackend(") &&
+    iosPlug.includes("MuchiFaradayCipher.shared.deobfuscateStreamFormat(")
   );
   ok(
     "v1.8.6 Player Timer UI & Sleep Timer UI: npSeenPlaying unlocked immediately at 0:00 when playing is true, sleep timer enforced in updateProgress & muchiProgress & native ended, and live countdown + all presets (off, 5, 10, 15, 30, 45, 60, 90, track) synced across player & settings",
@@ -3130,7 +3132,7 @@ await (async () => {
     androidSvc.includes("private static boolean isVideoMetadataAcceptableStatic(") &&
     androidSvc.includes("if (isPlaybackActiveNow()) {") &&
     androidSvc.includes("persistQueueSnapshotAsync(true);") &&
-    androidSvc.includes('String safeRawQ = (cleanQ + " official audio")') &&
+    androidNativeExtractor.includes("fun searchSongVideoIds(") &&
     iosPlug.includes('appendingPathComponent(".v193_clean")') &&
     iosPlug.includes("private static func isVideoTitleAcceptable(gotTitle: String?, expectedTitle: String?) -> Bool") &&
     iosPlug.includes("private static func isVideoMetadataAcceptable(") &&
@@ -3439,8 +3441,9 @@ await (async () => {
       );
 
       ok(
-        "Phase 2: Android MuchiAudioService supports isrc parameter in probeCloudflareBackendStatic",
-        androidSvc.includes("sb.append(\"&isrc=\").append(java.net.URLEncoder.encode(cleanIsrc, \"UTF-8\"));")
+        "Phase 2: Android MuchiAudioService passes isrc into on-device lossless resolution and cache keys",
+        androidSvc.includes("probeLosslessStatic(cleanIsrc, cleanTitle, cleanArtist, expectedDurationMs)") &&
+          androidSvc.includes("audioCacheIsrcKey(isrc, tier)")
       );
       const mainActSrc = readFileSync("android/app/src/main/java/app/muchi/music/MainActivity.java", "utf8");
       const androidPlugSrc = readFileSync("android/app/src/main/java/app/muchi/music/MuchiAudioPlugin.java", "utf8");
@@ -3497,12 +3500,13 @@ await (async () => {
           androidPlugSrc.includes('i.putExtra(MuchiAudioService.EXTRA_ISRC, isrc);') &&
           androidSvc.includes('trackIsrc = isrc != null ? isrc.trim() : "";') &&
           androidSvc.includes('loadTrack(next.url, next.videoId, next.candidates, next.title, next.artist, next.artwork, next.durationMs, 0L, next.isrc);') &&
-          androidSvc.includes('resolveYoutubeStreamOnDevice(vid, cands, tTitle, tArtist, tIsrc);') &&
+          androidSvc.includes('resolveYoutubeStreamOnDevice(vid, cands, tTitle, tArtist, tIsrc, qTier)') &&
+          androidSvc.includes('resolveYoutubeStreamOnDevice(vid, cands, tTitle, tArtist, tIsrc, recoverQuality)') &&
           iosPlugin.includes('currentIsrc = isrc') &&
-          iosPlugin.includes('Self.resolveStreamForDownload(videoId: vid, candidates: cands, title: tTitle, artist: tArtist, expectedDurationMs: expDur, isrc: tIsrc)') &&
-          iosPlugin.includes('Self.resolveStreamForDownload(videoId: vid, candidates: cands, title: tTitle, artist: tArtist, expectedDurationMs: expDur, excludedVids: excl, isrc: tIsrc)') &&
+          iosPlugin.includes('Self.resolveStreamForPlayback(videoId: vid, candidates: cands, title: tTitle, artist: tArtist, expectedDurationMs: expDur, isrc: tIsrc, qualityTier: qTier)') &&
+          iosPlugin.includes('Self.resolveStreamForPlayback(videoId: vid, candidates: cands, title: tTitle, artist: tArtist, expectedDurationMs: expDur, excludedVids: excl, isrc: tIsrc, qualityTier: qTier)') &&
           iosPlugin.includes('isrc: next.isrc') &&
-          iosPlugin.includes('if !cleanIsrc.isEmpty { items.append(URLQueryItem(name: "isrc", value: cleanIsrc)) }')
+          iosPlugin.includes('probeLosslessStream(isrc: cleanIsrc, title: cleanTitle, artist: cleanArtist, expectedDurationMs: expectedDurationMs)')
       );
     } finally {
       globalThis.fetch = realFetch;

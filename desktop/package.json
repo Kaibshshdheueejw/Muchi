@@ -1,6 +1,6 @@
 {
   "name": "muchi-desktop",
-  "version": "1.10.4",
+  "version": "1.10.5",
   "private": true,
   "description": "Muchi Windows Desktop Player",
   "type": "module",
@@ -11,13 +11,16 @@
     "start": "electron .",
     "icon": "node scripts/make-ico.mjs",
     "icon:check": "node scripts/make-ico.mjs --check",
-    "dist:win": "node scripts/make-ico.mjs && electron-builder --config electron-builder.yml --win nsis --x64 --publish never"
+    "bundle:server": "node ../scripts/sync-ffmpeg.mjs && node scripts/bundle-server.mjs",
+    "dist:win": "node ../scripts/sync-ffmpeg.mjs && node scripts/make-ico.mjs && node scripts/bundle-server.mjs && electron-builder --config electron-builder.yml --win nsis --x64 --publish never"
   },
   "dependencies": {
-    "express": "^5.3.0"
+    "@xhayper/discord-rpc": "^1.5.1"
   },
   "devDependencies": {
     "electron": "^35.1.5",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.25.0",
+    "express": "^5.3.0"
   }
 }

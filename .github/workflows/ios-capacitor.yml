@@ -6,6 +6,8 @@ on:
     branches: [main, staging]
     paths:
       - "public/**"
+      - "native-shell/**"
+      - "scripts/**"
       - "ios/**"
       - "capacitor.config.ts"
       - "package.json"
@@ -22,11 +24,17 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install dependencies and run tests
+        run: |
+          npm ci
+          npm test
 
-      - name: Sync Capacitor (web → native)
-        run: npx cap sync ios
+      - name: Sync Capacitor and restore filtered native iOS bundle
+        run: |
+          npx cap sync ios
+          rm -rf ios/App/App/public/vendor/ffmpeg ios/App/App/public/ffmpeg-transcode.js
+          npm run native:sync
+          npm run native:check
 
       - name: Build unsigned archive (works without Apple credentials)
         working-directory: ios/App

@@ -8,7 +8,7 @@
 # `npx wrangler secret put …` commands it prints (see docs/CUTOVER.md §5).
 #
 # Secrets are NEVER in this file: they live in Cloudflare via
-# `npx wrangler secret put NAME [--env staging]` (see .dev.vars.example).
+# `npx wrangler secret put NAME [--env staging]`.
 
 name = "muchi"
 main = "src/index.js"

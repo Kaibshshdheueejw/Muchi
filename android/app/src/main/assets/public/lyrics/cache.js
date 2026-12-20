@@ -5,13 +5,20 @@
   const AST_STORAGE_PREFIX = "muchi.lyrics.ast.v2:";
   const SYNC_OFFSET_KEY = "muchi.lyrics.syncOffsetMs";
   const TRACK_SYNC_OFFSETS_KEY = "muchi.lyrics.trackOffsets.v1";
+  const PROVIDER_HEALTH_KEY = "muchi.lyrics.providerHealth.v1";
+  const REMOTE_CONFIG_KEY = "muchi.lyrics.remoteConfig.v1";
   const MIN_SYNC_OFFSET_MS = -5000;
   const MAX_SYNC_OFFSET_MS = 5000;
-  const DEFAULT_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
-  const MAX_LS_CACHE_ENTRIES = 60;
+  const WORD_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days for genuine WORD/SYLLABLE/INSTRUMENTAL
+  const LINE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days playback fallback for LINE
+  const PLAIN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days fallback for PLAIN
+  const LINE_UPGRADE_COOLDOWN_MS = 24 * 60 * 60 * 1000; // re-check LINE -> WORD every 24h
+  const PLAIN_UPGRADE_COOLDOWN_MS = 6 * 60 * 60 * 1000; // re-check PLAIN -> WORD every 6h
+  const EMPTY_UPGRADE_COOLDOWN_MS = 60 * 60 * 1000; // re-check EMPTY -> WORD every 1h
+  const MAX_LS_CACHE_ENTRIES = 80;
   const MAX_TRACK_OFFSETS = 120;
 
-  /** @type {Map<string, { at: number, trackDurationSec?: number, ast: any }>} */
+  /** @type {Map<string, { at: number, trackDurationSec?: number, upgradedCheckedAt?: number, ast: any }>} */
   const memCache = new Map();
 
   function buildTrackCacheKey(track) {
@@ -36,10 +43,6 @@
       : 0;
   }
 
-  /**
-   * Read persisted global Bluetooth/user sync offset calibrator in milliseconds (`localStorage`).
-   * @returns {number}
-   */
   function getSyncOffsetMs() {
     try {
       const ls = getStorage();
@@ -52,27 +55,15 @@
     }
   }
 
-  /**
-   * Persist global Bluetooth/user sync offset calibrator in milliseconds (`localStorage`).
-   * @param {number} ms
-   * @returns {number}
-   */
   function setSyncOffsetMs(ms) {
     const clamped = clampSyncOffset(ms);
     try {
       const ls = getStorage();
-      if (ls) {
-        ls.setItem(SYNC_OFFSET_KEY, String(clamped));
-      }
+      if (ls) ls.setItem(SYNC_OFFSET_KEY, String(clamped));
     } catch {}
     return clamped;
   }
 
-  /**
-   * Step global calibrator offset by deltaMs (e.g. -50 or +50).
-   * @param {number} deltaMs
-   * @returns {number}
-   */
   function stepSyncOffsetMs(deltaMs) {
     return setSyncOffsetMs(getSyncOffsetMs() + (Number(deltaMs) || 0));
   }
@@ -96,8 +87,7 @@
       if (!ls) return;
       const keys = Object.keys(map);
       if (keys.length > MAX_TRACK_OFFSETS) {
-        const drop = keys.length - MAX_TRACK_OFFSETS;
-        for (const k of keys.slice(0, drop)) delete map[k];
+        for (const k of keys.slice(0, keys.length - MAX_TRACK_OFFSETS)) delete map[k];
       }
       ls.setItem(TRACK_SYNC_OFFSETS_KEY, JSON.stringify(map));
     } catch {}
@@ -118,7 +108,6 @@
     if (!key) return setSyncOffsetMs(ms);
     const clamped = clampSyncOffset(ms);
     const map = readTrackOffsetMap();
-    // Refresh insertion order cleanly for LRU eviction
     if (Object.prototype.hasOwnProperty.call(map, key)) delete map[key];
     map[key] = clamped;
     writeTrackOffsetMap(map);
@@ -126,8 +115,7 @@
   }
 
   function stepTrackSyncOffsetMs(track, deltaMs) {
-    const cur = getTrackSyncOffsetMs(track);
-    return setTrackSyncOffsetMs(track, cur + (Number(deltaMs) || 0));
+    return setTrackSyncOffsetMs(track, getTrackSyncOffsetMs(track) + (Number(deltaMs) || 0));
   }
 
   function getEffectiveUserOffsetMs(track) {
@@ -140,6 +128,43 @@
     return `${v > 0 ? "+" : ""}${v}ms`;
   }
 
+  function getTtlForMode(mode) {
+    if (mode === "WORD" || mode === "SYLLABLE" || mode === "INSTRUMENTAL") return WORD_TTL_MS;
+    if (mode === "LINE") return LINE_TTL_MS;
+    return PLAIN_TTL_MS;
+  }
+
+  function getUpgradeCooldownForMode(mode) {
+    if (mode === "WORD" || mode === "SYLLABLE" || mode === "INSTRUMENTAL") return WORD_TTL_MS;
+    if (mode === "LINE") return LINE_UPGRADE_COOLDOWN_MS;
+    if (mode === "PLAIN") return PLAIN_UPGRADE_COOLDOWN_MS;
+    return EMPTY_UPGRADE_COOLDOWN_MS;
+  }
+
+  /**
+   * Decide whether a cached entry still merits a quiet background re-check for genuine WORD/SYLLABLE lyrics.
+   * Never locks out LINE/PLAIN/pre-v4 entries permanently.
+   * @param {any} ast
+   * @param {number} [nowMs]
+   */
+  function shouldAttemptWordUpgrade(ast, nowMs = Date.now()) {
+    if (!ast) return true;
+    const mode = String(ast.mode || "").toUpperCase();
+    if (ast.instrumental || mode === "INSTRUMENTAL") return false;
+    const hasGenuineWords = Boolean(
+      (mode === "WORD" || mode === "SYLLABLE") &&
+      ast.exactWords !== false &&
+      Array.isArray(ast.lines) &&
+      ast.lines.some((l) => Array.isArray(l && l.words) && l.words.length > 0)
+    );
+    if (hasGenuineWords) return false;
+    // Any entry from pre-v4 engine upgrades immediately on next play
+    if (Number(ast.engineVer || 0) < 4) return true;
+    const checkedAt = Number(ast.upgradedCheckedAt) || 0;
+    if (checkedAt <= 0) return true;
+    return (nowMs - checkedAt) >= getUpgradeCooldownForMode(mode);
+  }
+
   function isCachedDurationStale(recordDurSec, track, ast = null) {
     const liveDur = Math.round(Number(track && track.duration) || 0);
     const cachedDur = Math.round(Number(recordDurSec) || 0);
@@ -147,8 +172,8 @@
       return true;
     }
     if (ast && ast.artist && track && track.artist) {
-      const ca = String(ast.artist).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-      const ta = String(track.artist).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      const ca = String(ast.artist).toLowerCase().replace(/[^a-z0-9\u0600-\u06ff\u0900-\u0dff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+/g, " ").trim();
+      const ta = String(track.artist).toLowerCase().replace(/[^a-z0-9\u0600-\u06ff\u0900-\u0dff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+/g, " ").trim();
       if (ca && ta && !ca.includes(ta) && !ta.includes(ca)) {
         const toks = ta.split(" ").filter((w) => w.length >= 3);
         if (toks.length && !toks.some((w) => ca.includes(w))) return true;
@@ -157,18 +182,12 @@
     return false;
   }
 
-  /**
-   * Read cached TrackLyrics AST from memory / localStorage, rejecting entries whose cached
-   * duration or artist disagrees with the live playing track.
-   * @param {any} track
-   * @returns {any | null}
-   */
   function getCachedTrackLyrics(track) {
     const key = buildTrackCacheKey(track);
     if (!key) return null;
 
     const mem = memCache.get(key);
-    if (mem && Date.now() - mem.at < DEFAULT_TTL_MS) {
+    if (mem && mem.ast && Date.now() - mem.at < getTtlForMode(mem.ast.mode)) {
       if (isCachedDurationStale(mem.trackDurationSec, track, mem.ast)) {
         memCache.delete(key);
       } else {
@@ -182,7 +201,8 @@
       const raw = ls.getItem(AST_STORAGE_PREFIX + key);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (!parsed || !parsed.ast || (parsed.at && Date.now() - parsed.at > DEFAULT_TTL_MS)) {
+      const ttl = getTtlForMode(parsed && parsed.ast && parsed.ast.mode);
+      if (!parsed || !parsed.ast || (parsed.at && Date.now() - parsed.at > ttl)) {
         ls.removeItem(AST_STORAGE_PREFIX + key);
         return null;
       }
@@ -193,6 +213,7 @@
       memCache.set(key, {
         at: parsed.at || Date.now(),
         trackDurationSec: Number(parsed.trackDurationSec) || 0,
+        upgradedCheckedAt: Number(parsed.upgradedCheckedAt || (parsed.ast && parsed.ast.upgradedCheckedAt)) || 0,
         ast: parsed.ast,
       });
       return parsed.ast;
@@ -201,16 +222,17 @@
     }
   }
 
-  /**
-   * Persist TrackLyrics AST to memory / localStorage cleanly (evicting oldest on quota).
-   * @param {any} track
-   * @param {any} ast
-   */
   function setCachedTrackLyrics(track, ast) {
     const key = buildTrackCacheKey(track);
     if (!key || !ast) return;
     const trackDurationSec = Math.round(Number(track && track.duration) || 0);
-    const record = { at: Date.now(), trackDurationSec, ast };
+    const now = Date.now();
+    const record = {
+      at: now,
+      trackDurationSec,
+      upgradedCheckedAt: Number(ast.upgradedCheckedAt) || now,
+      ast,
+    };
     memCache.set(key, record);
     try {
       const ls = getStorage();
@@ -219,7 +241,6 @@
       try {
         ls.setItem(AST_STORAGE_PREFIX + key, serialized);
       } catch {
-        // Evict existing AST entries on storage pressure
         const keysToDrop = [];
         for (let i = 0; i < ls.length; i++) {
           const k = ls.key(i);
@@ -228,11 +249,8 @@
         for (const k of keysToDrop.slice(0, Math.max(10, Math.ceil(keysToDrop.length / 2)))) {
           ls.removeItem(k);
         }
-        try {
-          ls.setItem(AST_STORAGE_PREFIX + key, serialized);
-        } catch {}
+        try { ls.setItem(AST_STORAGE_PREFIX + key, serialized); } catch {}
       }
-      // Cap total stored AST entries
       const astKeys = [];
       for (let i = 0; i < ls.length; i++) {
         const k = ls.key(i);
@@ -246,9 +264,45 @@
     } catch {}
   }
 
+  function clearCachedTrackLyrics(track) {
+    const key = buildTrackCacheKey(track);
+    if (!key) return;
+    memCache.delete(key);
+    try {
+      const ls = getStorage();
+      if (ls) ls.removeItem(AST_STORAGE_PREFIX + key);
+    } catch {}
+  }
+
+  function readJsonKey(k) {
+    try {
+      const ls = getStorage();
+      if (!ls) return null;
+      const raw = ls.getItem(k);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeJsonKey(k, val) {
+    try {
+      const ls = getStorage();
+      if (ls) ls.setItem(k, JSON.stringify(val));
+    } catch {}
+  }
+
   const api = {
     SYNC_OFFSET_KEY,
     TRACK_SYNC_OFFSETS_KEY,
+    PROVIDER_HEALTH_KEY,
+    REMOTE_CONFIG_KEY,
+    WORD_TTL_MS,
+    LINE_TTL_MS,
+    PLAIN_TTL_MS,
+    LINE_UPGRADE_COOLDOWN_MS,
+    PLAIN_UPGRADE_COOLDOWN_MS,
+    EMPTY_UPGRADE_COOLDOWN_MS,
     buildTrackCacheKey,
     getSyncOffsetMs,
     setSyncOffsetMs,
@@ -258,8 +312,14 @@
     stepTrackSyncOffsetMs,
     getEffectiveUserOffsetMs,
     formatSyncOffsetLabel,
+    getTtlForMode,
+    getUpgradeCooldownForMode,
+    shouldAttemptWordUpgrade,
     getCachedTrackLyrics,
     setCachedTrackLyrics,
+    clearCachedTrackLyrics,
+    readJsonKey,
+    writeJsonKey,
   };
 
   root.MuchiLyricsCache = api;

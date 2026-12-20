@@ -10,22 +10,23 @@
     <meta property="og:title" content="Muchi" />
     <meta property="og:description" content="Material You music player with YouTube playback, Audius artists, and live radio." />
     <meta property="og:site_name" content="Muchi" />
-    <meta name="theme-color" content="#101413" />
+    <meta name="theme-color" content="#101514" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="description" content="Muchi — Material You music player. YouTube official playback, Audius artists, live radio." />
     <title>Muchi</title>
-    <link rel="icon" type="image/png" href="/logo.png?v=53" />
-    <link rel="shortcut icon" type="image/png" href="/logo.png?v=53" />
-    <link rel="apple-touch-icon" href="/logo.png?v=53" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=54" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=54" />
+    <link rel="icon" href="/favicon.ico?v=54" sizes="16x16 32x32 48x48" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=54" />
     <link rel="manifest" href="/manifest.json" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wght@8..144,400;8..144,500;8..144,600;8..144,700&display=swap" rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400..600,0..1,0" rel="stylesheet" />
     <meta http-equiv="Cache-Control" content="no-store" />
-    <link rel="stylesheet" href="/styles.css?v=195" />
+    <link rel="stylesheet" href="/styles.css?v=198" />
   </head>
   <body>
     <canvas id="sparkLayer" aria-hidden="true"></canvas>
@@ -38,7 +39,7 @@
     <div id="app">
       <aside class="sidebar" id="sidebar">
         <div class="brand">
-          <img id="sidebarBrandIcon" src="/logo.png?v=53" alt="Muchi" width="40" height="40" />
+          <img id="sidebarBrandIcon" src="/logo.png?v=54" alt="Muchi" width="40" height="40" />
           <div>
             <strong>Muchi</strong>
           </div>
@@ -454,6 +455,8 @@
     <script src="/lyrics/providers.js?v=1"></script>
     <script src="/lyrics/sync-engine.js?v=1"></script>
     <script src="/lyrics/lyrics-view.js?v=1"></script>
-    <script src="/app.js?v=196"></script>
+    <script src="/ffmpeg-transcode.js?v=1" defer></script>
+    <script src="/backup-engine.js?v=1"></script>
+    <script src="/app.js?v=198"></script>
   </body>
 </html>

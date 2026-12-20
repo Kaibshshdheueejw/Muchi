@@ -6,15 +6,20 @@
   const WORD_MIN_DURATION_MS = 40;
 
   /**
-   * Parse LRC/ELRC time string (mm:ss.xx or hh:mm:ss.xxx) into milliseconds.
+   * Parse LRC/ELRC/TTML time string (mm:ss.xx, hh:mm:ss.xxx, or seconds float) into milliseconds.
    * @param {string} raw
    * @returns {number}
    */
   function parseTimecodeToMs(raw) {
     const s = String(raw || "").trim();
     if (!s) return NaN;
-    if (/^\d+(?:\.\d+)?$/.test(s)) {
-      return Math.max(0, Math.round(Number(s) * 1000));
+    if (/^\d+(?:\.\d+)?s?$/i.test(s)) {
+      const n = Number(s.replace(/s$/i, ""));
+      return Number.isFinite(n) ? Math.max(0, Math.round(n * 1000)) : NaN;
+    }
+    const msMatch = s.match(/^(\d+(?:\.\d+)?)ms$/i);
+    if (msMatch) {
+      return Math.max(0, Math.round(Number(msMatch[1])));
     }
     const parts = s.split(":").map((p) => Number(p));
     if (parts.some((n) => !Number.isFinite(n))) return NaN;
@@ -144,7 +149,6 @@
         const lineStartMs = Math.max(0, Math.round(lineRawMs - offsetDelta));
         const rawWords = [];
 
-        // Capture any text before the first `<tag>`
         const firstTagIdx = wordMatches[0].index || 0;
         const prefix = item.lineBody.slice(0, firstTagIdx);
         if (prefix.trim()) {
@@ -165,7 +169,6 @@
             }
             continue;
           }
-          // Split multi-word chunk cleanly within [wordStartMs, nextTagMs] so real subsequent tags never drift late
           const subTokens = chunk.match(/\S+\s*/g) || [chunk];
           if (subTokens.length === 1) {
             rawWords.push({ text: subTokens[0].replace(/^\s+/, ""), startMs: wordStartMs, endMs: null });
@@ -254,6 +257,8 @@
       const plainText = astLines.map((l) => l.text).join("\n");
       return {
         mode: hasWords ? "WORD" : "LINE",
+        timingTier: hasWords ? "WORD" : "LINE",
+        exactWords: hasWords,
         lines: astLines,
         plainText,
         source: opts.source || "lrc",
@@ -266,6 +271,8 @@
     if (!plainText) return null;
     return {
       mode: "PLAIN",
+      timingTier: "PLAIN",
+      exactWords: false,
       lines: plainText.split(/\r?\n/).filter(Boolean).map((text) => ({
         text,
         startMs: 0,
@@ -282,6 +289,14 @@
 
   function decodeXmlEntities(str) {
     return String(str || "")
+      .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+        const cp = parseInt(hex, 16);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : "";
+      })
+      .replace(/&#(\d+);/g, (_m, dec) => {
+        const cp = parseInt(dec, 10);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : "";
+      })
       .replace(/&amp;/g, "&")
       .replace(/&lt;/g, "<")
       .replace(/&gt;/g, ">")
@@ -289,13 +304,259 @@
       .replace(/&#39;|&apos;/g, "'");
   }
 
-  function stripXmlTags(str) {
-    return decodeXmlEntities(String(str || "").replace(/<[^>]+>/g, ""));
+  function parseXmlAttrs(rawAttrs) {
+    /** @type {Record<string, string>} */
+    const map = {};
+    const attrRe = /([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+    let m;
+    while ((m = attrRe.exec(rawAttrs || ""))) {
+      map[m[1].toLowerCase()] = decodeXmlEntities(m[2] !== undefined ? m[2] : (m[3] || ""));
+    }
+    return map;
   }
 
   /**
-   * Parse TTML timed text XML (`<p begin="..." end="...">` + word `<span>` elements + `ttm:role="x-bg"`).
-   * Safe dependency-free parser working in both Browser and Node.
+   * Balanced depth-tracking XML tokenizer that safely parses nested <span> elements
+   * (including Apple Music / lrc.red / Unison `<span ttm:role="x-bg"><span begin="...">...</span></span>`)
+   * with zero DOMParser dependency (works in Browser, WebView, Electron, Node, Cloudflare Worker).
+   * @param {string} xmlFragment
+   */
+  function parseXmlNodes(xmlFragment) {
+    const src = String(xmlFragment || "");
+    const rootNode = { tag: "#root", attrs: /** @type {Record<string, string>} */ ({}), children: /** @type {any[]} */ ([]) };
+    const stack = [rootNode];
+    const tokenRe = /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<\/([a-zA-Z_][\w:.-]*)\s*>|<([a-zA-Z_][\w:.-]*)([^>]*?)(\/?)>/g;
+    let lastIndex = 0;
+    let m;
+
+    while ((m = tokenRe.exec(src))) {
+      if (m.index > lastIndex) {
+        const txt = decodeXmlEntities(src.slice(lastIndex, m.index));
+        if (txt) stack[stack.length - 1].children.push({ type: "text", text: txt });
+      }
+      lastIndex = tokenRe.lastIndex;
+
+      if (m[0].startsWith("<!--")) {
+        continue;
+      }
+      if (m[1] !== undefined) {
+        stack[stack.length - 1].children.push({ type: "text", text: m[1] });
+        continue;
+      }
+      if (m[2]) {
+        // Closing tag
+        const closeName = m[2].toLowerCase();
+        for (let i = stack.length - 1; i >= 1; i--) {
+          if (stack[i].tag === closeName) {
+            stack.length = i;
+            break;
+          }
+        }
+        continue;
+      }
+      if (m[3]) {
+        const tag = m[3].toLowerCase();
+        const attrs = parseXmlAttrs(m[4] || "");
+        const selfClose = m[5] === "/";
+        const el = { type: "el", tag, attrs, children: [] };
+        stack[stack.length - 1].children.push(el);
+        if (!selfClose && tag !== "br") {
+          stack.push(el);
+        }
+      }
+    }
+
+    if (lastIndex < src.length) {
+      const tail = decodeXmlEntities(src.slice(lastIndex));
+      if (tail) stack[stack.length - 1].children.push({ type: "text", text: tail });
+    }
+    return rootNode;
+  }
+
+  function collectNodeText(node) {
+    if (!node) return "";
+    if (node.type === "text") return node.text;
+    if (!Array.isArray(node.children)) return "";
+    return node.children.map(collectNodeText).join("");
+  }
+
+  /**
+   * Walk a `<p>` element's children collecting main vocal words and nested `<span ttm:role="x-bg">` words
+   * while preserving exact inter-span whitespace (`hasTrailingSpace`) so words never glue together.
+   */
+  function extractTtmlParagraph(pNode) {
+    const pAttrs = pNode.attrs || {};
+    const pStartMs = parseTimecodeToMs(pAttrs.begin || "");
+    const pEndMs = parseTimecodeToMs(pAttrs.end || "");
+    const pRole = String(pAttrs["ttm:role"] || "").toLowerCase();
+    const pBg = pRole === "x-bg";
+    const pAgent = String(pAttrs["ttm:agent"] || "").trim();
+
+    /** @type {Array<{ text: string, startMs: number, endMs: number | null }>} */
+    const mainWords = [];
+    /** @type {Array<{ text: string, startMs: number, endMs: number | null }>} */
+    const bgWords = [];
+    const bgPlainParts = [];
+    let bgStartMs = Infinity;
+    let bgEndMs = 0;
+
+    const appendTrailingSpace = (arr) => {
+      if (arr.length > 0 && !/\s$/.test(arr[arr.length - 1].text)) {
+        arr[arr.length - 1].text += " ";
+      }
+    };
+
+    const walk = (children, inBg, parentBegin, parentEnd) => {
+      for (let i = 0; i < children.length; i++) {
+        const ch = children[i];
+        if (!ch) continue;
+        if (ch.type === "text") {
+          const target = inBg ? bgWords : mainWords;
+          if (!ch.text.trim()) {
+            if (ch.text.length > 0) appendTrailingSpace(target);
+            continue;
+          }
+          // Non-span literal text inside a timed span or x-bg container
+          if (inBg) {
+            bgPlainParts.push(ch.text);
+          }
+          if (Number.isFinite(parentBegin) && !inBg) {
+            const clean = ch.text.replace(/^\s+/, "");
+            if (clean) target.push({ text: clean, startMs: parentBegin, endMs: Number.isFinite(parentEnd) ? parentEnd : null });
+          } else if (Number.isFinite(parentBegin) && inBg) {
+            const clean = ch.text.replace(/^\s+/, "");
+            if (clean) target.push({ text: clean, startMs: parentBegin, endMs: Number.isFinite(parentEnd) ? parentEnd : null });
+          }
+          continue;
+        }
+        if (ch.type !== "el") continue;
+        if (ch.tag === "br") {
+          appendTrailingSpace(inBg ? bgWords : mainWords);
+          continue;
+        }
+        if (ch.tag !== "span") {
+          walk(ch.children || [], inBg, parentBegin, parentEnd);
+          continue;
+        }
+
+        const sAttrs = ch.attrs || {};
+        const sRole = String(sAttrs["ttm:role"] || "").toLowerCase();
+        // Skip Apple Music inline translations / romanizations so they never contaminate sung lines
+        if (sRole === "x-translation" || sRole === "x-roman") continue;
+
+        const isThisBg = inBg || sRole === "x-bg";
+        const sBegin = parseTimecodeToMs(sAttrs.begin || "");
+        const sEnd = parseTimecodeToMs(sAttrs.end || "");
+        const effBegin = Number.isFinite(sBegin) ? sBegin : parentBegin;
+        const effEnd = Number.isFinite(sEnd) ? sEnd : parentEnd;
+
+        if (isThisBg && !pBg) {
+          if (Number.isFinite(sBegin)) bgStartMs = Math.min(bgStartMs, sBegin);
+          if (Number.isFinite(sEnd)) bgEndMs = Math.max(bgEndMs, sEnd);
+        }
+
+        const hasNestedSpan = Array.isArray(ch.children) && ch.children.some((sub) => sub && sub.type === "el" && sub.tag === "span");
+        if (hasNestedSpan) {
+          walk(ch.children || [], isThisBg, effBegin, effEnd);
+          // Preserve whitespace right after a wrapper span
+          const next = children[i + 1];
+          if (next && next.type === "text" && /^\s/.test(next.text)) {
+            appendTrailingSpace(isThisBg && !pBg ? bgWords : mainWords);
+          }
+          continue;
+        }
+
+        const rawTxt = collectNodeText(ch);
+        if (!rawTxt.trim()) {
+          if (rawTxt.length > 0) appendTrailingSpace(isThisBg && !pBg ? bgWords : mainWords);
+          continue;
+        }
+
+        const targetArr = isThisBg && !pBg ? bgWords : mainWords;
+        const nextSibling = children[i + 1];
+        const nextHasLeadingWs = nextSibling && nextSibling.type === "text" && /^\s/.test(nextSibling.text);
+        const leadingWs = /^\s/.test(rawTxt);
+        if (leadingWs) appendTrailingSpace(targetArr);
+
+        const trailingWs = /\s$/.test(rawTxt) || nextHasLeadingWs;
+        const wordTxt = rawTxt.replace(/^\s+/, "").replace(/\s+$/, "") + (trailingWs ? " " : "");
+
+        if (isThisBg && !pBg) {
+          bgPlainParts.push(rawTxt);
+        }
+        if (Number.isFinite(effBegin)) {
+          targetArr.push({
+            text: wordTxt,
+            startMs: effBegin,
+            endMs: Number.isFinite(effEnd) ? effEnd : null,
+          });
+        }
+      }
+    };
+
+    walk(pNode.children || [], pBg, NaN, NaN);
+
+    const outLines = [];
+    if (mainWords.length > 0) {
+      mainWords[mainWords.length - 1].text = mainWords[mainWords.length - 1].text.replace(/\s+$/, "");
+      const words = normalizeWordsWithTrailingSpaces(mainWords, Number.isFinite(pEndMs) ? pEndMs : undefined);
+      const startMs = Number.isFinite(pStartMs) ? pStartMs : words[0].startMs;
+      const endMs = Number.isFinite(pEndMs) ? pEndMs : words[words.length - 1].endMs;
+      const lineText = words.map((w) => w.text).join("").trim();
+      if (lineText) {
+        outLines.push({
+          text: lineText,
+          startMs,
+          endMs: Math.max(startMs + 100, endMs),
+          isBackground: pBg,
+          ...(pAgent ? { agent: pAgent } : {}),
+          words,
+        });
+      }
+    } else if (!bgWords.length && !bgPlainParts.length) {
+      const plainLine = collectNodeText(pNode).replace(/\s+/g, " ").trim();
+      if (plainLine && Number.isFinite(pStartMs)) {
+        outLines.push({
+          text: plainLine,
+          startMs: pStartMs,
+          endMs: Number.isFinite(pEndMs) ? Math.max(pStartMs + 200, pEndMs) : pStartMs + 3000,
+          isBackground: pBg,
+          ...(pAgent ? { agent: pAgent } : {}),
+          words: null,
+        });
+      }
+    }
+
+    if (bgWords.length > 0 || bgPlainParts.length > 0) {
+      if (bgWords.length) {
+        bgWords[bgWords.length - 1].text = bgWords[bgWords.length - 1].text.replace(/\s+$/, "");
+      }
+      const bWords = bgWords.length ? normalizeWordsWithTrailingSpaces(bgWords) : [];
+      const bgText = (bWords.length ? bWords.map((w) => w.text).join("") : bgPlainParts.join(" ")).replace(/\s+/g, " ").trim();
+      const st = Number.isFinite(bgStartMs) && bgStartMs !== Infinity
+        ? bgStartMs
+        : (bWords.length ? bWords[0].startMs : pStartMs);
+      const en = bgEndMs > st
+        ? bgEndMs
+        : (bWords.length ? bWords[bWords.length - 1].endMs : (Number.isFinite(pEndMs) ? pEndMs : st + 2000));
+      if (bgText && Number.isFinite(st)) {
+        outLines.push({
+          text: bgText,
+          startMs: st,
+          endMs: Math.max(st + 100, en),
+          isBackground: true,
+          ...(pAgent ? { agent: pAgent } : {}),
+          words: bWords.length ? bWords : null,
+        });
+      }
+    }
+
+    return outLines;
+  }
+
+  /**
+   * Parse TTML timed text XML (`<p begin="..." end="...">` + nested word `<span>` + `ttm:role="x-bg"` + `ttm:agent`).
+   * Safe dependency-free balanced XML parser working in Browser, Node, Electron, and Cloudflare Workers.
    * @param {string} xmlText
    * @param {{ source?: string }} [opts]
    */
@@ -303,117 +564,205 @@
     const xml = String(xmlText || "").trim();
     if (!xml || !/<p\b/i.test(xml)) return null;
 
-    const pRe = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
-    const attrRe = /([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-    const readAttrs = (rawAttrs) => {
-      const map = {};
-      let m;
-      attrRe.lastIndex = 0;
-      while ((m = attrRe.exec(rawAttrs))) {
-        map[m[1].toLowerCase()] = m[2] !== undefined ? m[2] : (m[3] || "");
+    const doc = parseXmlNodes(xml);
+    let timingAttr = "";
+    let lang = "";
+    let durSec = 0;
+    const pNodes = [];
+
+    const scan = (node) => {
+      if (!node || node.type !== "el" && node.tag !== "#root") return;
+      if (node.tag === "tt") {
+        timingAttr = String(node.attrs["itunes:timing"] || node.attrs["lrc:timing"] || node.attrs["composer:timing"] || "").trim();
+        lang = String(node.attrs["xml:lang"] || node.attrs.lang || "").trim();
+      } else if (node.tag === "body" && node.attrs.dur) {
+        const ms = parseTimecodeToMs(node.attrs.dur);
+        if (Number.isFinite(ms) && ms > 0) durSec = Math.round(ms / 1000);
+      } else if (node.tag === "p") {
+        pNodes.push(node);
+        return;
       }
-      return map;
+      for (const ch of node.children || []) {
+        if (ch && ch.type === "el") scan(ch);
+      }
     };
+    scan(doc);
 
     const lines = [];
-    let pm;
-    while ((pm = pRe.exec(xml))) {
-      const pAttrs = readAttrs(pm[1] || "");
-      const pBody = pm[2] || "";
-      const pStartMs = parseTimecodeToMs(pAttrs.begin || "");
-      const pEndMs = parseTimecodeToMs(pAttrs.end || "");
-      const pBg = String(pAttrs["ttm:role"] || "").toLowerCase() === "x-bg";
-
-      const spanRe = /<span\b([^>]*)>([\s\S]*?)<\/span>/gi;
-      const wordRaw = [];
-      let bgTextParts = [];
-      let bgStartMs = Infinity;
-      let bgEndMs = 0;
-      const bgWordsRaw = [];
-      let sm;
-      let matchedAnySpan = false;
-
-      while ((sm = spanRe.exec(pBody))) {
-        matchedAnySpan = true;
-        const sAttrs = readAttrs(sm[1] || "");
-        const sRole = String(sAttrs["ttm:role"] || "").toLowerCase();
-        const sBegin = parseTimecodeToMs(sAttrs.begin || "");
-        const sEnd = parseTimecodeToMs(sAttrs.end || "");
-        // Preserve trailing whitespace inside or right after </span>
-        const afterEndIdx = sm.index + sm[0].length;
-        const trailingWsMatch = pBody.slice(afterEndIdx).match(/^(\s+)/);
-        const rawInner = stripXmlTags(sm[2] || "");
-        const textWithSpace = rawInner + (trailingWsMatch && !/\s$/.test(rawInner) ? " " : "");
-        if (!rawInner.trim()) continue;
-
-        if (sRole === "x-bg" && !pBg) {
-          bgTextParts.push(textWithSpace);
-          if (Number.isFinite(sBegin)) bgStartMs = Math.min(bgStartMs, sBegin);
-          if (Number.isFinite(sEnd)) bgEndMs = Math.max(bgEndMs, sEnd);
-          if (Number.isFinite(sBegin)) {
-            bgWordsRaw.push({ text: textWithSpace.replace(/^\s+/, ""), startMs: sBegin, endMs: Number.isFinite(sEnd) ? sEnd : null });
-          }
-        } else if (Number.isFinite(sBegin)) {
-          wordRaw.push({
-            text: textWithSpace.replace(/^\s+/, ""),
-            startMs: sBegin,
-            endMs: Number.isFinite(sEnd) ? sEnd : null,
-          });
-        }
-      }
-
-      if (wordRaw.length > 0) {
-        const words = normalizeWordsWithTrailingSpaces(wordRaw, Number.isFinite(pEndMs) ? pEndMs : undefined);
-        const startMs = Number.isFinite(pStartMs) ? pStartMs : words[0].startMs;
-        const endMs = Number.isFinite(pEndMs) ? pEndMs : words[words.length - 1].endMs;
-        const lineText = words.map((w) => w.text).join("").trim();
-        if (lineText) {
-          lines.push({
-            text: lineText,
-            startMs,
-            endMs: Math.max(startMs + 100, endMs),
-            isBackground: pBg,
-            words,
-          });
-        }
-      } else if (!matchedAnySpan || !bgTextParts.length) {
-        const plainLine = stripXmlTags(pBody).replace(/\s+/g, " ").trim();
-        if (plainLine && Number.isFinite(pStartMs)) {
-          lines.push({
-            text: plainLine,
-            startMs: pStartMs,
-            endMs: Number.isFinite(pEndMs) ? Math.max(pStartMs + 200, pEndMs) : pStartMs + 3000,
-            isBackground: pBg,
-            words: null,
-          });
-        }
-      }
-
-      if (bgTextParts.length > 0) {
-        const bgWords = normalizeWordsWithTrailingSpaces(bgWordsRaw);
-        const bgText = (bgWords.length ? bgWords.map((w) => w.text).join("") : bgTextParts.join(" ")).trim();
-        if (bgText && (Number.isFinite(bgStartMs) || Number.isFinite(pStartMs))) {
-          const st = Number.isFinite(bgStartMs) && bgStartMs !== Infinity ? bgStartMs : pStartMs;
-          const en = bgEndMs > st ? bgEndMs : (Number.isFinite(pEndMs) ? pEndMs : st + 2000);
-          lines.push({
-            text: bgText,
-            startMs: st,
-            endMs: Math.max(st + 100, en),
-            isBackground: true,
-            words: bgWords.length ? bgWords : null,
-          });
-        }
-      }
+    for (const pNode of pNodes) {
+      const extracted = extractTtmlParagraph(pNode);
+      for (const l of extracted) lines.push(l);
     }
 
     if (!lines.length) return null;
-    lines.sort((a, b) => a.startMs - b.startMs);
+    lines.sort((a, b) => a.startMs - b.startMs || (a.isBackground === b.isBackground ? 0 : (a.isBackground ? 1 : -1)));
+
     const hasWordTiming = lines.some((l) => Array.isArray(l.words) && l.words.length > 0);
+    // Distinguish genuine SYLLABLE vs WORD when TTML explicitly advertises it
+    const isSyllable = hasWordTiming && /^syllable$/i.test(timingAttr);
     return {
       mode: hasWordTiming ? "WORD" : "LINE",
+      timingTier: hasWordTiming ? (isSyllable ? "SYLLABLE" : "WORD") : "LINE",
+      exactWords: hasWordTiming,
       lines,
       plainText: lines.map((l) => l.text).join("\n"),
       source: opts.source || "ttml",
+      language: lang,
+      matchedDurationSec: durSec,
+      lrcOffsetMs: 0,
+      appliedOffset: true,
+    };
+  }
+
+  function unquoteYamlScalar(raw) {
+    const s = String(raw || "").trim();
+    if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
+      return s.slice(1, -1).replace(/''/g, "'");
+    }
+    if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+      try { return JSON.parse(s); } catch { return s.slice(1, -1); }
+    }
+    return s;
+  }
+
+  /**
+   * Dependency-free parser for LRCLIB `Lyricsfile` 1.0 YAML (`version: '1.0'`, `metadata:`, `lines:`, `words:`).
+   * Verified against live `GET https://lrclib.net/api/get/{id}` responses.
+   * @param {string} yamlText
+   * @param {{ source?: string }} [opts]
+   */
+  function parseLyricsfileYaml(yamlText, opts = {}) {
+    const raw = String(yamlText || "").replace(/\r\n/g, "\n").trim();
+    if (!raw || !/\blines\s*:/m.test(raw)) return null;
+
+    const linesArr = raw.split("\n");
+    let section = "";
+    let durationMs = 0;
+    let language = "";
+    let artist = "";
+    let instrumental = false;
+    const astLines = [];
+    let curLine = null;
+    let curWord = null;
+    let inWords = false;
+
+    const flushWord = () => {
+      if (curWord && curLine && typeof curWord.text === "string" && Number.isFinite(curWord.startMs)) {
+        curLine.rawWords.push(curWord);
+      }
+      curWord = null;
+    };
+    const flushLine = () => {
+      flushWord();
+      if (curLine && curLine.text && Number.isFinite(curLine.startMs)) {
+        const words = curLine.rawWords.length
+          ? normalizeWordsWithTrailingSpaces(curLine.rawWords, Number.isFinite(curLine.endMs) ? curLine.endMs : undefined)
+          : null;
+        astLines.push({
+          text: String(curLine.text).trim(),
+          startMs: Math.max(0, Math.round(curLine.startMs)),
+          endMs: Number.isFinite(curLine.endMs)
+            ? Math.max(Math.round(curLine.startMs) + 100, Math.round(curLine.endMs))
+            : (words && words.length ? words[words.length - 1].endMs : Math.round(curLine.startMs) + 3000),
+          isBackground: false,
+          words: words && words.length ? words : null,
+        });
+      }
+      curLine = null;
+      inWords = false;
+    };
+
+    for (const line of linesArr) {
+      if (!line.trim() || line.trim().startsWith("#")) continue;
+      const indent = line.search(/\S/);
+      const trimmed = line.trim();
+
+      if (indent === 0 && !trimmed.startsWith("-")) {
+        if (/^metadata\s*:/i.test(trimmed)) { flushLine(); section = "metadata"; continue; }
+        if (/^lines\s*:/i.test(trimmed)) { flushLine(); section = "lines"; continue; }
+        if (/^plain\s*:/i.test(trimmed)) { flushLine(); section = "plain"; continue; }
+        section = "";
+        continue;
+      }
+
+      if (section === "metadata") {
+        const kv = trimmed.match(/^([a-z_]+)\s*:\s*(.*)$/i);
+        if (!kv) continue;
+        const k = kv[1].toLowerCase();
+        const v = unquoteYamlScalar(kv[2]);
+        if (k === "duration_ms" && Number.isFinite(Number(v))) durationMs = Math.round(Number(v));
+        else if (k === "language") language = v;
+        else if (k === "artist") artist = v;
+        else if (k === "instrumental") instrumental = v.toLowerCase() === "true";
+        continue;
+      }
+
+      if (section === "lines") {
+        // New line entry: `- text: ...` at base indent (0..1)
+        const newLineMatch = line.match(/^(?: {0,1})- text\s*:\s*(.*)$/);
+        if (newLineMatch) {
+          flushLine();
+          curLine = { text: unquoteYamlScalar(newLineMatch[1]), startMs: NaN, endMs: NaN, rawWords: [] };
+          continue;
+        }
+        // New word entry inside `words:`: `  - text: ...`
+        const newWordMatch = inWords && line.match(/^ {2,}- text\s*:\s*(.*)$/);
+        if (newWordMatch) {
+          flushWord();
+          curWord = { text: unquoteYamlScalar(newWordMatch[1]), startMs: NaN, endMs: null };
+          continue;
+        }
+        if (/^words\s*:\s*$/i.test(trimmed) && curLine) {
+          inWords = true;
+          continue;
+        }
+        const kv = trimmed.match(/^([a-z_]+)\s*:\s*(.*)$/i);
+        if (!kv) continue;
+        const k = kv[1].toLowerCase();
+        const v = unquoteYamlScalar(kv[2]);
+        if (inWords && curWord) {
+          if (k === "start_ms" && Number.isFinite(Number(v))) curWord.startMs = Number(v);
+          else if (k === "end_ms" && Number.isFinite(Number(v))) curWord.endMs = Number(v);
+          else if (k === "text") curWord.text = v;
+        } else if (curLine) {
+          if (k === "start_ms" && Number.isFinite(Number(v))) curLine.startMs = Number(v);
+          else if (k === "end_ms" && Number.isFinite(Number(v))) curLine.endMs = Number(v);
+          else if (k === "text") curLine.text = v;
+        }
+      }
+    }
+    flushLine();
+
+    if (instrumental) {
+      return {
+        mode: "INSTRUMENTAL",
+        timingTier: "INSTRUMENTAL",
+        exactWords: false,
+        lines: [],
+        plainText: "",
+        source: opts.source || "lrclib",
+        language,
+        artist,
+        matchedDurationSec: durationMs > 0 ? Math.round(durationMs / 1000) : 0,
+        lrcOffsetMs: 0,
+        appliedOffset: true,
+        instrumental: true,
+      };
+    }
+
+    if (!astLines.length) return null;
+    astLines.sort((a, b) => a.startMs - b.startMs);
+    const hasWords = astLines.some((l) => Array.isArray(l.words) && l.words.length > 0);
+    return {
+      mode: hasWords ? "WORD" : "LINE",
+      timingTier: hasWords ? "WORD" : "LINE",
+      exactWords: hasWords,
+      lines: astLines,
+      plainText: astLines.map((l) => l.text).join("\n"),
+      source: opts.source || "lrclib",
+      language,
+      artist,
+      matchedDurationSec: durationMs > 0 ? Math.round(durationMs / 1000) : 0,
       lrcOffsetMs: 0,
       appliedOffset: true,
     };
@@ -421,7 +770,7 @@
 
   /**
    * Convert a server/legacy synced payload ({ synced, lyrics, instrumental, lrcOffsetMs, source })
-   * into the unified 4-tier TrackLyrics AST.
+   * into the unified TrackLyrics AST.
    * @param {any} payload
    * @param {string} [sourceName]
    */
@@ -430,9 +779,14 @@
     if (payload.instrumental === true || payload.mode === "INSTRUMENTAL") {
       return {
         mode: "INSTRUMENTAL",
+        timingTier: "INSTRUMENTAL",
+        exactWords: false,
         lines: [],
         plainText: "",
         source: String(payload.source || sourceName || "lrclib"),
+        sourceUrl: String(payload.sourceUrl || ""),
+        submitterName: String(payload.submitterName || ""),
+        submitterUrl: String(payload.submitterUrl || ""),
         lrcOffsetMs: 0,
         appliedOffset: true,
         instrumental: true,
@@ -440,8 +794,18 @@
     }
 
     if (typeof payload.ttml === "string" && payload.ttml.trim()) {
-      const parsedTtml = parseTtmlLyrics(payload.ttml, { source: sourceName || "ttml" });
-      if (parsedTtml) return parsedTtml;
+      const parsedTtml = parseTtmlLyrics(payload.ttml, { source: payload.source || sourceName || "ttml" });
+      if (parsedTtml) {
+        if (payload.sourceUrl) parsedTtml.sourceUrl = String(payload.sourceUrl);
+        if (payload.submitterName) parsedTtml.submitterName = String(payload.submitterName);
+        if (payload.submitterUrl) parsedTtml.submitterUrl = String(payload.submitterUrl);
+        return parsedTtml;
+      }
+    }
+
+    if (typeof payload.lyricsfile === "string" && payload.lyricsfile.trim()) {
+      const parsedYaml = parseLyricsfileYaml(payload.lyricsfile, { source: payload.source || sourceName || "lrclib" });
+      if (parsedYaml) return parsedYaml;
     }
 
     const rawSynced = Array.isArray(payload.synced) ? payload.synced : [];
@@ -477,6 +841,7 @@
           startMs,
           endMs,
           isBackground: Boolean(row.isBackground),
+          ...(row.agent ? { agent: String(row.agent) } : {}),
           words,
         });
       }
@@ -485,9 +850,15 @@
         const hasExactWords = astLines.some((l) => Array.isArray(l.words) && l.words.length > 0);
         return {
           mode: hasExactWords ? "WORD" : "LINE",
+          timingTier: payload.timingTier || (hasExactWords ? "WORD" : "LINE"),
+          exactWords: hasExactWords,
           lines: astLines,
           plainText: String(payload.lyrics || astLines.map((l) => l.text).join("\n")).trim(),
           source: String(payload.source || sourceName || (hasExactWords ? "word-synced" : "lrc")),
+          sourceUrl: String(payload.sourceUrl || ""),
+          submitterName: String(payload.submitterName || ""),
+          submitterUrl: String(payload.submitterUrl || ""),
+          isrc: String(payload.isrc || ""),
           lrcOffsetMs: Math.round(Number(payload.lrcOffsetMs) || 0),
           mvIntroOffsetMs: Math.max(0, Math.round(Number(payload.mvIntroOffsetMs) || 0)),
           matchedDurationSec: Math.max(0, Math.round(Number(payload.duration) || 0)),
@@ -498,7 +869,7 @@
     }
 
     if (typeof payload.syncedLyrics === "string" && payload.syncedLyrics.trim()) {
-      const parsed = parseEnhancedLrc(payload.syncedLyrics, { source: sourceName || "lrc" });
+      const parsed = parseEnhancedLrc(payload.syncedLyrics, { source: payload.source || sourceName || "lrc" });
       if (parsed) return parsed;
     }
 
@@ -506,6 +877,8 @@
     if (!plainText) return null;
     return {
       mode: "PLAIN",
+      timingTier: "PLAIN",
+      exactWords: false,
       lines: plainText.split(/\r?\n/).filter(Boolean).map((text) => ({
         text,
         startMs: 0,
@@ -515,6 +888,9 @@
       })),
       plainText,
       source: String(payload.source || sourceName || "plain"),
+      sourceUrl: String(payload.sourceUrl || ""),
+      submitterName: String(payload.submitterName || ""),
+      submitterUrl: String(payload.submitterUrl || ""),
       lrcOffsetMs: 0,
       appliedOffset: true,
     };
@@ -537,6 +913,7 @@
         end: Number((Math.max(line.startMs, line.endMs - shiftMs) / 1000).toFixed(3)),
         text: line.text,
         ...(line.isBackground ? { isBackground: true } : {}),
+        ...(line.agent ? { agent: line.agent } : {}),
       };
       if (Array.isArray(line.words) && line.words.length) {
         row.exactWords = true;
@@ -557,6 +934,7 @@
     normalizeWordsWithTrailingSpaces,
     parseEnhancedLrc,
     parseTtmlLyrics,
+    parseLyricsfileYaml,
     normalizeAstFromLegacy,
     astToLegacySyncedRows,
   };

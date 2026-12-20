@@ -12,10 +12,16 @@
       .replace(/"/g, "&quot;");
   }
 
-  /**
-   * Track per-container user scroll override (pauses auto-scroll for 3000ms without rendering any floating pill).
-   * WeakMap avoids touching or polluting global app state.
-   */
+  function safeExternalUrl(url) {
+    const raw = String(url || "").trim();
+    if (!raw) return "";
+    try {
+      const u = new URL(raw);
+      if (u.protocol === "https:" || u.protocol === "http:") return u.href;
+    } catch {}
+    return "";
+  }
+
   const containerStates = typeof WeakMap !== "undefined" ? new WeakMap() : null;
 
   function getContainerCtrl(box) {
@@ -103,9 +109,6 @@
     }, { passive: true });
   }
 
-  /**
-   * Build compact -50ms / +50ms calibrator + instrumental gap HTML snippets cleanly matching Muchi tokens.
-   */
   function calibratorControlsHTML(offsetMs) {
     const Cache = root.MuchiLyricsCache;
     const label = Cache ? Cache.formatSyncOffsetLabel(offsetMs) : `${Math.round(Number(offsetMs) || 0)}ms`;
@@ -131,6 +134,82 @@
       <div class="ly-inst-icon" aria-hidden="true"><span class="material-symbols-outlined">music_note</span></div>
       <strong>Instrumental Track</strong>
       <p>No sung vocals were detected for this recording${sourceName ? ` (${escapeText(sourceName)})` : ""}.</p>
+    </div>`;
+  }
+
+  /**
+   * Detect script rendering attributes (`dir`, `is-rtl`, `is-complex-script`) for safe Arabic/RTL
+   * and Devanagari/Indic shaping across Chromium, Android WebView, and iOS WKWebView.
+   * @param {string} text
+   */
+  function getLineScriptAttrs(text) {
+    const s = String(text || "");
+    const Types = root.MuchiLyricsTypes;
+    const isRtl = Types && Types.RTL_RE
+      ? Types.RTL_RE.test(s)
+      : /[\u0590-\u05ff\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]/.test(s);
+    const isComplex = Types && Types.COMPLEX_SCRIPT_RE
+      ? Types.COMPLEX_SCRIPT_RE.test(s)
+      : /[\u0590-\u05ff\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\u0900-\u0d7f\ufb50-\ufdff\ufe70-\ufeff]/.test(s);
+    return {
+      isRtl,
+      isComplex,
+      dirAttr: isRtl ? ' dir="rtl"' : "",
+      cls: `${isRtl ? " is-rtl" : ""}${isComplex ? " is-complex-script" : ""}`,
+    };
+  }
+
+  function formatProviderLabel(sourceId) {
+    const id = String(sourceId || "").toLowerCase();
+    if (!id || id === "network" || id === "offline" || id === "unknown" || id === "none") return "";
+    if (id.includes("lrc.red") || id.includes("lrcred")) return "lrc.red";
+    if (id.includes("unison")) return "Unison";
+    if (id.includes("betterlyrics") || id.includes("boidu")) return "Better Lyrics";
+    if (id.includes("lyricsplus")) return "LyricsPlus";
+    if (id.includes("kugou")) return "KuGou";
+    if (id.includes("lrclib")) return "LRCLIB";
+    if (id.includes("binimum")) return "Binimum Lyrics";
+    if (id.includes("ovh")) return "lyrics.ovh";
+    return String(sourceId);
+  }
+
+  /**
+   * Build compliant, clickable provider + submitter attribution footer HTML.
+   * Honors lrc.red link-back and Unison submitter credit requirements.
+   * @param {any} L
+   */
+  function providerAttributionHTML(L) {
+    if (!L) return "";
+    const src = String(L._providerSource || L.source || "").trim();
+    const label = formatProviderLabel(src);
+    if (!label) return "";
+    const rawUrl = safeExternalUrl(L._sourceUrl || L.sourceUrl || (
+      label === "lrc.red" ? "https://lrc.red" :
+      label === "Unison" ? "https://unison.betterlyrics.org" :
+      label === "Better Lyrics" ? "https://betterlyrics.org" :
+      label === "LRCLIB" ? "https://lrclib.net" : ""
+    ));
+    const submitter = String(L._submitterName || L.submitterName || "").trim();
+    const submitterUrl = safeExternalUrl(L._submitterUrl || L.submitterUrl || "");
+    const timingLabel = L.mode === "INSTRUMENTAL" || L._instrumental
+      ? "Instrumental"
+      : (L._hasExactWordTiming || L.exactWords === true || L.mode === "WORD") && !L._synthesized
+      ? (L.timingTier === "SYLLABLE" ? "Syllable-synced" : "Word-synced")
+      : (Array.isArray(L.synced) && L.synced.length && !L._synthesized ? "Line-synced" : "Plain lyrics");
+
+    const sourceLink = rawUrl
+      ? `<a class="ly-attrib-link" href="${escapeText(rawUrl)}" target="_blank" rel="noopener noreferrer">${escapeText(label)}</a>`
+      : `<span class="ly-attrib-name">${escapeText(label)}</span>`;
+
+    const submitterPart = submitter
+      ? ` · submitted by ${submitterUrl
+          ? `<a class="ly-attrib-link" href="${escapeText(submitterUrl)}" target="_blank" rel="noopener noreferrer">${escapeText(submitter)}</a>`
+          : `<span class="ly-attrib-submitter">${escapeText(submitter)}</span>`}`
+      : "";
+
+    return `<div class="ly-attribution" data-lyrics-provider="${escapeText(label.toLowerCase())}">
+      <span>${escapeText(timingLabel)} via ${sourceLink}${submitterPart}</span>
+      <button type="button" class="ly-attrib-refresh" data-lyrics-refresh="1" title="Refresh lyrics and check for word-by-word sync">Refresh</button>
     </div>`;
   }
 
@@ -222,6 +301,9 @@
     calibratorControlsHTML,
     instrumentalGapBannerHTML,
     instrumentalTrackBadgeHTML,
+    getLineScriptAttrs,
+    formatProviderLabel,
+    providerAttributionHTML,
     updateInstrumentalGapDOM,
     bindCalibratorControls,
   };

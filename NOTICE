@@ -1,0 +1,56 @@
+# Third-Party Notices & Attributions
+
+Muchi's source code is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [`LICENSE`](LICENSE).
+The **Muchi** name, logo, icons, and brand identity are **NOT** open-source and remain **All Rights Reserved** by **Mochi** — see [`TRADEMARK_AND_BRANDING.md`](TRADEMARK_AND_BRANDING.md).
+
+- **Permission Contact:** `Marcusaurencio@gmail.com`
+- **Official Repository:** `https://github.com/Kaibshshdheueejw/Muchi`
+
+---
+
+## Open-Source Projects & Dependencies
+
+1. **MetrolistGroup/InnerTubeX**
+   - Repository: https://github.com/MetrolistGroup/InnerTubeX
+   - License: GNU General Public License v3.0 (GPL-3.0)
+   - Usage: Multi-client InnerTube player/browse payload structure and stream extraction architecture.
+
+2. **MetrolistGroup/QuackJS**
+   - Repository: https://github.com/MetrolistGroup/QuackJS
+   - License: GNU General Public License v3.0 (GPL-3.0)
+   - Usage: Sandboxed JavaScript player runtime evaluation patterns for signature (`sig`) and `n`-parameter deobfuscation.
+
+3. **MetrolistGroup/faraday**
+   - Repository: https://github.com/MetrolistGroup/faraday
+   - License: GNU General Public License v3.0 (GPL-3.0)
+   - Usage: Live `player_configs.json` feed for YouTube player cipher and `signatureTimestamp` resolution.
+
+4. **TeamNewPipe/NewPipeExtractor**
+   - Repository: https://github.com/TeamNewPipe/NewPipeExtractor
+   - License: GNU General Public License v3.0 (GPL-3.0)
+   - Usage: Multi-client YouTube stream fallback and signature/throttling parameter extraction patterns.
+
+5. **FFmpeg.wasm (`@ffmpeg/ffmpeg` & `@ffmpeg/core`)**
+   - Repository: https://github.com/ffmpegwasm/ffmpeg.wasm
+   - License: MIT / LGPL-2.1+ (core codec build)
+   - Usage: Client-side Web and Windows Desktop multi-format audio transcoding (`FLAC`, `WAV`, `ALAC`, `MP3`, `M4A`, `Opus`).
+
+6. **TAndroidLame (`com.github.naman14:TAndroidLame`)**
+   - Repository: https://github.com/naman14/TAndroidLame
+   - License: LGPL-2.1
+   - Usage: Native Android MP3 (320 kbps) encoding via LAME.
+
+7. **Concentus (`io.github.jaredmdobson:concentus`)**
+   - Repository: https://github.com/lostromb/concentus
+   - License: BSD-3-Clause
+   - Usage: Native Android Opus (160 kbps) encoding.
+
+8. **LAME-xcframework (`BB9z/LAME-xcframework`)**
+   - Repository: https://github.com/BB9z/LAME-xcframework
+   - License: LGPL-2.1
+   - Usage: Native iOS MP3 (320 kbps) encoding via LAME.
+
+---
+
+Full text of the GNU General Public License v3.0 is included in [`LICENSE`](LICENSE) and at:
+https://www.gnu.org/licenses/gpl-3.0.txt

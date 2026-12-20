@@ -11,10 +11,10 @@
 // /api/img: buffered like server.js (10 s abort, 8 MB cap → 413, public
 // cache 86400) with an early Content-Length guard added.
 
-import { json, corsHeaders, cached, hasCached, invalidateCached, tidyTitle, tidyArtist } from "./util.js";
+import { json, corsHeaders, cached, hasCached, invalidateCached, tidyTitle, tidyArtist, normalizeIsrc } from "./util.js";
 import { assertPublicUrl, fetchPublic } from "./ssrf.js";
 import { APP_NAME, APP_VERSION } from "./config.js";
-import { audiusStreamUrl, youtubeAudioStream, youtubeAudioStreamDirect, searchYouTube, audiusSearch } from "./providers.js";
+import { audiusStreamUrl, youtubeAudioStream, youtubeAudioStreamDirect, losslessStreamByIsrcOrQuery, normalizeQualityTier, searchYouTube, audiusSearch } from "./providers.js";
 
 const PROXY_ACCEPT = "audio/*,*/*";
 
@@ -52,9 +52,10 @@ function sanitizeForFilename(name) {
 
 function extFor(mime) {
   const m = String(mime || "").toLowerCase();
+  if (m.includes("flac")) return "flac";
+  if (m.includes("wav") || m.includes("wave")) return "wav";
   if (m.includes("webm") || m.includes("ogg") || m.includes("opus")) return "webm";
   if (m.includes("mpeg") || m.includes("mp3")) return "mp3";
-  if (m.includes("flac")) return "flac";
   return "m4a";
 }
 
@@ -70,6 +71,8 @@ async function pipeUrl(request, src, accept, overrideMime) {
   const isAppleCdn = /mzstatic\.com|apple\.com|itunes\.com/i.test(src);
   const isAudius = /audius|cidstream|open-audio-validator/i.test(src) || overrideMime === "audio/mpeg" || isDeezerCdn;
   const isRadio = /radio/i.test(src) || request.headers.get("icy-metadata") === "1";
+
+  const isLosslessCdn = /\.(?:flac|wav|aiff|alac)(?:\?|$)/i.test(src) || /tidal|dabmusic|dab\.yeet|squid\.wtf|spotisaver|kinoplus|hifi|qobuz|monochrome/i.test(src);
 
   const headers = {
     Accept: accept || "*/*",
@@ -98,7 +101,7 @@ async function pipeUrl(request, src, accept, overrideMime) {
       headers.Origin = "https://www.youtube.com";
       headers.Referer = "https://www.youtube.com/";
     }
-  } else if (isDeezerCdn || isAppleCdn) {
+  } else if (isDeezerCdn || isAppleCdn || isLosslessCdn) {
     headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     if (isDeezerCdn) headers.Referer = "https://www.deezer.com/";
   } else {
@@ -120,7 +123,8 @@ async function pipeUrl(request, src, accept, overrideMime) {
   // BODY stream too once it fires, so the timer must be cleared as soon as
   // headers arrive (fetch() resolves at headers, before any body reads).
   const ctrl = new AbortController();
-  const connectTimer = setTimeout(() => ctrl.abort(), isRadio ? 30000 : 15000);
+  const connectTimeoutMs = isRadio ? 30000 : (isLosslessCdn ? 4500 : 10000);
+  const connectTimer = setTimeout(() => ctrl.abort(), connectTimeoutMs);
   let r;
   try {
     r = await fetchPublic(src, {
@@ -250,6 +254,8 @@ async function pipeUrl(request, src, accept, overrideMime) {
     ct = "audio/mpeg";
   } else if (isYt && ct === "application/octet-stream") {
     ct = "audio/mp4";
+  } else if (isLosslessCdn && (!overrideMime || ct === "application/octet-stream")) {
+    ct = /\.wav(?:\?|$)/i.test(src) ? "audio/wav" : "audio/flac";
   }
 
   const outHeaders = {
@@ -263,7 +269,7 @@ async function pipeUrl(request, src, accept, overrideMime) {
     const v = r.headers.get(h);
     if (v) outHeaders[h] = v;
   }
-  // Ensure Accept-Ranges is advertised for seeking
+  // Ensure Accept-Ranges is advertised for shadow-deck seeking
   outHeaders["accept-ranges"] = "bytes";
 
   // If client did not send a Range header, do not echo an unsolicited content-range
@@ -273,7 +279,7 @@ async function pipeUrl(request, src, accept, overrideMime) {
 
   outHeaders["Access-Control-Expose-Headers"] = "Content-Disposition, Content-Length, Content-Range, Accept-Ranges";
   return new Response(r.body, {
-    status: (clientHadRange && r.status === 206) ? 206 : 200,
+    status: (clientHadRange && r.status === 206) ? 206 : (r.status === 206 && !clientHadRange ? 200 : r.status),
     headers: outHeaders,
   });
 }
@@ -281,6 +287,7 @@ async function pipeUrl(request, src, accept, overrideMime) {
 /** /api/stream?url=… */
 export async function handleStream(request, url) {
   const targetUrl = url.searchParams.get("url") || "";
+  const qualityTier = normalizeQualityTier(url.searchParams.get("quality") || url.searchParams.get("codec") || "auto");
   const primaryRes = await pipeUrl(request, targetUrl, PROXY_ACCEPT);
   if (primaryRes.status < 400) return primaryRes;
 
@@ -293,8 +300,9 @@ export async function handleStream(request, url) {
 
   if (vId) {
     try {
+      invalidateCached(`ytstream:${vId}:${qualityTier}`);
       invalidateCached(`ytstream:${vId}`);
-      const fresh = await youtubeAudioStream(vId);
+      const fresh = await youtubeAudioStream(vId, qualityTier);
       if (fresh && fresh.url && fresh.url !== targetUrl) {
         const rFresh = await pipeUrl(request, fresh.url, PROXY_ACCEPT, fresh.mimeType || "audio/mp4");
         if (rFresh.status < 400) return rFresh;
@@ -310,7 +318,7 @@ export async function handleStream(request, url) {
         .slice(0, 3);
       for (const cand of candidates) {
         try {
-          const alt = await youtubeAudioStream(cand.videoId);
+          const alt = await youtubeAudioStream(cand.videoId, qualityTier);
           if (alt && alt.url) {
             const rAlt = await pipeUrl(request, alt.url, PROXY_ACCEPT, alt.mimeType || "audio/mp4");
             if (rAlt.status < 400) return rAlt;
@@ -358,8 +366,12 @@ async function fetchForDownload(request, src, accept, overrideMime) {
   if (!isYt) {
     const res = await pipeUrl(request, src, accept, overrideMime);
     if (clientRange || !res || res.status >= 400 || !res.body) return res;
+    const expectedLen = Number(res.headers.get("content-length") || 0);
+    // Keep Cloudflare Workers well under the 128 MB RAM limit: stream large lossless files directly as pass-through.
+    if (expectedLen > 24 * 1024 * 1024) {
+      return res;
+    }
     try {
-      const expectedLen = Number(res.headers.get("content-length") || 0);
       const chunks = [];
       let received = 0;
       const reader = res.body.getReader();
@@ -369,7 +381,26 @@ async function fetchForDownload(request, src, accept, overrideMime) {
         if (value && value.byteLength) {
           chunks.push(value);
           received += value.byteLength;
-          if (received > 45 * 1024 * 1024) break;
+          if (received > 28 * 1024 * 1024) {
+            // Re-stream cleanly if an unannounced-length file exceeds safe Worker buffer size
+            const overflowStream = new ReadableStream({
+              async start(ctrl) {
+                try {
+                  for (const c of chunks) ctrl.enqueue(c);
+                  chunks.length = 0;
+                  while (true) {
+                    const next = await reader.read();
+                    if (next.done) break;
+                    if (next.value && next.value.byteLength) ctrl.enqueue(next.value);
+                  }
+                  ctrl.close();
+                } catch (err) {
+                  ctrl.error(err);
+                }
+              },
+            });
+            return new Response(overflowStream, { status: 200, headers: new Headers(res.headers) });
+          }
         }
       }
       if (received === 0 || (expectedLen > 0 && received < expectedLen)) {
@@ -625,10 +656,14 @@ export async function handleDownload(request, url) {
     return json(400, { error: "Missing videoId or trackId" });
   }
 
-  const dlKey =
+  const qualityTier = normalizeQualityTier(url.searchParams.get("quality") || url.searchParams.get("codec") || "auto");
+  const validIsrc = normalizeIsrc(url.searchParams.get("isrc") || "");
+  const targetDur = Number(url.searchParams.get("dur") || url.searchParams.get("duration") || 0) || 0;
+  const dlKeyBase =
     videoId ||
     trackId ||
     (title ? `${tidyTitle(title).toLowerCase()}::${tidyArtist(artist).toLowerCase()}` : query.toLowerCase());
+  const dlKey = dlKeyBase ? `${dlKeyBase}|${qualityTier}` : "";
 
   let src = "";
   let mime = url.searchParams.get("mime") || (trackId ? "audio/mpeg" : "audio/mp4");
@@ -709,6 +744,29 @@ export async function handleDownload(request, url) {
     return orig instanceof Response ? orig : json(404, { error: "not found" });
   }
 
+  // Try genuine SpotiFLAC-style lossless stream before YouTube fallback when lossless tier is requested
+  if ((!src || orig.status >= 400) && qualityTier === "lossless" && (validIsrc || title)) {
+    try {
+      const lStream = await losslessStreamByIsrcOrQuery({
+        isrc: validIsrc,
+        title,
+        artist,
+        duration: targetDur,
+        timeoutMs: 2200,
+      });
+      if (lStream && lStream.url) {
+        const lMime = lStream.mimeType || "audio/flac";
+        const lOrig = await fetchForDownload(request, lStream.url, PROXY_ACCEPT, lMime);
+        if (lOrig.status < 400) {
+          src = lStream.url;
+          mime = lMime;
+          orig = lOrig;
+          if (dlKey) putDlResolved(dlKey, src, mime);
+        }
+      }
+    } catch {}
+  }
+
   // If no direct streamUrl succeeded (or it failed with 403/410/5xx), iterate through
   // candidate videoIds using direct InnerTube resolution (no duplicate resolution or dead Piped fanout).
   if (orig.status === 403 || orig.status === 410 || orig.status >= 500 || !src) {
@@ -731,14 +789,14 @@ export async function handleDownload(request, url) {
         }
       } else if (vId || rawCands.length || query) {
         if (vId && streamUrl) {
-          invalidateCached(`ytstream:${vId}`);
+          invalidateCached(`ytstream:${vId}:${qualityTier}`);
         }
         const ids = await collectYtCandidateIds(vId);
         for (const vid of ids) {
           try {
-            const cacheKey = `ytstream:${vid}`;
+            const cacheKey = `ytstream:${vid}:${qualityTier}`;
             const wasCached = hasCached(cacheKey);
-            let s = await cached(cacheKey, 15 * 60 * 1000, () => youtubeAudioStreamDirect(vid)).catch(() => null);
+            let s = await cached(cacheKey, 15 * 60 * 1000, () => (!qualityTier || qualityTier === "auto") ? youtubeAudioStreamDirect(vid) : youtubeAudioStreamDirect(vid, qualityTier)).catch(() => null);
             if (s && s.url) {
               const testMime = s.mimeType || mime;
               const testOrig = await fetchForDownload(request, s.url, PROXY_ACCEPT, testMime);
@@ -754,7 +812,7 @@ export async function handleDownload(request, url) {
             // Never re-resolve when wasCached is false (avoids duplicate resolution).
             if (wasCached) {
               invalidateCached(cacheKey);
-              const fresh = await youtubeAudioStreamDirect(vid).catch(() => null);
+              const fresh = await ((!qualityTier || qualityTier === "auto") ? youtubeAudioStreamDirect(vid) : youtubeAudioStreamDirect(vid, qualityTier)).catch(() => null);
               if (fresh && fresh.url) {
                 const freshMime = fresh.mimeType || mime;
                 const freshOrig = await fetchForDownload(request, fresh.url, PROXY_ACCEPT, freshMime);

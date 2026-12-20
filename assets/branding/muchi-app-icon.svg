@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024">
+  <!-- Muchi Official App Icon: N3-A · Airy Crescent + Back Cat (Dark Material You Squircle) -->
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#192b26"/>
+      <stop offset="55%" stop-color="#101514"/>
+      <stop offset="100%" stop-color="#090e0d"/>
+    </linearGradient>
+    <radialGradient id="glowMint" cx="34%" cy="24%" r="65%">
+      <stop offset="0%" stop-color="#7dd3bb" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#7dd3bb" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowLav" cx="76%" cy="80%" r="55%">
+      <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#c4b5fd" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="markGrad" x1="32" y1="22" x2="227" y2="234" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e5fdf5"/>
+      <stop offset="52%" stop-color="#7dd3bb"/>
+      <stop offset="100%" stop-color="#9cc6e3"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#99f0d5" stop-opacity="0.36"/>
+      <stop offset="55%" stop-color="#7dd3bb" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#c4b5fd" stop-opacity="0.22"/>
+    </linearGradient>
+    <clipPath id="sq"><rect width="512" height="512" rx="116" ry="116"/></clipPath>
+  </defs>
+  <g clip-path="url(#sq)">
+    <rect width="512" height="512" fill="url(#bg)"/>
+    <rect width="512" height="512" fill="url(#glowMint)"/>
+    <rect width="512" height="512" fill="url(#glowLav)"/>
+    <rect x="2" y="2" width="508" height="508" rx="114" ry="114" fill="none" stroke="url(#rim)" stroke-width="3.5"/>
+    <g transform="translate(64, 66) scale(1.48)">
+      <!-- Crescent Moon -->
+      <path fill="url(#markGrad)" d="M 178.98 30.24 A 106 106 0 1 0 226.85 185.81 A 91 91 0 1 1 178.98 30.24 Z"/>
+      <!-- Seated Cat (back view) -->
+      <path fill="url(#markGrad)" d="
+        M 114 91
+        L 123 111
+        Q 133 109 143 111
+        L 152 91
+        L 155 118
+        C 162 129 162 143 153 153
+        C 166 170 170 192 164 214
+        L 106 214
+        C 101 192 105 170 116 153
+        C 107 143 107 129 112 118
+        Z
+      "/>
+      <!-- Sweeping Curled Cat Tail -->
+      <path fill="none" stroke="url(#markGrad)" stroke-width="11.5" stroke-linecap="round"
+            d="M 159 205 C 199 203 209 175 200 153 C 195 141 182 143 184 152"/>
+      <!-- Floating Plump Heart -->
+      <path fill="url(#markGrad)" d="
+        M 196 118
+        C 196 118 172 104 172 88
+        C 172 78 180 71 188 71
+        C 192 71 195 74 196 77
+        C 197 74 200 71 204 71
+        C 212 71 220 78 220 88
+        C 220 104 196 118 196 118 Z
+      "/>
+    </g>
+  </g>
+</svg>

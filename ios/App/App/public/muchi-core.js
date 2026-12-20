@@ -886,6 +886,149 @@
     return { wordIdx: words.length - 1, progress: 1, allDone: true };
   }
 
+  function buildStreamCacheKeys(opts) {
+    const o = opts || {};
+    const vid = String(o.videoId || "").trim();
+    const cleanT = String(o.title || "").trim().toLowerCase();
+    const cleanA = String(o.artist || "").trim().toLowerCase();
+    const cleanIsrc = String(o.isrc || "").trim().toUpperCase();
+    const tier = String(o.qualityTier || "high_m4a").trim().toLowerCase() || "high_m4a";
+    const baseKey = vid || (cleanT ? `q:${cleanT}|${cleanA}` : (cleanIsrc ? `isrc:${cleanIsrc}` : ""));
+    if (!baseKey && !cleanIsrc) return { primaryKey: "", isrcKey: "", queryKey: "", tier };
+    return {
+      primaryKey: `${baseKey}|q:${tier}`,
+      isrcKey: cleanIsrc ? `isrc:${cleanIsrc}|q:${tier}` : "",
+      queryKey: cleanT ? `q:${cleanT}|${cleanA}|q:${tier}` : "",
+      tier,
+    };
+  }
+
+  function computePredictiveSeekSec(opts) {
+    const o = opts || {};
+    const livePos = Math.max(0, Number(o.livePosSec) || 0);
+    const dur = Number(o.durationSec) || 0;
+    const lead = Math.max(0, Number(o.bufferLeadSec != null ? o.bufferLeadSec : 0.18));
+    const headroom = Math.max(0.1, Number(o.minHeadroomSec != null ? o.minHeadroomSec : 0.4));
+    const target = livePos + lead;
+    if (dur > headroom) {
+      return Math.max(0, Math.min(dur - headroom, target));
+    }
+    return Math.max(0, target);
+  }
+
+  function evaluateShadowHandoffReadiness(opts) {
+    const o = opts || {};
+    if (o.seq !== o.activeSeq || !o.targetTrackKey || o.currentTrackKey !== o.targetTrackKey) {
+      return "aborted";
+    }
+    const elapsed = Math.max(0, (Number(o.nowMs) || 0) - (Number(o.startedAtMs) || 0));
+    const timeoutMs = Math.max(1000, Number(o.timeoutMs != null ? o.timeoutMs : 10000));
+    if (elapsed >= timeoutMs) return "timed_out";
+    if (Number(o.readyState || 0) >= 3 && Boolean(o.seekCompleted)) return "ready";
+    return "waiting";
+  }
+
+  function computeShadowCatchupAction(opts) {
+    const o = opts || {};
+    const livePos = Math.max(0, Number(o.deckAPosSec) || 0);
+    const target = Math.max(0, Number(o.targetSeekSec) || 0);
+    const slack = Math.max(0, Number(o.caughtUpSlackSec != null ? o.caughtUpSlackSec : 0.025));
+    const tol = Math.max(0.05, Number(o.driftToleranceSec != null ? o.driftToleranceSec : 0.25));
+    const retries = Number(o.retriesUsed) || 0;
+    const maxRetries = Number(o.maxRetries != null ? o.maxRetries : 1);
+    const dur = Number(o.durationSec) || 0;
+
+    if (livePos + slack < target) {
+      return { action: "wait_raf", deltaSec: Number((target - livePos).toFixed(3)) };
+    }
+    if (livePos - target > tol && retries < maxRetries) {
+      const nextSeekSec = computePredictiveSeekSec({
+        livePosSec: livePos,
+        durationSec: dur,
+        bufferLeadSec: 0.12,
+        minHeadroomSec: 0.35,
+      });
+      return { action: "resync", nextSeekSec };
+    }
+    return { action: "swap", deltaSec: Number((livePos - target).toFixed(3)) };
+  }
+
+  function planQualitySwitchStrategy(opts) {
+    const o = opts || {};
+    if (!o.hasTrack || o.isRadio || o.isSaved || o.showVideo) return "noop";
+    if (o.effPrev === o.effNext && !o.needsQualityReload) return "noop";
+    if (!o.wasPlaying) return "paused_defer";
+    if (o.isNative && o.npActive) return "native_seamless";
+    if (
+      !o.isNative &&
+      !o.npActive &&
+      !o.wasUsingAudio &&
+      o.effPrev !== "lossless" &&
+      o.effNext !== "lossless" &&
+      o.trackVideoId &&
+      o.ytPlayingId &&
+      String(o.ytPlayingId) === String(o.trackVideoId)
+    ) {
+      return "yt_bitrate_update";
+    }
+    if (!o.isNative && !o.npActive) {
+      if (o.effNext === "lossless" || o.wasUsingAudio) {
+        return "web_dual_deck_audio";
+      }
+      return "fallback_reload";
+    }
+    return "fallback_reload";
+  }
+
+  function pickPreferredStreamUrl(payload, opts) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    const o = opts && typeof opts === "object" ? opts : {};
+    const proxyUrl = String(p.url || "").trim();
+    const directUrl = String(p.directUrl || "").trim();
+    const apiBase = String(o.apiBase || "").trim();
+    const preferDirect = o.preferDirect !== false;
+    const isLossless = Boolean(p.lossless || p.qualityTier === "lossless" || /\.(?:flac|wav|alac|aiff)(?:\?|$)/i.test(directUrl || proxyUrl));
+    const isGooglevideo = /googlevideo\.com/i.test(directUrl);
+    const fullProxy = proxyUrl.startsWith("/") && apiBase ? `${apiBase}${proxyUrl}` : proxyUrl;
+    if (preferDirect && isLossless && /^https:\/\//i.test(directUrl) && !isGooglevideo) {
+      return { url: directUrl, fallbackUrl: fullProxy || directUrl, usingDirect: true, isLossless };
+    }
+    return {
+      url: fullProxy || directUrl,
+      fallbackUrl: fullProxy || directUrl,
+      usingDirect: false,
+      isLossless,
+    };
+  }
+
+  function planColdStartStrategy(opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    if (o.isOffline || o.isRadio || o.showVideo || o.isNative || o.useNativeAudioPipe) {
+      return "standard";
+    }
+    if (String(o.qualityTier || "").toLowerCase() !== "lossless") {
+      return "standard";
+    }
+    if (o.hasWarmLossless || (o.hasTrackStream && o.isLosslessStream)) {
+      return "direct_lossless";
+    }
+    if (o.hasVideoOrTitle) {
+      return "instant_m4a_with_shadow_lossless";
+    }
+    return "standard";
+  }
+
+  function isEligibleNextDeckPrebuffer(opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    if (o.isNative || o.showVideo || !o.isPlaying || !o.hasNextTrack || o.nextIsRadio) {
+      return false;
+    }
+    const nextUrl = String(o.nextStreamUrl || "").trim();
+    if (!nextUrl) return false;
+    if (nextUrl === String(o.alreadyPrebufferedUrl || "").trim()) return false;
+    return /^https?:\/\//i.test(nextUrl) || nextUrl.startsWith("/");
+  }
+
   const api = {
     parseTrackArtists,
     shouldMarqueeTrackTitle,
@@ -901,6 +1044,14 @@
     synthesizeSyncedLyricsCore,
     enrichSyncedLyricsWordTimings,
     getWordTimingProgressAt,
+    buildStreamCacheKeys,
+    computePredictiveSeekSec,
+    evaluateShadowHandoffReadiness,
+    computeShadowCatchupAction,
+    planQualitySwitchStrategy,
+    pickPreferredStreamUrl,
+    planColdStartStrategy,
+    isEligibleNextDeckPrebuffer,
   };
 
   root.MuchiCore = api;

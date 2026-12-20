@@ -225,7 +225,7 @@ export function createMuchiApp(options = {}) {
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
     res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
-    res.setHeader("Content-Security-Policy", "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.usercontent.goog; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https:; font-src 'self' data: https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; style-src-elem 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; script-src 'self' https://www.youtube.com https://www.gstatic.com; script-src-elem 'self' https://www.youtube.com https://www.gstatic.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; worker-src 'self' blob:; form-action 'self';");
+    res.setHeader("Content-Security-Policy", "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.usercontent.goog; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https: blob:; font-src 'self' data: https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; style-src-elem 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval' https://www.youtube.com https://www.gstatic.com; script-src-elem 'self' 'wasm-unsafe-eval' https://www.youtube.com https://www.gstatic.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; worker-src 'self' blob:; form-action 'self';");
     next();
   });
 
@@ -233,8 +233,36 @@ export function createMuchiApp(options = {}) {
   // fallback or a static-file route, even if a developer creates it locally.
   app.get(["/.muchi-cloud-db.json", "/muchi-cloud-db.json"], (_req, res) => res.sendStatus(404));
 
-  // Serve static assets from public/ directory
-  const publicDir = path.join(__dirname, "public");
+  const ffmpegVendorFiles = {
+    "/vendor/ffmpeg/ffmpeg.js": {
+      filePath: path.join(__dirname, "node_modules", "@ffmpeg", "ffmpeg", "dist", "umd", "ffmpeg.js"),
+      contentType: "application/javascript; charset=utf-8",
+    },
+    "/vendor/ffmpeg/814.ffmpeg.js": {
+      filePath: path.join(__dirname, "node_modules", "@ffmpeg", "ffmpeg", "dist", "umd", "814.ffmpeg.js"),
+      contentType: "application/javascript; charset=utf-8",
+    },
+    "/vendor/ffmpeg/ffmpeg-core.js": {
+      filePath: path.join(__dirname, "node_modules", "@ffmpeg", "core", "dist", "umd", "ffmpeg-core.js"),
+      contentType: "application/javascript; charset=utf-8",
+    },
+    "/vendor/ffmpeg/ffmpeg-core.wasm": {
+      filePath: path.join(__dirname, "node_modules", "@ffmpeg", "core", "dist", "umd", "ffmpeg-core.wasm"),
+      contentType: "application/wasm",
+    },
+  };
+  app.get(Object.keys(ffmpegVendorFiles), (req, res, next) => {
+    const entry = ffmpegVendorFiles[req.path];
+    if (!entry || !fs.existsSync(entry.filePath)) return next();
+    res.setHeader("Content-Type", entry.contentType);
+    res.setHeader("Cache-Control", "public, max-age=604800");
+    return res.sendFile(entry.filePath);
+  });
+
+  // Serve static assets from public/ directory (or Electron extraResources dir)
+  const publicDir = (options && typeof options.publicDir === "string" && options.publicDir.trim())
+    ? path.resolve(options.publicDir.trim())
+    : path.join(__dirname, "public");
   app.use(express.static(publicDir));
 
   app.get(["/privacy", "/privacy.html"], (req, res) => {
@@ -319,8 +347,8 @@ export function createMuchiApp(options = {}) {
   return { app, env };
 }
 
-export async function startMuchiServer({ port = PORT, host = HOST, userDataDir } = {}) {
-  const { app, env } = createMuchiApp({ userDataDir });
+export async function startMuchiServer({ port = PORT, host = HOST, userDataDir, publicDir } = {}) {
+  const { app, env } = createMuchiApp({ userDataDir, publicDir });
   return await new Promise((resolve, reject) => {
     const server = app.listen(port, host, () => {
       const addr = server.address();

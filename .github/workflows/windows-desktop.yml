@@ -37,6 +37,11 @@ jobs:
       - name: Install desktop packaging dependencies
         run: npm --prefix desktop install --no-audit --no-fund
 
+      - name: Bundle embedded desktop server and verify FFmpeg assets
+        run: |
+          npm --prefix desktop run bundle:server
+          node scripts/sync-ffmpeg.mjs --check
+
       - name: Build Windows NSIS installer (.exe)
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}

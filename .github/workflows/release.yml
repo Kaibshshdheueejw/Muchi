@@ -33,10 +33,16 @@ jobs:
           fi
       - name: Grant execute permission for gradlew
         run: chmod +x android/gradlew
-      - name: Install dependencies
-        run: npm ci
-      - name: Sync Capacitor (web → native)
-        run: npx cap sync android
+      - name: Install dependencies and run tests
+        run: |
+          npm ci
+          npm test
+      - name: Sync Capacitor and restore filtered native Android bundle
+        run: |
+          npx cap sync android
+          rm -rf android/app/src/main/assets/public/vendor/ffmpeg android/app/src/main/assets/public/ffmpeg-transcode.js
+          npm run native:sync
+          npm run native:check
       - name: Restore signing keystore from secrets
         id: keystore
         env:
@@ -97,8 +103,12 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      - name: Sync Capacitor (web → native)
-        run: npx cap sync ios
+      - name: Sync Capacitor and restore filtered native iOS bundle
+        run: |
+          npx cap sync ios
+          rm -rf ios/App/App/public/vendor/ffmpeg ios/App/App/public/ffmpeg-transcode.js
+          npm run native:sync
+          npm run native:check
       - name: Build archive (works without Apple credentials)
         working-directory: ios/App
         run: |

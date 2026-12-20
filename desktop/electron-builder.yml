@@ -9,19 +9,10 @@ directories:
 files:
   - main.cjs
   - preload.cjs
+  - discord-rpc.cjs
   - package.json
   - assets/**/*
-  - from: ../server.js
-    to: server.js
-  - from: ../src
-    to: src
-    filter:
-      - "**/*"
-  - from: ../public
-    to: public
-    filter:
-      - "**/*"
-      - "!assets/aistudio/**"
+  - build/server.cjs
   - "!**/.aistudio/**"
   - "!**/.playwright-cli/**"
   - "!**/.dev.vars*"
@@ -30,6 +21,12 @@ files:
   - "!**/ios/**"
   - "!**/native-shell/**"
   - "!**/dist/**"
+extraResources:
+  - from: ../public
+    to: public
+    filter:
+      - "**/*"
+      - "!assets/aistudio/**"
 win:
   icon: assets/icon.ico
   target:

@@ -2094,10 +2094,12 @@ test("Short & punctuated song titles ('Us.' by Gracie Abrams, '22') reject wrong
 
   // 3. Java & Swift on-device guards enforce word-set matching for short words & penalize 0-title hits
   const javaSrc = load("android/app/src/main/java/app/muchi/music/MuchiAudioService.java");
+  const ktExtractorSrc = load("android/app/src/main/java/app/muchi/music/MuchiNativeExtractor.kt");
   const swiftSrc = load("ios/App/App/MuchiAudioPlugin.swift");
   const provSrc = load("src/providers.js");
   const streamSrc = load("src/stream.js");
-  assert.ok(javaSrc.includes("if (w.length() <= 3 ? gotWords.contains(w)"), "Android isVideoMetadataAcceptableStatic must handle <=3 char title words");
+  assert.ok(javaSrc.includes("MuchiNativeExtractor.isMetadataAcceptable("), "Android isVideoMetadataAcceptableStatic must delegate to MuchiNativeExtractor.isMetadataAcceptable");
+  assert.ok(ktExtractorSrc.includes("if (if (w.length <= 3) gotWords.contains(w)"), "Android MuchiNativeExtractor.isMetadataAcceptable must handle <=3 char title words");
   assert.ok(swiftSrc.includes("w.count <= 3 ? gotWords.contains(w)"), "iOS isVideoMetadataAcceptable must handle <=3 char title words");
   assert.ok(provSrc.includes("titleMatches === 0 && words.length >= 2"), "src/providers.js must heavily penalize 0-title-word hits");
   assert.ok(streamSrc.includes("coreTitleWords"), "src/stream.js handleDownload must validate candidate title words");
@@ -2172,13 +2174,15 @@ test("Web-only volume UI revamp (#volMuteBtn, contained slider, desktop >=1024 v
   assert.ok(webCss.includes("html[data-theme=\"light\"]:not([data-native=\"1\"]) .player .extras .vol #volume"), "Web light theme must style #volume cleanly");
   assert.ok(webJs.includes("function syncVolumeUi(") && webJs.includes('$("volMuteBtn").addEventListener("click"'), "Web app.js must wire syncVolumeUi & #volMuteBtn mute toggle");
 
-  // Native disk-cache canonical song key + non-competing Cloudflare edge download (kept off Web player)
+  // Native disk-cache canonical song key + on-device progressive sibling caching (zero Cloudflare /api/download proxy)
   const javaSrc = load("android/app/src/main/java/app/muchi/music/MuchiAudioService.java");
   const swiftSrc = load("ios/App/App/MuchiAudioPlugin.swift");
   assert.ok(javaSrc.includes("private static String audioCacheCanonicalSongKey(String title, String artist)"));
-  assert.ok(javaSrc.includes("CLOUDFLARE_BACKEND_BASE + \"/api/download?allowPreview=0\""));
+  assert.ok(javaSrc.includes("boolean needsProgressiveSibling = MuchiNativeExtractor.isSabrUri(streamUrl)"));
+  assert.ok(!javaSrc.includes("CLOUDFLARE_BACKEND_BASE + \"/api/download?allowPreview=0\""));
   assert.ok(swiftSrc.includes("private static func audioCacheCanonicalSongKey(_ title: String, _ artist: String) -> String"));
-  assert.ok(swiftSrc.includes("cloudflareBackendBase)/api/download"));
+  assert.ok(swiftSrc.includes("let alt = resolveStreamForDownload("));
+  assert.ok(!swiftSrc.includes("cloudflareBackendBase)/api/download"));
 });
 
 test("release notification click opens song details metadata without opening artist profile or triggering popups", () => {
@@ -2312,6 +2316,14 @@ test("security headers are present without duplicates across Worker, Express, an
         assert.equal(res.headers.get("Content-Security-Policy"), "default-src 'none'; sandbox");
       }
     }
+    for (const jsAsset of ["/vendor/ffmpeg/ffmpeg.js", "/vendor/ffmpeg/814.ffmpeg.js", "/vendor/ffmpeg/ffmpeg-core.js"]) {
+      const assetRes = await fetch(`${base}${jsAsset}`);
+      assert.equal(assetRes.status, 200, `Express ${jsAsset} must return 200`);
+      assert.ok((assetRes.headers.get("Content-Type") || "").includes("javascript"), `Express ${jsAsset} must serve JS`);
+    }
+    const wasmRes = await fetch(`${base}/vendor/ffmpeg/ffmpeg-core.wasm`);
+    assert.equal(wasmRes.status, 200, "Express /vendor/ffmpeg/ffmpeg-core.wasm must return 200");
+    assert.equal(wasmRes.headers.get("Content-Type"), "application/wasm");
   });
 
   // 4. Upstream proxy path traversal / host smuggling payloads are rejected with 400
@@ -2330,7 +2342,10 @@ test("security headers are present without duplicates across Worker, Express, an
   assert.equal(badRadio.status, 400);
 
   // 5. License, Privacy Policy, and Terms of Service parity
-  assert.ok(load("LICENSE").includes("MUCHI REFERENCE LICENSE"));
+  assert.ok(load("LICENSE").includes("GNU GENERAL PUBLIC LICENSE"));
+  assert.ok(load("LICENSE").includes("Version 3, 29 June 2007"));
+  assert.ok(load("LICENSE").includes("TRADEMARK_AND_BRANDING.md"));
+  assert.ok(load("TRADEMARK_AND_BRANDING.md").includes("Marcusaurencio@gmail.com"));
   const { PRIVACY_HTML, TERMS_HTML } = await import("../src/legal.js");
   assert.equal(load("public/privacy.html").trim(), PRIVACY_HTML.trim());
   assert.equal(load("public/terms.html").trim(), TERMS_HTML.trim());
@@ -2395,23 +2410,23 @@ test("1.10.4: legal GitHub support links, strict CSP, version sync, and Web/Nati
     assert.equal(/\bonerror\s*=\s*"/i.test(js), false, `${jsRel} templates must use data-err instead of inline onerror=`);
   }
 
-  // Version 1.10.4 & What's New parity
+  // Version 1.10.5 & What's New parity
   const pkg = JSON.parse(load("package.json"));
   const lock = JSON.parse(load("package-lock.json"));
   const gradle = load("android/app/build.gradle");
   const pbxproj = load("ios/App/App.xcodeproj/project.pbxproj");
-  assert.equal(pkg.version, "1.10.4");
-  assert.equal(lock.version, "1.10.4");
-  assert.equal(lock.packages[""].version, "1.10.4");
-  assert.ok(/versionCode\s+57\b/.test(gradle), "Android versionCode must be 57");
-  assert.ok(/versionName\s+"1\.10\.4"/.test(gradle), "Android versionName must be 1.10.4");
-  assert.equal((pbxproj.match(/CURRENT_PROJECT_VERSION = 50;/g) || []).length, 2, "iOS CURRENT_PROJECT_VERSION must be 50 in Debug and Release");
-  assert.equal((pbxproj.match(/MARKETING_VERSION = 1\.10\.4;/g) || []).length, 2, "iOS MARKETING_VERSION must be 1.10.4 in Debug and Release");
+  assert.equal(pkg.version, "1.10.5");
+  assert.equal(lock.version, "1.10.5");
+  assert.equal(lock.packages[""].version, "1.10.5");
+  assert.ok(/versionCode\s+58\b/.test(gradle), "Android versionCode must be 58");
+  assert.ok(/versionName\s+"1\.10\.5"/.test(gradle), "Android versionName must be 1.10.5");
+  assert.equal((pbxproj.match(/CURRENT_PROJECT_VERSION = 51;/g) || []).length, 2, "iOS CURRENT_PROJECT_VERSION must be 51 in Debug and Release");
+  assert.equal((pbxproj.match(/MARKETING_VERSION = 1\.10\.5;/g) || []).length, 2, "iOS MARKETING_VERSION must be 1.10.5 in Debug and Release");
 
   for (const jsRel of rendererPaths) {
     const js = load(jsRel);
-    assert.ok(js.includes('const APP_VERSION = "1.10.4";'), `${jsRel} must define APP_VERSION 1.10.4`);
-    assert.ok(/const WHATS_NEW = \[\s*\{\s*ver:\s*"1\.10\.4"/.test(js), `${jsRel} must list 1.10.4 first in WHATS_NEW`);
+    assert.ok(js.includes('const APP_VERSION = "1.10.5";'), `${jsRel} must define APP_VERSION 1.10.5`);
+    assert.ok(/const WHATS_NEW = \[\s*\{\s*ver:\s*"1\.10\.5"/.test(js), `${jsRel} must list 1.10.5 first in WHATS_NEW`);
     const openWn = between(js, "function openWhatsNew()", "function legalDocumentBody");
     assert.ok(openWn.includes("if (!modal || !card) return;"), `${jsRel} openWhatsNew must guard missing DOM nodes`);
     assert.ok(openWn.includes("if (cancelBtn)"), `${jsRel} openWhatsNew must guard cancelBtn`);
@@ -3459,14 +3474,15 @@ test("Word-level timing lyrics parse ELRC tags, compute natural interpolation, d
       assert.equal(sandbox.lyricsStateInfo(exactObj).label, "Word-synced", "Web label upgrades to Word-synced only for exact ELRC");
     }
 
-    // 2c. lyricsBodyHTML outputs .ly-word spans with data-wt ONLY on exactWords rows
+    // 2c. lyricsBodyHTML outputs .is-word-timed / .ly-word spans ONLY on genuine exactWords rows (no fake interpolated karaoke sweep)
     state.lyrics = lineSyncedObj;
     const htmlInterp = sandbox.lyricsBodyHTML();
-    assert.ok(htmlInterp.includes('class="ly-line is-word-timed on"'), `${path}: renders is-word-timed class`);
-    assert.ok(htmlInterp.includes('<span class="ly-word" data-wi="0">First</span>'), `${path}: interpolated row omits data-wt seek attribute`);
+    assert.ok(!htmlInterp.includes("is-word-timed"), `${path}: interpolated LINE row omits fake is-word-timed class`);
+    assert.ok(!htmlInterp.includes('<span class="ly-word"'), `${path}: interpolated LINE row omits fake .ly-word spans`);
 
     state.lyrics = sandbox.ensureLyricsWordTimings({ ...parsedElrc, _synthesized: false, _status: "ready", _source: "network" });
     const htmlExact = sandbox.lyricsBodyHTML();
+    assert.ok(htmlExact.includes('class="ly-line is-word-timed on"'), `${path}: exact ELRC row renders is-word-timed class`);
     assert.ok(htmlExact.includes('data-wi="1" data-wt="2">world</span>'), `${path}: exact ELRC row exposes data-wt word seek timestamp`);
 
     // 2d. Synthesized lyrics never receive word spans

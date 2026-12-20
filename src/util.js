@@ -41,6 +41,7 @@ function isAllowedOrigin(origin, reqOrOrigin, env) {
   if (!origin) return false;
   const configured = configuredCorsOrigins(env);
   if (configured.has(origin) || DEFAULT_CORS_ORIGINS.has(origin)) return true;
+  if (/^http:\/\/127\.0\.0\.1(?::\d{1,5})?$/.test(origin)) return true;
 
   // Same-origin requests do not need CORS, but allowing their exact origin is
   // useful for credentialed POSTs from the Web shell and the live preview.
@@ -59,15 +60,16 @@ export function securityHeaders(_reqOrOrigin) {
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
-    "Content-Security-Policy": "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.usercontent.goog; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https:; font-src 'self' data: https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; style-src-elem 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; script-src 'self' https://www.youtube.com https://www.gstatic.com; script-src-elem 'self' https://www.youtube.com https://www.gstatic.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; worker-src 'self' blob:; form-action 'self';",
+    "Content-Security-Policy": "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com https://*.usercontent.goog; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https: blob:; font-src 'self' data: https://fonts.gstatic.com; style-src 'self' https://fonts.googleapis.com; style-src-elem 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval' https://www.youtube.com https://www.gstatic.com; script-src-elem 'self' 'wasm-unsafe-eval' https://www.youtube.com https://www.gstatic.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; worker-src 'self' blob:; form-action 'self';",
   };
 }
 
 export function corsOnlyHeaders(reqOrOrigin, env) {
   const origin = requestOrigin(reqOrOrigin);
   const headers = {
-    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Admin-Key, X-Hub-Signature-256, X-Webhook-Signature, X-Webhook-Timestamp",
+    "Access-Control-Allow-Methods": "GET,POST,HEAD,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, Range, If-Range, X-Admin-Key, X-Hub-Signature-256, X-Webhook-Signature, X-Webhook-Timestamp",
+    "Access-Control-Expose-Headers": "Content-Disposition, Content-Length, Content-Range, Accept-Ranges",
   };
   if (origin) {
     headers["Vary"] = "Origin";
@@ -232,11 +234,20 @@ export async function kvCached(env, key, ttlMs, fn) {
 // ── fetchJSON (server.js:271) — Chrome UA, 14 s default timeout ──
 export async function fetchJSON(url, opts = {}, timeoutMs = 14000) {
   const ctrl = new AbortController();
+  const extSignal = opts && opts.signal;
+  const onExtAbort = () => ctrl.abort();
+  if (extSignal) {
+    if (extSignal.aborted) {
+      ctrl.abort();
+    } else if (typeof extSignal.addEventListener === "function") {
+      extSignal.addEventListener("abort", onExtAbort, { once: true });
+    }
+  }
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
+    const fetchOpts = { ...opts, signal: ctrl.signal };
     const res = await fetch(url, {
-      ...opts,
-      signal: ctrl.signal,
+      ...fetchOpts,
       headers: {
         Accept: "application/json",
         "User-Agent":
@@ -251,6 +262,9 @@ export async function fetchJSON(url, opts = {}, timeoutMs = 14000) {
     return await res.json();
   } finally {
     clearTimeout(t);
+    if (extSignal && typeof extSignal.removeEventListener === "function") {
+      try { extSignal.removeEventListener("abort", onExtAbort); } catch {}
+    }
   }
 }
 

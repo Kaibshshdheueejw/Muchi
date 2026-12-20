@@ -75,7 +75,7 @@
       normalize: false,
       speed: 1,
       spatial: "phone",
-      quality: "high",
+      quality: "high_m4a",
       appearance: "system",
       theme: "dark",
       crossfade: 0,
@@ -90,6 +90,9 @@
       // force the in-app video player instead.
       ytAudio: null,
       codec: "auto",
+      dlFormat: "auto",
+      dlEmbedMeta: true,
+      dlIncludeLyrics: true,
       notifyFollows: true,
       github: "",
       username: "",
@@ -146,7 +149,7 @@
     state.prefs.theme = "dark";
   }
   if (!state.prefs.appearance) state.prefs.appearance = "system";
-  const APP_VERSION = "1.10.4";
+  const APP_VERSION = "1.10.5";
 
   const COUNTRIES = [
     ["IN", "India"], ["US", "United States"], ["GB", "United Kingdom"], ["CA", "Canada"],
@@ -284,9 +287,11 @@
     savePrefs();
   }
   if (!state.prefs.hqV) {
-    state.prefs.quality = "high";
+    state.prefs.quality = "high_m4a";
     state.prefs.hqV = 1;
     savePrefs();
+  } else if (typeof normalizeListeningQuality === "function") {
+    state.prefs.quality = normalizeListeningQuality(state.prefs.quality || "high_m4a");
   }
 
   const THEMES = [
@@ -320,7 +325,7 @@
   ];
 
   const APP_ICONS = [
-    { id: "default", title: "Classic Muchi", category: "classic", bg: "#081612", discA: "#baffe6", discB: "#12c48c", ink: "#06241c", accent: "#34d399", desc: "Original mint emerald signature" },
+    { id: "default", title: "Classic Muchi", category: "classic", bg: "#101514", discA: "#e5fdf5", discB: "#7dd3bb", ink: "#090e0d", accent: "#7dd3bb", desc: "Moonlit cat & crescent signature" },
     { id: "anime_cyber", title: "Cyber Anime", category: "anime", bg: "#0d0221", discA: "#ff007f", discB: "#00f0ff", ink: "#0f051d", accent: "#ff007f", desc: "Cyberpunk Tokyo neon glow" },
     { id: "anime_kawaii", title: "Kawaii Mochi", category: "anime", bg: "#2a1526", discA: "#ffcbf2", discB: "#f72585", ink: "#ffffff", accent: "#ff70a6", desc: "Pastel strawberry sparkle" },
     { id: "anime_mecha", title: "Mecha Unit-01", category: "anime", bg: "#120826", discA: "#7000ff", discB: "#39ff14", ink: "#0a0314", accent: "#39ff14", desc: "Purple armor with bio-green" },
@@ -548,7 +553,7 @@
 
   function getAppIconDataUri(iconId) {
     const rawId = normalizeAppIconId(iconId);
-    if (rawId === "default") return "/logo.png?v=53";
+    if (rawId === "default") return "/logo.png?v=54";
     const svg = getAppIconSvg(rawId, 128);
     return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
   }
@@ -749,11 +754,31 @@
         break;
       case "default":
       default:
-        fxMarkup = `
-          <div class="fx-classic-ring"></div>
-          <div class="fx-classic-ring" style="animation-delay:180ms"></div>
+        return `
+          <div class="muchi-boot-stage" role="status" aria-label="Loading Muchi">
+            <div class="muchi-boot-orbit" aria-hidden="true">
+              <div class="muchi-boot-halo"></div>
+              <svg class="muchi-boot-emblem" viewBox="0 0 256 256" focusable="false">
+                <defs>
+                  <linearGradient id="muchiBootMarkGrad" x1="32" y1="22" x2="227" y2="234" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#e5fdf5"/>
+                    <stop offset="52%" stop-color="#7dd3bb"/>
+                    <stop offset="100%" stop-color="#9cc6e3"/>
+                  </linearGradient>
+                </defs>
+                <g class="muchi-boot-cradle">
+                  <path class="muchi-boot-moon" fill="url(#muchiBootMarkGrad)" d="M 178.98 30.24 A 106 106 0 1 0 226.85 185.81 A 91 91 0 1 1 178.98 30.24 Z"/>
+                  <g class="muchi-boot-cat">
+                    <path class="muchi-boot-tail" fill="none" stroke="url(#muchiBootMarkGrad)" stroke-width="11.5" stroke-linecap="round" d="M 154 205 L 159 205 C 199 203 209 175 200 153 C 195 141 182 143 184 152"/>
+                    <path class="muchi-boot-cat-body" fill="url(#muchiBootMarkGrad)" d="M 116 153 Q 134.5 147 153 153 C 166 170 170 192 164 214 L 106 214 C 101 192 105 170 116 153 Z"/>
+                    <path class="muchi-boot-cat-head" fill="url(#muchiBootMarkGrad)" d="M 114 91 L 123 111 Q 133 109 143 111 L 152 91 L 155 118 C 162 129 162 143 153 153 Q 134.5 159 116 153 C 107 143 107 129 112 118 Z"/>
+                  </g>
+                </g>
+                <path class="muchi-boot-heart" fill="url(#muchiBootMarkGrad)" d="M 196 118 C 196 118 172 104 172 88 C 172 78 180 71 188 71 C 192 71 195 74 196 77 C 197 74 200 71 204 71 C 212 71 220 78 220 88 C 220 104 196 118 196 118 Z"/>
+              </svg>
+            </div>
+          </div>
         `;
-        break;
     }
 
     return `
@@ -787,7 +812,9 @@
     if (_splashTimeout) clearTimeout(_splashTimeout);
     if (_splashFadeTimeout) clearTimeout(_splashFadeTimeout);
 
-    splash.style.background = icon.bg || "#081612";
+    const isDefaultBoot = icon.id === "default";
+    splash.classList.toggle("is-moonlit-boot", isDefaultBoot);
+    splash.style.background = isDefaultBoot ? "" : (icon.bg || "#101514");
     splash.innerHTML = getOpeningAnimationHtml(icon);
     splash.classList.remove("fade-out");
     splash.removeAttribute("hidden");
@@ -1333,6 +1360,9 @@
     state.pinnedPlaylists = asArray(load("aura.pinnedPlaylists", []));
     const storedPrefs = load("aura.prefs", null);
     if (storedPrefs && typeof storedPrefs === "object") Object.assign(state.prefs, storedPrefs);
+    if (typeof normalizeListeningQuality === "function") {
+      state.prefs.quality = normalizeListeningQuality(state.prefs.quality || "high_m4a");
+    }
     state.prefs.libLayout = state.prefs.libLayout || "list";
     state.prefs.libSort = state.prefs.libSort || "recents";
     for (const k of LIBRARY_KEYS) {
@@ -1708,11 +1738,6 @@
     save("aura.playlistsLocalAt", Date.now());
     scheduleUserLibraryPush(opts || { replacePlaylists: true });
     return true;
-  }
-  if (!state.prefs.hqV) {
-    state.prefs.quality = "high";
-    state.prefs.hqV = 1;
-    savePrefs();
   }
 
   function showEl(el, on) {
@@ -3924,29 +3949,30 @@
     return String(s || "track").replace(/[\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "track";
   }
   function extFromMime(t) {
+    const reqFmt = String((t && (t._dlTargetFormat || t.streamFormat)) || "").toLowerCase();
+    if (reqFmt === "flac") return "flac";
+    if (reqFmt === "wav") return "wav";
+    if (reqFmt === "alac" || reqFmt === "m4a" || reqFmt === "aac") return "m4a";
+    if (reqFmt === "mp3") return "mp3";
+    if (reqFmt === "opus") return "opus";
     const src = String((t && t.streamMime) || "").toLowerCase();
     const u = String((t && t.streamUrl) || "");
-    if (/mp3|mpeg/.test(src) || /\.mp3($|\?)/.test(u)) return "mp3";
-    if (/flac/.test(src) || /\.flac($|\?)/.test(u)) return "flac";
-    if (/m4a|mp4|aac|audio\/mp4/.test(src) || /\.m4a($|\?)/.test(u)) return "m4a";
-    // Use the resolved container's own hint when available (e.g. a Piped
-    // m4a stream resolves with a bare "audio/mp4"), otherwise fall back to
-    // opus/webm which is what an unresolved/unknown YouTube stream really is.
-    if (/opus|webm|ogg|vorbis/.test(src)) return "webm";
+    if (/flac/.test(src) || /\.flac($|\?)/i.test(u)) return "flac";
+    if (/wav|wave/.test(src) || /\.wav($|\?)/i.test(u)) return "wav";
+    if (/mp3|mpeg/.test(src) || /\.mp3($|\?)/i.test(u)) return "mp3";
+    if (/m4a|mp4|aac|alac|audio\/mp4/.test(src) || /\.m4a($|\?)/i.test(u)) return "m4a";
+    if (/ogg/.test(src)) return "opus";
+    if (/opus|webm|vorbis/.test(src)) return "webm";
     if (/mp4|m4a/.test(src)) return "m4a";
     return "webm";
   }
-  // Map an HTTP Content-Type to the RIGHT extension, so the saved filename and
-  // the File System Access API accept-list agree with the actual bytes (the
-  // native plugin does the same via extensionFor(realMime)). Without this the
-  // client guessed ".webm" from an unresolved stream while the server returned
-  // audio/mp4 — the mismatch made showSaveFilePicker throw and downloads show
-  // an ugly ".webm" name. Mirrors server extFor().
   function extFromContentType(ctype) {
     const m = String(ctype || "").toLowerCase();
-    if (/webm|ogg|opus|vorbis/.test(m)) return "webm";
-    if (/mpeg|mp3/.test(m)) return "mp3";
     if (/flac/.test(m)) return "flac";
+    if (/wav|wave/.test(m)) return "wav";
+    if (/ogg|opus/.test(m) && !/webm/.test(m)) return "opus";
+    if (/webm|vorbis/.test(m)) return "webm";
+    if (/mpeg|mp3/.test(m)) return "mp3";
     return "m4a";
   }
   function slimTrack(t) {
@@ -3955,7 +3981,19 @@
     if (t.videoId) s.videoId = t.videoId;
     if (t.trackId) s.trackId = t.trackId;
     if (t.album) s.album = t.album;
+    if (t.albumArtist) s.albumArtist = t.albumArtist;
     if (t.genre) s.genre = t.genre;
+    if (t.isrc) s.isrc = t.isrc;
+    if (t.trackNumber) s.trackNumber = t.trackNumber;
+    if (t.trackTotal) s.trackTotal = t.trackTotal;
+    if (t.discNumber) s.discNumber = t.discNumber;
+    if (t.discTotal) s.discTotal = t.discTotal;
+    if (t.year) s.year = t.year;
+    if (t.releaseDate) s.releaseDate = t.releaseDate;
+    if (t.qualityTier) s.qualityTier = t.qualityTier;
+    if (t.streamFormat) s.streamFormat = t.streamFormat;
+    if (t.streamBitrate) s.streamBitrate = t.streamBitrate;
+    if (t.lossless) s.lossless = Boolean(t.lossless);
     if (t.artwork) s.artwork = t.artwork;
     if (t.lyrics) s.lyrics = t.lyrics;
     if (Array.isArray(t.synced) && t.synced.length) s.synced = t.synced;
@@ -3971,15 +4009,56 @@
     return false;
   }
 
+  const DOWNLOAD_FORMAT_OPTIONS = [
+    { id: "auto", label: "Best / Source", shortLabel: "Best", ext: "auto", desc: "Keep genuine FLAC or native M4A/MP3 stream", icon: "auto_awesome", qualityTier: "auto" },
+    { id: "flac", label: "FLAC", shortLabel: "FLAC", ext: "flac", desc: "Lossless compressed audio · full tags & art", icon: "hd", qualityTier: "lossless" },
+    { id: "wav", label: "WAV", shortLabel: "WAV", ext: "wav", desc: "Uncompressed PCM 16-bit studio audio", icon: "graphic_eq", qualityTier: "lossless" },
+    { id: "alac", label: "ALAC", shortLabel: "ALAC", ext: "m4a", desc: "Apple Lossless in M4A container", icon: "album", qualityTier: "lossless" },
+    { id: "m4a", label: "M4A", shortLabel: "M4A", ext: "m4a", desc: "AAC 256 kbps · universal high efficiency", icon: "high_quality", qualityTier: "high_m4a" },
+    { id: "mp3", label: "MP3", shortLabel: "MP3", ext: "mp3", desc: "320 kbps CBR · universal compatibility", icon: "music_note", qualityTier: "standard" },
+    { id: "opus", label: "OPUS", shortLabel: "OPUS", ext: "opus", desc: "160 kbps VBR · compact & crisp", icon: "data_saver_on", qualityTier: "data_saver" },
+  ];
+  function normalizeDownloadFormat(raw) {
+    const f = String(raw || "").trim().toLowerCase();
+    return DOWNLOAD_FORMAT_OPTIONS.some((x) => x.id === f) ? f : "auto";
+  }
+  function downloadFormatOption(raw) {
+    const id = normalizeDownloadFormat(raw);
+    return DOWNLOAD_FORMAT_OPTIONS.find((x) => x.id === id) || DOWNLOAD_FORMAT_OPTIONS[0];
+  }
+  function downloadQualityForFormat(targetFormat) {
+    const id = normalizeDownloadFormat(targetFormat);
+    if (id === "flac" || id === "wav" || id === "alac") return "lossless";
+    if (id === "m4a") return "high_m4a";
+    if (id === "mp3") return "standard";
+    if (id === "opus") return "data_saver";
+    return typeof effectiveQualityForApi === "function" ? effectiveQualityForApi() : "high_m4a";
+  }
+  const _dlReqOptsMap = new WeakMap();
+  const dlAbortControllers = new Map();
+
   async function ensureStreamForDownload(t) {
     if (!t) return t;
+    const reqOpts = _dlReqOptsMap.get(t) || {};
+    const dlQuality = String(reqOpts.qualityTier || t._dlQualityTier || downloadQualityForFormat(state.prefs.dlFormat || "auto") || "high_m4a");
     const out = { ...t };
+    if (reqOpts.targetFormat) out._dlTargetFormat = reqOpts.targetFormat;
+    out._dlQualityTier = dlQuality;
     if (isPreviewOrPlaceholderStream(out.streamUrl, out)) {
       if (!out.videoId && /^yt:([a-zA-Z0-9_-]{6,20})$/i.test(String(out.streamUrl || "").trim())) {
         out.videoId = String(out.streamUrl).trim().slice(3);
       }
       out.streamUrl = "";
       out._isPreviewStream = false;
+    }
+    const cachedTier = String(out.qualityTier || "").toLowerCase();
+    const needsHigherTier = (dlQuality === "lossless" && !out.lossless && !/flac|wav/i.test(String(out.streamMime || "")))
+      || (dlQuality === "high_m4a" && cachedTier === "data_saver");
+    if (out._fastStartActive || needsHigherTier) {
+      out.streamUrl = "";
+      out.lossless = false;
+      delete out._fastStartActive;
+      delete out._fastStartM4aUrl;
     }
     // Audius: resolve active stream url if missing or unverified
     if (out.source === "audius" && out.trackId) {
@@ -4003,20 +4082,26 @@
     if (out.streamUrl && !isPreviewOrPlaceholderStream(out.streamUrl, out)) return out;
     // YouTube: on Web, resolve via /api/yt/stream with allowPreview=0.
     // On Native (Android/iOS), MuchiDownloadPlugin resolves directly on-device via residential IP.
-    if (out.videoId && !IS_NATIVE) {
+    if ((out.videoId || (dlQuality === "lossless" && (out.isrc || out.title))) && !IS_NATIVE) {
       try {
         const cands = Array.isArray(out._ytCandidates) && out._ytCandidates.length
           ? `&candidates=${encodeURIComponent(out._ytCandidates.slice(0, 5).join(","))}`
           : "";
         const isrcParam = (out && out.isrc) ? `&isrc=${encodeURIComponent(out.isrc)}` : "";
+        const qParam = dlQuality ? `&quality=${encodeURIComponent(dlQuality)}` : "";
+        const durParam = out.duration ? `&dur=${encodeURIComponent(Math.round(Number(out.duration) || 0))}` : "";
         const d = await api(
-          `/api/yt/stream?v=${encodeURIComponent(out.videoId)}&title=${encodeURIComponent(out.title || "")}&artist=${encodeURIComponent(out.artist || "")}${isrcParam}${cands}&allowPreview=0`,
+          `/api/yt/stream?v=${encodeURIComponent(out.videoId || "")}&title=${encodeURIComponent(out.title || "")}&artist=${encodeURIComponent(out.artist || "")}${isrcParam}${cands}${durParam}${qParam}&allowPreview=0`,
           20000
         );
         if (d && d.url && !d.isPreview && !isPreviewOrPlaceholderStream(d.url, out)) {
           out.streamUrl = d.url;
           if (d.videoId) out.videoId = d.videoId;
           if (d.mimeType) out.streamMime = d.mimeType;
+          if (d.qualityTier) out.qualityTier = d.qualityTier;
+          if (d.format) out.streamFormat = d.format;
+          if (d.bitrate) out.streamBitrate = Number(d.bitrate) || out.streamBitrate;
+          if (d.lossless != null) out.lossless = Boolean(d.lossless);
           if (d.duration) out.duration = Number(d.duration) || out.duration;
         }
       } catch { /* fall through — downloadFilePath will try the proxy path */ }
@@ -4051,30 +4136,34 @@
         }
       } catch {}
     }
-    const nm = encodeURIComponent(t.title || "track");
+    const nm = encodeURIComponent((t && t.title) || "track");
     const titleParam = t && t.title ? `&title=${encodeURIComponent(t.title)}` : "";
     const artistParam = t && t.artist ? `&artist=${encodeURIComponent(t.artist)}` : "";
+    const isrcParam = t && t.isrc ? `&isrc=${encodeURIComponent(t.isrc)}` : "";
+    const durParam = t && t.duration ? `&dur=${encodeURIComponent(Math.round(Number(t.duration) || 0))}` : "";
+    const dlQuality = (t && t._dlQualityTier) || downloadQualityForFormat(state.prefs.dlFormat || "auto");
+    const qParam = dlQuality ? `&quality=${encodeURIComponent(dlQuality)}` : "";
     const candParam = t && Array.isArray(t._ytCandidates) && t._ytCandidates.length
       ? `&candidates=${encodeURIComponent(t._ytCandidates.slice(0, 5).join(","))}`
       : "";
     if (t && t.videoId) {
-      return `${API_BASE}/api/download?videoId=${encodeURIComponent(t.videoId)}&name=${nm}${titleParam}${artistParam}${candParam}${sid ? `&streamUrl=${encodeURIComponent(sid)}` : ""}&mime=${encodeURIComponent(t.streamMime || "audio/mp4")}`;
+      return `${API_BASE}/api/download?videoId=${encodeURIComponent(t.videoId)}&name=${nm}${titleParam}${artistParam}${isrcParam}${durParam}${qParam}${candParam}${sid ? `&streamUrl=${encodeURIComponent(sid)}` : ""}&mime=${encodeURIComponent(t.streamMime || "audio/mp4")}`;
     }
     if (t && t.source === "audius" && t.trackId) {
-      return `${API_BASE}/api/download?trackId=${encodeURIComponent(t.trackId)}&name=${nm}${titleParam}${artistParam}${sid ? `&streamUrl=${encodeURIComponent(sid)}` : ""}&mime=audio%2Fmpeg`;
+      return `${API_BASE}/api/download?trackId=${encodeURIComponent(t.trackId)}&name=${nm}${titleParam}${artistParam}${isrcParam}${qParam}${sid ? `&streamUrl=${encodeURIComponent(sid)}` : ""}&mime=audio%2Fmpeg`;
     }
     if (t && (t.source === "apple" || t.source === "itunes" || t.source === "deezer")) {
-      return `${API_BASE}/api/download?query=${encodeURIComponent(t.playQuery || `${t.title} ${t.artist}`)}&name=${nm}${titleParam}${artistParam}${candParam}`;
+      return `${API_BASE}/api/download?query=${encodeURIComponent(t.playQuery || `${t.title} ${t.artist}`)}&name=${nm}${titleParam}${artistParam}${isrcParam}${durParam}${qParam}${candParam}`;
     }
     if (sid) {
       let resolvedSid = sid;
       if (resolvedSid.startsWith("/")) {
         resolvedSid = API_BASE ? `${API_BASE}${resolvedSid}` : resolvedSid;
       }
-      return `${API_BASE}/api/download?streamUrl=${encodeURIComponent(resolvedSid)}&name=${nm}${titleParam}${artistParam}${candParam}&mime=${encodeURIComponent(t.streamMime || "audio/mp4")}`;
+      return `${API_BASE}/api/download?streamUrl=${encodeURIComponent(resolvedSid)}&name=${nm}${titleParam}${artistParam}${isrcParam}${durParam}${qParam}${candParam}&mime=${encodeURIComponent(t.streamMime || "audio/mp4")}`;
     }
     if (t && (t.title || t.artist)) {
-      return `${API_BASE}/api/download?query=${encodeURIComponent(`${t.title || ""} ${t.artist || ""}`.trim())}&name=${nm}${titleParam}${artistParam}${candParam}`;
+      return `${API_BASE}/api/download?query=${encodeURIComponent(`${t.title || ""} ${t.artist || ""}`.trim())}&name=${nm}${titleParam}${artistParam}${isrcParam}${durParam}${qParam}${candParam}`;
     }
     return "";
   }
@@ -4116,6 +4205,188 @@
     return n + " B";
   }
   function dlProgressKey(id) { return `dlProgress:${id}`; }
+  const DOWNLOAD_ACTIVE_STATUSES = new Set(["preparing", "resolving", "downloading", "saving"]);
+  const DOWNLOAD_BUSY_STATUSES = new Set(["preparing", "resolving", "downloading", "saving", "converting"]);
+  function isDownloadBusyStatus(st) {
+    return DOWNLOAD_BUSY_STATUSES.has(st);
+  }
+  function canDownloadTrack(t) {
+    return Boolean(t && (t.trackId || t.videoId || t.source === "apple" || t.source === "itunes" || t.source === "deezer"));
+  }
+  function downloadJobMatchesTrack(job, t) {
+    if (!job || !t) return false;
+    if (job.id && (job.id === t.id || job.id === trackKey(t) || job.id === t.videoId || job.id === t.trackId)) return true;
+    return Boolean(job.track && isSameSongClient(job.track, t));
+  }
+  function downloadJobForTrack(t) {
+    if (!t) return null;
+    const jobs = state.dlQueue || [];
+    return jobs.find((job) => isDownloadBusyStatus(job.status) && downloadJobMatchesTrack(job, t))
+      || jobs.find((job) => downloadJobMatchesTrack(job, t))
+      || null;
+  }
+  function downloadJobLabel(job) {
+    const pct = Math.min(100, Math.round((Number(job && job.progress) || 0) * 100));
+    if (!job) return "";
+    if (job.status === "preparing") return "Preparing…";
+    if (job.status === "resolving") return "Finding audio…";
+    if (job.status === "downloading") return `${pct}%`;
+    if (job.status === "converting") return pct > 0 ? `Converting ${pct}%` : "Converting…";
+    if (job.status === "saving") return "Saving…";
+    if (job.status === "done") return "Saved";
+    if (job.status === "error") return job.error ? `Failed: ${job.error}` : "Failed · Retry";
+    if (job.status === "cancelled") return "Cancelled · Retry";
+    return job.status || "";
+  }
+  function nativeDownloadButtonState(t) {
+    const job = downloadJobForTrack(t);
+    const pct = Math.min(100, Math.round((Number(job && job.progress) || 0) * 100));
+    if (job && isDownloadBusyStatus(job.status)) {
+      const phase = (job.status === "downloading" || job.status === "converting" || job.status === "saving") ? job.status : "preparing";
+      const targetTag = job.targetFormat ? String(job.targetFormat).toUpperCase() : "audio";
+      const label = job.status === "downloading" ? `Downloading ${pct}%`
+        : job.status === "converting" ? (pct > 0 ? `Converting ${pct}%` : `Converting to ${targetTag}…`)
+          : job.status === "saving" ? "Saving offline…"
+            : job.status === "resolving" ? "Finding audio…" : "Preparing download…";
+      return {
+        state: phase,
+        percent: pct,
+        icon: job.status === "saving" ? "save" : job.status === "converting" ? "audio_file" : job.status === "downloading" ? "downloading" : "sync",
+        label,
+        title: label,
+        can: canDownloadTrack(t),
+        job,
+      };
+    }
+    if (isSaved(t) || (job && job.status === "done")) {
+      return {
+        state: "saved", percent: 100, icon: "download_done", label: "Saved offline",
+        title: "Saved offline", can: canDownloadTrack(t), job,
+      };
+    }
+    if (job && job.status === "error") {
+      return {
+        state: "error", percent: pct, icon: "refresh", label: "Download failed · Retry",
+        title: "Download failed — tap to retry", can: canDownloadTrack(t), job,
+      };
+    }
+    if (job && job.status === "cancelled") {
+      return {
+        state: "cancelled", percent: pct, icon: "refresh", label: "Download cancelled · Retry",
+        title: "Download cancelled — tap to retry", can: canDownloadTrack(t), job,
+      };
+    }
+    const can = canDownloadTrack(t);
+    return {
+      state: "idle", percent: 0, icon: "download", label: can ? "Save offline" : "This track can't be saved",
+      title: !t ? "Save offline" : can ? "Save offline" : "This track can't be saved", can,
+      job: null,
+    };
+  }
+  function syncNativeDownloadButton(el, t) {
+    if (!el) return;
+    const info = nativeDownloadButtonState(t);
+    el.classList.add("download-action");
+    el.dataset.downloadState = info.state;
+    el.dataset.downloadLabel = info.label;
+    el.style.setProperty("--download-progress", `${info.percent}%`);
+    el.classList.toggle("on", info.state === "saved");
+    el.classList.toggle("dim", !info.can);
+    el.setAttribute("aria-label", info.title);
+    el.setAttribute("aria-busy", isDownloadBusyStatus(info.state) ? "true" : "false");
+    el.title = info.title;
+    const ico = el.querySelector(".material-symbols-outlined");
+    if (ico) ico.textContent = info.icon;
+    if (el.id === "npoDownload") {
+      const strong = el.querySelector(".np-option-meta strong");
+      const detail = el.querySelector(".np-option-meta span");
+      if (strong) strong.textContent = info.label;
+      if (detail) {
+        const fmtOpt = downloadFormatOption((info.job && info.job.targetFormat) || state.prefs.dlFormat || "auto");
+        detail.textContent = info.state === "saved"
+          ? "Available on this device without internet"
+          : info.state === "idle"
+            ? `Format: ${fmtOpt.label}${state.prefs.dlEmbedMeta !== false ? " · Metadata + art" : ""}`
+            : info.label;
+      }
+    }
+    if (el.id === "poDl") {
+      const fillPct = info.state === "saved" || info.state === "saving"
+        ? 100
+        : info.state === "converting"
+          ? Math.max(24, info.percent || 50)
+          : info.state === "downloading"
+            ? (info.percent > 0 ? Math.max(14, info.percent) : 32)
+            : (info.state === "preparing" || info.state === "resolving")
+              ? 22
+              : 0;
+      el.style.setProperty("--po-dl-fill", `${fillPct}%`);
+      const textEl = el.querySelector(".po-dl-text");
+      if (textEl) {
+        textEl.textContent = info.state === "saved"
+          ? "Saved"
+          : info.state === "saving"
+            ? "Saving…"
+            : info.state === "converting"
+              ? (info.percent > 0 ? `Converting ${info.percent}%` : "Converting…")
+              : info.state === "downloading"
+                ? (info.percent > 0 ? `${info.percent}%` : "Downloading…")
+                : (info.state === "preparing" || info.state === "resolving")
+                  ? "Preparing…"
+                  : (info.state === "error" || info.state === "cancelled")
+                    ? "Retry"
+                    : "Download";
+      }
+      const titleEl = $("poDlTitle");
+      const subEl = $("poDlSub");
+      if (titleEl) {
+        titleEl.textContent = info.state === "saved"
+          ? "Saved offline"
+          : info.state === "converting"
+            ? "Converting audio"
+            : isDownloadBusyStatus(info.state)
+              ? "Downloading song"
+              : "Download song";
+      }
+      if (subEl) {
+        const fmtOpt = downloadFormatOption((info.job && info.job.targetFormat) || state.prefs.dlFormat || "auto");
+        subEl.textContent = info.state === "saved"
+          ? "Already on this device — it plays without internet."
+          : info.state === "saving"
+            ? "Saving audio and metadata for offline playback…"
+            : info.state === "converting"
+              ? `Transcoding to ${fmtOpt.shortLabel}${info.percent > 0 ? ` (${info.percent}%)` : ""}…`
+              : info.state === "downloading"
+                ? (info.percent > 0 ? `Downloading ${fmtOpt.shortLabel} audio with cover art (${info.percent}%)…` : "Downloading audio stream…")
+                : (info.state === "preparing" || info.state === "resolving")
+                  ? `Finding ${fmtOpt.shortLabel === "Best" ? "highest quality" : fmtOpt.shortLabel} stream…`
+                  : info.state === "error"
+                    ? (info.job && info.job.error ? `${info.job.error} — tap Retry.` : "Download failed — tap Retry to try again.")
+                    : info.state === "cancelled"
+                      ? "Download cancelled — tap Retry to try again."
+                      : info.can
+                        ? `Format: ${fmtOpt.label}${state.prefs.dlEmbedMeta !== false ? " · Metadata + art" : ""}${state.prefs.dlIncludeLyrics ? " · +.lrc" : ""}`
+                        : "Nothing to save for this item.";
+      }
+    }
+  }
+  function syncNativeDownloadButtons() {
+    const scopedTrack = arguments.length ? arguments[0] : null;
+    document.querySelectorAll("#dlBtn, #nowDlBtn, #npoDownload, #poDl, [data-dl]").forEach((el) => {
+      if (scopedTrack && el.dataset.dl && scopedTrack.id && String(el.dataset.dl) !== String(scopedTrack.id)) return;
+      let t = (el.id === "dlBtn" || el.id === "nowDlBtn" || el.id === "npoDownload" || el.id === "poDl") ? current() : null;
+      if (!t && el.dataset.dl) {
+        const rowEl = typeof el.closest === "function" ? el.closest("[data-play], .track-row, .lib-row") : null;
+        const fallbackMeta = rowEl ? {
+          title: rowEl.dataset.title || (rowEl.querySelector(".t-title, h3") ? rowEl.querySelector(".t-title, h3").textContent : ""),
+          artist: rowEl.dataset.artist || (rowEl.querySelector(".t-sub, p") ? String(rowEl.querySelector(".t-sub, p").textContent || "").split("·")[0].trim() : ""),
+          source: rowEl.dataset.source || "",
+        } : null;
+        t = findTrack(el.dataset.dl, fallbackMeta);
+      }
+      if (t && (!scopedTrack || isSameSongClient(scopedTrack, t))) syncNativeDownloadButton(el, t);
+    });
+  }
   function saveDlJob(job) {
     state.dlQueue = state.dlQueue || [];
     const i = state.dlQueue.findIndex((d) => d.id === job.id);
@@ -4126,18 +4397,137 @@
       const pct = Math.min(100, Math.round((job.progress || 0) * 100));
       bar.style.width = `${pct}%`;
       const txt = $(`dlStat-${job.id}`);
-      if (txt) txt.textContent = job.status === "downloading" ? `${pct}%` : job.status === "saving" ? "Saving…" : job.status;
+      if (txt) txt.textContent = downloadJobLabel(job);
     }
+    syncNativeDownloadButtons(job.track || current());
     renderDlPanel();
   }
 
-  async function saveDownloadToDisk(meta, t, job, onProgress) {
+  function triggerBrowserBlobDownload(blob, filename) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(a.href), 4500);
+  }
+
+  function openDownloadOptionsModal(t, opts = null) {
+    if (!t) return;
+    let selectedFmt = normalizeDownloadFormat((opts && opts.targetFormat) || state.prefs.dlFormat || "auto");
+    let embedMeta = opts && typeof opts.embedMetadata === "boolean" ? opts.embedMetadata : state.prefs.dlEmbedMeta !== false;
+    let includeLyrics = opts && typeof opts.includeLyrics === "boolean" ? opts.includeLyrics : Boolean(state.prefs.dlIncludeLyrics);
+
+    const buildBody = () => `
+      <div class="set-card dl-opt-card">
+        <div class="dl-opt-head">
+          <strong>Audio format</strong>
+          <p id="dlOptDesc">${escapeHTML(downloadFormatOption(selectedFmt).desc)}</p>
+        </div>
+        <div class="dl-format-grid" role="radiogroup" aria-label="Download audio format">
+          ${DOWNLOAD_FORMAT_OPTIONS.map((opt) => `
+            <button type="button" class="dl-format-chip${selectedFmt === opt.id ? " active" : ""}" data-dl-fmt="${escapeAttr(opt.id)}" aria-checked="${selectedFmt === opt.id ? "true" : "false"}">
+              <span class="material-symbols-outlined">${escapeHTML(opt.icon)}</span>
+              <span class="dl-format-meta">
+                <strong>${escapeHTML(opt.label)}</strong>
+                <span>${escapeHTML(opt.id === "auto" ? "Native stream" : opt.ext.toUpperCase())}</span>
+              </span>
+            </button>
+          `).join("")}
+        </div>
+        <div class="dl-opt-toggles">
+          <div class="set-row">
+            <div class="set-label">
+              <span class="material-symbols-outlined set-ico" data-ico="purple">verified</span>
+              <div><strong>Embed metadata &amp; cover art</strong><p>Title, artist, album, ISRC &amp; artwork tags</p></div>
+            </div>
+            <button type="button" class="switch${embedMeta ? " on" : ""}" id="dlOptEmbedSwitch" role="switch" aria-checked="${embedMeta ? "true" : "false"}"><i></i></button>
+          </div>
+          <div class="set-row">
+            <div class="set-label">
+              <span class="material-symbols-outlined set-ico" data-ico="cyan">subtitles</span>
+              <div><strong>Include .lrc lyrics sidecar</strong><p>Save a synced .lrc file alongside audio</p></div>
+            </div>
+            <button type="button" class="switch${includeLyrics ? " on" : ""}" id="dlOptLyricsSwitch" role="switch" aria-checked="${includeLyrics ? "true" : "false"}"><i></i></button>
+          </div>
+        </div>
+      </div>`;
+
+    const label = downloadFormatOption(selectedFmt);
+    showModal({
+      title: "Download format & options",
+      body: buildBody(),
+      ok: `Download ${label.shortLabel}`,
+      onOk: () => {
+        state.prefs.dlFormat = selectedFmt;
+        state.prefs.dlEmbedMeta = embedMeta;
+        state.prefs.dlIncludeLyrics = includeLyrics;
+        savePrefs();
+        if (opts && typeof opts.onConfirm === "function") {
+          opts.onConfirm({ targetFormat: selectedFmt, embedMetadata: embedMeta, includeLyrics });
+          return;
+        }
+        downloadTrack(t, {
+          silent: !IS_NATIVE,
+          forceRedownload: Boolean(isSaved(t)),
+          targetFormat: selectedFmt,
+          embedMetadata: embedMeta,
+          includeLyrics,
+        });
+      },
+    });
+
+    const card = $("modalCard");
+    if (!card) return;
+    const okBtn = $("mOk");
+    const syncUi = () => {
+      const opt = downloadFormatOption(selectedFmt);
+      const descEl = $("dlOptDesc");
+      if (descEl) descEl.textContent = opt.desc;
+      if (okBtn) okBtn.textContent = `Download ${opt.shortLabel}`;
+      card.querySelectorAll("[data-dl-fmt]").forEach((btn) => {
+        const active = btn.dataset.dlFmt === selectedFmt;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-checked", active ? "true" : "false");
+      });
+      const emb = $("dlOptEmbedSwitch");
+      if (emb) {
+        emb.classList.toggle("on", embedMeta);
+        emb.setAttribute("aria-checked", embedMeta ? "true" : "false");
+      }
+      const lyr = $("dlOptLyricsSwitch");
+      if (lyr) {
+        lyr.classList.toggle("on", includeLyrics);
+        lyr.setAttribute("aria-checked", includeLyrics ? "true" : "false");
+      }
+    };
+    card.querySelectorAll("[data-dl-fmt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedFmt = normalizeDownloadFormat(btn.dataset.dlFmt);
+        syncUi();
+      });
+    });
+    const embBtn = $("dlOptEmbedSwitch");
+    if (embBtn) embBtn.addEventListener("click", () => { embedMeta = !embedMeta; syncUi(); });
+    const lyrBtn = $("dlOptLyricsSwitch");
+    if (lyrBtn) lyrBtn.addEventListener("click", () => { includeLyrics = !includeLyrics; syncUi(); });
+  }
+
+  async function saveDownloadToDisk(meta, t, job, onProgress, dlOpts = null) {
     const ND = nativeDownloader();
+    const opts = dlOpts || {};
+    const targetFormat = normalizeDownloadFormat(opts.targetFormat || t._dlTargetFormat || state.prefs.dlFormat || "auto");
+    const embedMetadata = opts.embedMetadata !== undefined ? Boolean(opts.embedMetadata) : state.prefs.dlEmbedMeta !== false;
+    const includeLyrics = opts.includeLyrics !== undefined ? Boolean(opts.includeLyrics) : Boolean(state.prefs.dlIncludeLyrics);
+    const dlQuality = String(opts.qualityTier || t._dlQualityTier || downloadQualityForFormat(targetFormat) || "auto");
+    const abortCtrl = dlAbortControllers.get(job.id);
+    const abortSignal = abortCtrl ? abortCtrl.signal : undefined;
     const embeddedLrcText = (t && (t.lrc || (Array.isArray(t.synced) && t.synced.length ? formatSyncedLrc(t.synced, t.lyrics || "", t) : (t.lyrics || "")))) || "";
     if (ND) {
       // Resolve cover art to a base64 data URI so the native plugin can embed
       // the picture into the file (best-effort; title/artist/album always tag).
-      const artURI = await artworkDataURI(t);
+      const artURI = embedMetadata ? await artworkDataURI(t) : "";
       const res = await ND.startDownload({
         id: job.id,
         url: meta.url,
@@ -4149,20 +4539,27 @@
         album: t.album || "",
         genre: t.genre || "",
         trackNumber: Number(t.trackNumber) || 0,
+        trackTotal: Number(t.trackTotal) || 0,
         discNumber: Number(t.discNumber) || 0,
+        discTotal: Number(t.discTotal) || 0,
         albumArtist: t.albumArtist || "",
         year: Number(t.year || (t.releaseDate ? String(t.releaseDate).slice(0, 4) : 0)) || 0,
+        releaseDate: t.releaseDate || "",
         isrc: t.isrc || "",
+        quality: dlQuality,
+        targetFormat,
+        embedMetadata,
+        includeLyrics,
         lyrics: embeddedLrcText,
         syncedLyrics: embeddedLrcText,
-        artwork: (t.artwork && typeof t.artwork === "string") ? t.artwork : "",
+        artwork: embedMetadata && t.artwork && typeof t.artwork === "string" ? t.artwork : "",
         artworkData: artURI || "",
         mime: meta.mime,
       });
       // The native plugin resolves {id, uri} — keep only the URI string.
       return (res && typeof res === "object" && res.uri) ? res.uri : String(res || "");
     }
-    // Web / PWA — File System Access API, then blob+<a download> fallback.
+    // Web fallback — isolated fetch() pipeline + optional transcoding + MuchiMeta tagging.
     const isValidAudioRes = (r) => {
       if (!r || !r.ok) return false;
       const ct = String(r.headers.get("content-type") || "").toLowerCase();
@@ -4171,12 +4568,11 @@
     };
     const isLikelyAudioBytes = (bytes) => {
       if (!bytes || bytes.byteLength < 1024) return false;
-      // Reject JSON ("{") or HTML ("<") error bodies masquerading as audio
       if (bytes[0] === 0x7b || bytes[0] === 0x3c) return false;
       return true;
     };
     const fetchChunkedAudio = async (dlUrl) => {
-      const CHUNK = 983040; // 960 KB (< 1 MB Googlevideo IOS/ANDROID chunk ceiling)
+      const CHUNK = 983040;
       const parts = [];
       let offset = 0;
       let totalBytes = 0;
@@ -4189,12 +4585,13 @@
         if (mClen && Number(mClen[1]) > 0) totalBytes = Number(mClen[1]);
       } catch {}
       while (true) {
-        if (job.status === "cancelled") throw new Error("cancelled");
+        if (job.status === "cancelled" || (abortSignal && abortSignal.aborted)) throw new Error("cancelled");
         const end = totalBytes > 0 ? Math.min(offset + CHUNK - 1, totalBytes - 1) : (offset + CHUNK - 1);
         let chunkRes = null;
         for (let attempt = 0; attempt < 3; attempt++) {
           const r = await fetch(dlUrl, {
             credentials: "same-origin",
+            signal: abortSignal,
             headers: { Range: `bytes=${offset}-${end}` },
           }).catch(() => null);
           if (isValidAudioRes(r)) {
@@ -4241,7 +4638,11 @@
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          if (job.status === "cancelled") { cancelled = true; break; }
+          if (job.status === "cancelled" || (abortSignal && abortSignal.aborted)) {
+            try { await reader.cancel(); } catch {}
+            cancelled = true;
+            break;
+          }
           if (value && value.byteLength) {
             collect.push(value);
             buf += value.byteLength;
@@ -4267,26 +4668,29 @@
 
     const titleParam = t && t.title ? `&title=${encodeURIComponent(t.title)}` : "";
     const artistParam = t && t.artist ? `&artist=${encodeURIComponent(t.artist)}` : "";
+    const isrcParam = t && t.isrc ? `&isrc=${encodeURIComponent(t.isrc)}` : "";
+    const durParam = t && t.duration ? `&dur=${encodeURIComponent(Math.round(Number(t.duration) || 0))}` : "";
+    const qParam = dlQuality ? `&quality=${encodeURIComponent(dlQuality)}` : "";
     const candParam = t && Array.isArray(t._ytCandidates) && t._ytCandidates.length
       ? `&candidates=${encodeURIComponent(t._ytCandidates.slice(0, 5).join(","))}`
       : "";
     const fallbackUrl = (t && t.videoId)
-      ? `${API_BASE}/api/download?videoId=${encodeURIComponent(t.videoId)}&name=${encodeURIComponent(t.title || "track")}${titleParam}${artistParam}${candParam}`
+      ? `${API_BASE}/api/download?videoId=${encodeURIComponent(t.videoId)}&name=${encodeURIComponent(t.title || "track")}${titleParam}${artistParam}${isrcParam}${durParam}${qParam}${candParam}`
       : ((t && t.source === "audius" && t.trackId)
-        ? `${API_BASE}/api/download?trackId=${encodeURIComponent(t.trackId)}&name=${encodeURIComponent(t.title || "track")}${titleParam}${artistParam}`
+        ? `${API_BASE}/api/download?trackId=${encodeURIComponent(t.trackId)}&name=${encodeURIComponent(t.title || "track")}${titleParam}${artistParam}${isrcParam}${qParam}`
         : ((t && (t.source === "apple" || t.source === "itunes" || t.source === "deezer"))
-          ? `${API_BASE}/api/download?query=${encodeURIComponent(t.playQuery || `${t.title} ${t.artist}`)}&name=${encodeURIComponent(t.title || "track")}${titleParam}${artistParam}${candParam}`
+          ? `${API_BASE}/api/download?query=${encodeURIComponent(t.playQuery || `${t.title} ${t.artist}`)}&name=${encodeURIComponent(t.title || "track")}${titleParam}${artistParam}${isrcParam}${durParam}${qParam}${candParam}`
           : ""));
     const qName = `${t && t.title || ""} ${t && t.artist || ""}`.trim();
     const qUrl = qName
-      ? `${API_BASE}/api/download?query=${encodeURIComponent(qName)}&name=${encodeURIComponent(t && t.title || "track")}${titleParam}${artistParam}${candParam}`
+      ? `${API_BASE}/api/download?query=${encodeURIComponent(qName)}&name=${encodeURIComponent(t && t.title || "track")}${titleParam}${artistParam}${isrcParam}${durParam}${qParam}${candParam}`
       : "";
 
     const candidateUrls = [meta.url, fallbackUrl, qUrl].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
     let preloadedChunked = null;
     for (const tryUrl of candidateUrls) {
-      if (job.status === "cancelled") throw new Error("cancelled");
-      const r = await fetch(tryUrl, { credentials: "same-origin" }).catch(() => null);
+      if (job.status === "cancelled" || (abortSignal && abortSignal.aborted)) throw new Error("cancelled");
+      const r = await fetch(tryUrl, { credentials: "same-origin", signal: abortSignal }).catch(() => null);
       if (isValidAudioRes(r)) {
         try {
           const fullPayload = await readFullResponseBody(r);
@@ -4295,12 +4699,11 @@
             break;
           }
         } catch (readErr) {
-          if (readErr && readErr.message === "cancelled") throw readErr;
+          if (readErr && (readErr.message === "cancelled" || readErr.name === "AbortError")) throw readErr;
         }
       }
-      // If un-ranged fetch returned 403/5xx or aborted mid-stream, try 960KB bounded Range chunks
       const chunked = await fetchChunkedAudio(tryUrl).catch((chunkErr) => {
-        if (chunkErr && chunkErr.message === "cancelled") throw chunkErr;
+        if (chunkErr && (chunkErr.message === "cancelled" || chunkErr.name === "AbortError")) throw chunkErr;
         return null;
       });
       if (chunked && isLikelyAudioBytes(chunked.bytes)) {
@@ -4309,43 +4712,76 @@
       }
     }
     if (!preloadedChunked) throw new Error("download failed: could not retrieve valid audio stream");
-    const total = preloadedChunked.total;
     const cd = preloadedChunked.disp || "";
     const m = cd.match(/filename="?([^";]+)"?/i);
     let fname = (m && m[1]) ? m[1] : meta.filename;
-    const ctype = (preloadedChunked.mime || meta.mime || "audio/mp4").split(";")[0].trim();
-    // The pre-generated filename/extension can disagree with the actual bytes
-    // (e.g. an unresolved stream guessed ".webm" while the server served
-    // audio/mp4). Derive the extension from the REAL content type and reconcile
-    // the name to it, so the saved file AND the File System Access API accept
-    // list (which requires mime↔ext consistency) never mismatch again — that
-    // mismatch is exactly what made showSaveFilePicker throw NotSupportedError.
-    const ext = extFromContentType(ctype) || (fname.split(".").pop() || meta.ext).toLowerCase();
-    fname = /\.([a-z0-9]{1,5})$/i.test(fname)
-      ? fname.replace(/\.[a-z0-9]{1,5}$/i, "." + ext)
-      : `${fname}.${ext}`;
+    const sourceMime = (preloadedChunked.mime || meta.mime || "audio/mp4").split(";")[0].trim();
     const w = window;
-    // Real, embedded audio tags (ID3v2 for mp3, MP4 ilst for m4a) so the
-    // downloaded file shows title/artist/album/cover in any music app. The
-    // native shells mirror the same frames (see public/meta.js).
+    const MT = w.MuchiTranscoder;
     const MM = w.MuchiMeta;
     const rawAudioBytes = preloadedChunked.bytes;
     if (!isLikelyAudioBytes(rawAudioBytes)) {
       throw new Error("download failed: invalid or non-audio payload received");
     }
-    let taggedBytes = rawAudioBytes;
-    if (MM) {
+    const detectedMagic = MT && typeof MT.detectAudioMagic === "function" ? MT.detectAudioMagic(rawAudioBytes) : "";
+    let ext = detectedMagic === "alac" ? "m4a" : (detectedMagic || extFromContentType(sourceMime) || (fname.split(".").pop() || meta.ext).toLowerCase());
+    let outMime = sourceMime;
+    let exportAudioBytes = rawAudioBytes;
+
+    if (targetFormat !== "auto" && targetFormat !== detectedMagic && !(targetFormat === "alac" && detectedMagic === "alac") && MT && typeof MT.transcodeAudio === "function") {
+      job.status = "converting";
+      job.progress = 0.05;
+      job.targetFormat = targetFormat;
+      saveDlJob(job);
       try {
-        // Best-effort artwork bytes (CORS-permitting); title/artist/album always embed.
+        const res = await MT.transcodeAudio(rawAudioBytes, ext, targetFormat, {
+          signal: abortSignal,
+          onProgress: (p) => {
+            if (job.status === "cancelled") return;
+            job.progress = Math.max(0.05, Math.min(0.99, Number(p) || 0));
+            saveDlJob(job);
+          },
+        });
+        if (res && res.bytes && res.bytes.byteLength >= 1024) {
+          exportAudioBytes = res.bytes;
+          ext = res.ext || ext;
+          outMime = res.mime || outMime;
+        }
+      } catch (convErr) {
+        if (convErr && (convErr.name === "AbortError" || convErr.message === "cancelled")) throw convErr;
+        console.warn("Audio transcode skipped, saving source stream:", convErr);
+      }
+    } else if (detectedMagic && MT && typeof MT.extAndMimeForTarget === "function") {
+      const mInfo = MT.extAndMimeForTarget(detectedMagic === "webm" ? "m4a" : detectedMagic);
+      if (detectedMagic !== "webm") {
+        ext = mInfo.ext;
+        outMime = mInfo.mime;
+      }
+    }
+
+    fname = /\.([a-z0-9]{1,5})$/i.test(fname)
+      ? fname.replace(/\.[a-z0-9]{1,5}$/i, "." + ext)
+      : `${fname}.${ext}`;
+    meta.mime = outMime || sourceMime;
+    job.filename = fname;
+
+    let taggedBytes = exportAudioBytes;
+    if (embedMetadata && MM) {
+      try {
         let picture;
         const art = t && t.artwork;
         if (art && /^https?:/i.test(art)) {
           try {
-            const ar = await fetch(art, { mode: "cors" });
-            if (ar.ok) picture = { mime: (ar.headers.get("content-type") || "image/jpeg").split(";")[0], data: new Uint8Array(await ar.arrayBuffer()) };
+            let ar = await fetch(art, { mode: "cors", signal: abortSignal }).catch(() => null);
+            if (!ar || !ar.ok) {
+              ar = await fetch(`${API_BASE}/api/img?url=${encodeURIComponent(art)}`, { credentials: "same-origin", signal: abortSignal }).catch(() => null);
+            }
+            if (ar && ar.ok) {
+              picture = { mime: (ar.headers.get("content-type") || "image/jpeg").split(";")[0], data: new Uint8Array(await ar.arrayBuffer()) };
+            }
           } catch {}
         }
-        taggedBytes = MM.embed(rawAudioBytes, ext, {
+        taggedBytes = MM.embed(exportAudioBytes, ext, {
           title: t.title || "",
           artist: t.artist || "",
           album: t.album || "",
@@ -4363,14 +4799,13 @@
         });
       } catch (metaErr) {
         console.warn("MuchiMeta embed failed, keeping raw audio bytes:", metaErr);
-        taggedBytes = rawAudioBytes;
+        taggedBytes = exportAudioBytes;
       }
     }
-    const blobType = ctype || "audio/webm";
-    // Always persist untouched raw audio bytes + synced lyrics payload into IndexedDB first under all candidate keys
-    // so in-app offline playback, timestamp seeking, and offline synced lyrics work with 100% reliability.
+    const blobType = sourceMime || "audio/webm";
+    const exportType = outMime || blobType || "audio/mp4";
     const blob = new Blob([rawAudioBytes], { type: blobType });
-    const exportBlob = new Blob([taggedBytes], { type: blobType });
+    const exportBlob = new Blob([taggedBytes], { type: exportType });
     const offlineRecord = {
       blob,
       fname,
@@ -4380,6 +4815,7 @@
       lyrics: t.lyrics || "",
       synced: Array.isArray(t.synced) ? t.synced : [],
       lrc: embeddedLrcText,
+      _synthesized: Boolean(t._synthesized),
       savedAt: Date.now(),
     };
     const keysToPersist = [
@@ -4395,111 +4831,120 @@
       try { await idbPut(k, offlineRecord); } catch {}
     }
 
-    // File System Access API (showSaveFilePicker) requires active user gesture,
-    // which expires during streaming download. We try it safely in try/catch,
-    // and seamlessly fall back to standard anchor download so web downloads never fail.
-    if (w.showSaveFilePicker && /^(audio|video)\//i.test(blobType)) {
+    const maybeSaveLyricsSidecar = () => {
+      if (!includeLyrics || !embeddedLrcText || !String(embeddedLrcText).trim()) return;
+      const lrcName = /\.([a-z0-9]{1,5})$/i.test(fname) ? fname.replace(/\.[a-z0-9]{1,5}$/i, ".lrc") : `${fname}.lrc`;
+      triggerBrowserBlobDownload(new Blob([embeddedLrcText], { type: "text/plain;charset=utf-8" }), lrcName);
+    };
+
+    if (w.showSaveFilePicker && !(w.navigator && w.navigator.webdriver) && /^(audio|video)\//i.test(exportType)) {
       try {
-        const handle = await w.showSaveFilePicker({ suggestedName: fname, types: [{ description: "Audio", accept: { [blobType]: ["." + ext] } }] });
+        const handle = await w.showSaveFilePicker({ suggestedName: fname, types: [{ description: "Audio", accept: { [exportType]: ["." + ext] } }] });
         const writable = await handle.createWritable();
         await writable.write(taggedBytes);
         await writable.close();
-        // IMPORTANT: preserve { ...offlineRecord, handle } so offline playback and synced lyrics work
-        // even if browser revokes file handle permission on page reload / offline!
         for (const k of keysToPersist) {
           try { await idbPut(k, { ...offlineRecord, handle }); } catch {}
         }
+        maybeSaveLyricsSidecar();
         return `fsp:${fname}`;
       } catch (pickerErr) {
-        if (pickerErr && pickerErr.name === "AbortError") {
-          throw new Error("cancelled");
-        }
         console.warn("File System Access picker bypassed or gesture expired, falling back to browser download:", pickerErr);
       }
     }
-    // Standard browser download fallback via temporary anchor
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(exportBlob);
-    a.download = fname;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    triggerBrowserBlobDownload(exportBlob, fname);
+    maybeSaveLyricsSidecar();
     return `blob:${fname}`;
   }
 
-  async function downloadTrack(t) {
+  async function downloadTrack(t, opts = null) {
     if (!t) return;
-    // Already fully saved? Ensure synced lyrics are also saved offline alongside it!
+    const silentPopup = Boolean((opts && opts.silent) || !IS_NATIVE);
+    const forceRedownload = Boolean(opts && opts.forceRedownload);
+    const targetFormat = normalizeDownloadFormat((opts && opts.targetFormat) || state.prefs.dlFormat || "auto");
+    const embedMetadata = opts && typeof opts.embedMetadata === "boolean" ? opts.embedMetadata : state.prefs.dlEmbedMeta !== false;
+    const includeLyrics = opts && typeof opts.includeLyrics === "boolean" ? opts.includeLyrics : Boolean(state.prefs.dlIncludeLyrics);
+    const qualityTier = downloadQualityForFormat(targetFormat);
     const existing = findSavedTrack(t);
-    if (existing && existing.uri) {
+    if (existing && existing.uri && !forceRedownload) {
       if (!hasOfflineSyncedLyrics(existing)) {
-        toast("Saving synced lyrics for offline access…");
+        if (!silentPopup) toast("Saving synced lyrics for offline access…");
         const lyr = await ensureOfflineLyricsForTrack(existing).catch(() => null);
         if (lyr && (lyr.lyrics || (lyr.synced && lyr.synced.length))) {
-          toast("Saved offline with synced lyrics", true, "success");
+          if (!silentPopup) toast("Saved offline with synced lyrics", true, "success");
+          syncNativeDownloadButtons();
           if (state.view === "settings" || state.view === "library" || state.view === "now") render();
           return;
         }
       }
-      toast("Already saved on this device (with offline lyrics)");
+      if (!silentPopup) toast("Already saved on this device (with offline lyrics)");
+      syncNativeDownloadButtons();
       return;
     }
-    // Job id follows the track id so the native downloader can map the saved
-    // file back to this track (removeDownload must be able to find + delete it).
-    const jid = t.id || `dl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    // Already in progress?
-    if ((state.dlQueue || []).some((d) => d.id === jid && (d.status === "downloading" || d.status === "saving"))) {
-      toast("Already downloading");
+    const jid = t.id || trackKey(t) || `dl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const existingJob = downloadJobForTrack(t);
+    if (existingJob && isDownloadBusyStatus(existingJob.status)) {
+      if (!silentPopup) toast("Already downloading");
+      syncNativeDownloadButtons();
       return;
     }
-    // Item 7 — ask for storage permission once, at the moment of saving.
-    if (IS_NATIVE) nativeEnsureStoragePermission();
-    // Kick off offline synced lyrics fetch in parallel with stream resolution
-    // so synced lyrics are ready to be embedded into the audio file & IndexedDB record!
-    const lyricsPromise = ensureOfflineLyricsForTrack(t).catch(() => null);
-    const resolved = await ensureStreamForDownload(t);
-    if (resolved && t && t.id) resolved.id = t.id;
-    const path = downloadFilePath(resolved);
-    if (!path) {
-      toast("This track can't be saved offline");
-      return;
-    }
-    const meta = {
-      url: path,
-      filename: `${sanitizeName(t.title)}.${extFromMime(resolved)}`,
-      mime: resolved.streamMime || (/mpeg|mp3/i.test(String(resolved.streamUrl)) ? "audio/mpeg" : "audio/mp4"),
-      ext: extFromMime(resolved),
-    };
+    state.dlQueue = (state.dlQueue || []).filter((job) => !downloadJobMatchesTrack(job, t) || isDownloadBusyStatus(job.status));
     const job = {
       id: jid,
-      track: slimTrack(resolved),
-      filename: meta.filename,
+      track: slimTrack(t),
+      filename: `${sanitizeName(t.title || "track")}.audio`,
+      targetFormat,
+      qualityTier,
       progress: 0, bytes: 0, total: 0,
-      status: "downloading", cancel: false,
+      status: "preparing", cancel: false,
     };
-    state.dlQueue = state.dlQueue || [];
+    const abortCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    if (abortCtrl) dlAbortControllers.set(jid, abortCtrl);
     state.dlQueue.unshift(job);
-    save("aura.dlQueue", state.dlQueue);
-    render(); // show the download manager (library/settings) with live progress
+    saveDlJob(job);
+    if (state.view === "settings" || state.view === "library") render();
+
+    if (IS_NATIVE) nativeEnsureStoragePermission();
+    const lyricsPromise = ensureOfflineLyricsForTrack(t).catch(() => null);
+    _dlReqOptsMap.set(t, { targetFormat, qualityTier, embedMetadata, includeLyrics });
     try {
+      job.status = "resolving";
+      saveDlJob(job);
+      const resolved = await ensureStreamForDownload(t);
+      if (job.status === "cancelled" || (abortCtrl && abortCtrl.signal.aborted)) throw new Error("cancelled");
+      if (resolved && t && t.id) resolved.id = t.id;
+      const path = downloadFilePath(resolved);
+      if (!path) throw new Error("download unavailable");
+      const meta = {
+        url: path,
+        filename: `${sanitizeName(t.title || "track")}.${extFromMime(resolved)}`,
+        mime: resolved.streamMime || (/flac/i.test(String(resolved.streamUrl)) ? "audio/flac" : /mpeg|mp3/i.test(String(resolved.streamUrl)) ? "audio/mpeg" : "audio/mp4"),
+        ext: extFromMime(resolved),
+      };
+      job.track = slimTrack(resolved);
+      job.filename = meta.filename;
+      job.status = "downloading";
+      saveDlJob(job);
       const onProgress = (p) => { job.bytes = p.bytes || 0; job.total = p.total || 0; job.progress = p.progress || 0; saveDlJob(job); };
-      job.status = "downloading"; saveDlJob(job);
-      // Wait briefly for lyricsPromise if it already resolved or finishes during stream prep,
-      // and also resolve it after download if still pending.
       let dlLyrics = await Promise.race([
         lyricsPromise,
         new Promise((r) => setTimeout(() => r(null), 1200)),
       ]);
+      if (job.status === "cancelled" || (abortCtrl && abortCtrl.signal.aborted)) throw new Error("cancelled");
       if (dlLyrics && (dlLyrics.lyrics || (dlLyrics.synced && dlLyrics.synced.length))) {
         resolved.lyrics = dlLyrics.lyrics || "";
         resolved.synced = dlLyrics.synced || [];
         resolved.lrc = dlLyrics.lrc || formatSyncedLrc(resolved.synced, resolved.lyrics, resolved);
+        resolved._synthesized = Boolean(dlLyrics._synthesized);
       }
-      const uri = await saveDownloadToDisk(meta, resolved, job, onProgress);
+      const uri = await saveDownloadToDisk(meta, resolved, job, onProgress, {
+        targetFormat,
+        qualityTier,
+        embedMetadata,
+        includeLyrics,
+      });
       if (job.status === "cancelled" || !uri) throw new Error("cancelled");
       job.status = "saving"; saveDlJob(job);
-      // Ensure offline synced lyrics finished fetching and are persisted alongside the downloaded audio
       if (!dlLyrics) {
         try {
           dlLyrics = await lyricsPromise || await ensureOfflineLyricsForTrack(resolved);
@@ -4510,18 +4955,25 @@
         ? dlLyrics.synced
         : (Array.isArray(resolved.synced) ? resolved.synced : []);
       const finalLrc = (dlLyrics && dlLyrics.lrc) || resolved.lrc || formatSyncedLrc(finalSyncedArr, finalLyricsText, resolved);
+      const finalLyricsSynthesized = Boolean(dlLyrics && dlLyrics._synthesized);
+      const finalLyricsTimed = Boolean(
+        !finalLyricsSynthesized &&
+        ((Array.isArray(finalSyncedArr) && finalSyncedArr.length) || (finalLrc && /\[\d+:\d+/.test(String(finalLrc))))
+      );
       job.status = "done"; job.progress = 1; saveDlJob(job);
-      // Record metadata + the local uri + cached synced lyrics & LRC so it replays offline with moving lyrics.
       const dl = {
         ...slimTrack(resolved),
         uri,
         streamMime: meta.mime,
+        streamFormat: targetFormat === "auto" ? (resolved.streamFormat || meta.ext) : targetFormat,
         savedAt: Date.now(),
+        addedAt: Date.now(),
         ...(finalLyricsText || finalSyncedArr.length
           ? {
               lyrics: finalLyricsText,
               synced: finalSyncedArr,
               lrc: finalLrc,
+              _synthesized: finalLyricsSynthesized,
               hasOfflineLyrics: true,
             }
           : {}),
@@ -4529,51 +4981,101 @@
       delete dl.streamUrl;
       state.downloads = [dl, ...state.downloads.filter((d) => d.id !== dl.id && trackKey(d) !== trackKey(dl))];
       save("aura.downloads", state.downloads);
+      const finalLyricsExactWords = !dlLyrics?._instrumental && Array.isArray(finalSyncedArr) && finalSyncedArr.some((r) => Boolean(r && r.exactWords));
       if (finalLyricsText || finalSyncedArr.length) {
         await saveOfflineLyrics(dl, {
           lyrics: finalLyricsText,
           synced: finalSyncedArr,
           lrc: finalLrc,
+          mode: (dlLyrics && dlLyrics.mode) || undefined,
+          lrcOffsetMs: (dlLyrics && dlLyrics.lrcOffsetMs) || 0,
+          mvIntroOffsetMs: (dlLyrics && dlLyrics.mvIntroOffsetMs) || 0,
+          _providerSource: (dlLyrics && dlLyrics._providerSource) || "",
+          _instrumental: Boolean(dlLyrics && dlLyrics._instrumental),
           _synthesized: Boolean(dlLyrics && dlLyrics._synthesized),
+          _wordUpgradeVer: dlLyrics && dlLyrics._wordUpgradeVer != null ? Number(dlLyrics._wordUpgradeVer) : 3,
         }).catch(() => {});
       }
-      toast(
-        finalSyncedArr.length
-          ? "Saved offline with synced lyrics"
-          : "Saved to your files",
-        true,
-        "success"
-      );
+      if (!silentPopup) {
+        toast(
+          finalLyricsExactWords
+            ? "Saved offline with word-synced lyrics"
+            : finalLyricsTimed
+              ? "Saved offline with line-synced lyrics"
+              : finalLyricsText
+                ? "Saved offline with plain lyrics"
+                : "Saved to your files",
+          true,
+          "success"
+        );
+      }
       if (IS_NATIVE && document.hidden) nativeNotifySaved(t.title);
-      // Clear the finished job from the active queue shortly after.
       setTimeout(() => {
         state.dlQueue = (state.dlQueue || []).filter((d) => d.id !== job.id);
         save("aura.dlQueue", state.dlQueue || []);
+        syncNativeDownloadButtons();
         if (state.view === "settings" || state.view === "library" || state.view === "home") render();
       }, 1500);
+      syncNativeDownloadButtons();
       if (state.view === "settings" || state.view === "library" || state.view === "now" || state.view === "home") render();
     } catch (e) {
       const isCancel = !!(e && (e.message === "cancelled" || e.name === "AbortError"));
       job.status = isCancel ? "cancelled" : "error";
+      const rawErr = !isCancel && e && e.message ? String(e.message) : (job.error || "");
+      let cleanErr = rawErr;
+      if (rawErr && rawErr.trim().startsWith("{")) {
+        try {
+          const parsedErr = JSON.parse(rawErr);
+          if (parsedErr && parsedErr.message) cleanErr = String(parsedErr.message);
+        } catch {}
+      }
+      job.error = !isCancel && cleanErr ? cleanErr.slice(0, 160) : "";
       saveDlJob(job);
-      if (isCancel) toast("Download cancelled");
-      else { console.error(e); toast("Download failed", true, "error"); }
+      if (isCancel) {
+        if (!silentPopup) toast("Download cancelled");
+      } else {
+        console.error(e);
+        if (!silentPopup) {
+          toast(job.error || "Download failed — tap Retry to try again", true, "error");
+        }
+      }
+    } finally {
+      dlAbortControllers.delete(jid);
+      _dlReqOptsMap.delete(t);
     }
   }
 
   async function cancelDownload(id) {
-    state.dlQueue = (state.dlQueue || []).map((d) => d.id === id ? { ...d, status: "cancelled", cancel: true } : d);
-    save("aura.dlQueue", state.dlQueue);
+    const job = (state.dlQueue || []).find((d) => d.id === id);
+    if (!job || !isDownloadBusyStatus(job.status)) return;
+    job.status = "cancelled";
+    job.cancel = true;
+    const ctrl = dlAbortControllers.get(id);
+    if (ctrl) { try { ctrl.abort(); } catch {} }
+    saveDlJob(job);
     const ND = nativeDownloader();
     if (ND && ND.cancelDownload) { try { ND.cancelDownload({ id }).catch(() => {}); } catch {} }
-    toast("Cancelling…");
+    if (IS_NATIVE) toast("Cancelling…");
+  }
+  async function retryNativeDownload(id) {
+    const job = (state.dlQueue || []).find((d) => d.id === id);
+    if (!job || (job.status !== "error" && job.status !== "cancelled")) return;
+    const track = job.track ? { ...job.track } : null;
+    if (!track) return;
+    const retryOpts = {
+      silent: !IS_NATIVE,
+      targetFormat: job.targetFormat || state.prefs.dlFormat || "auto",
+    };
+    state.dlQueue = (state.dlQueue || []).filter((d) => d.id !== id);
+    save("aura.dlQueue", state.dlQueue);
+    syncNativeDownloadButtons();
+    await downloadTrack(track, retryOpts);
   }
 
   async function removeDownload(id) {
     if (!id) return;
     const target = (state.downloads || []).find((d) => d && (d.id === id || trackKey(d) === id || d.videoId === id || d.trackId === id)) || { id };
     const targetId = target.id || id;
-    // Native: delete the file on disk too.
     const ND = nativeDownloader();
     try { if (ND && ND.removeDownload) await ND.removeDownload({ id: targetId }); } catch {}
     await idbDel(targetId).catch(() => {});
@@ -4582,6 +5084,7 @@
     state.downloads = (state.downloads || []).filter((d) => d && d.id !== targetId && trackKey(d) !== targetId && d.id !== id);
     save("aura.downloads", state.downloads);
     toast("Deleted downloaded song", true, "success");
+    syncNativeDownloadButtons();
     if (state.view === "settings" || state.view === "library") render();
   }
 
@@ -4592,7 +5095,9 @@
     el.className = "dl-panel";
     el.addEventListener("click", (e) => {
       const b = e.target.closest("[data-cancel-dl]");
-      if (b) { e.stopPropagation(); cancelDownload(b.dataset.cancelDl); }
+      if (b) { e.stopPropagation(); cancelDownload(b.dataset.cancelDl); return; }
+      const retry = e.target.closest("[data-retry-dl]");
+      if (retry) { e.stopPropagation(); retryNativeDownload(retry.dataset.retryDl); }
     });
     $("app").appendChild(el);
   }
@@ -4600,17 +5105,18 @@
     mountDlPanel();
     const el = $("dlPanel");
     if (!el) return;
-    const q = (state.dlQueue || []).filter((d) => d.status === "downloading" || d.status === "saving");
+    const q = (state.dlQueue || []).filter((d) => isDownloadBusyStatus(d.status));
     if (!q.length) { el.classList.remove("show"); el.innerHTML = ""; return; }
     el.classList.add("show");
     el.innerHTML = q.map((job) => {
       const pct = Math.min(100, Math.round((job.progress || 0) * 100));
       return `
         <div class="dl-panel-row">
-          <span class="material-symbols-outlined">download</span>
+          <span class="material-symbols-outlined">${job.status === "saving" ? "save" : job.status === "downloading" ? "downloading" : "sync"}</span>
           <div class="dl-panel-main">
-            <div class="dl-panel-title">${escapeHTML(job.filename)}</div>
+            <div class="dl-panel-title">${escapeHTML(job.filename || (job.track && job.track.title) || "Track")}</div>
             <div class="dl-progress"><div class="dl-progress-bar" style="width:${pct}%"></div></div>
+            <div class="dl-stat">${escapeHTML(downloadJobLabel(job))}</div>
           </div>
           <button type="button" class="icon-btn" data-cancel-dl="${escapeAttr(job.id)}" title="Cancel"><span class="material-symbols-outlined">close</span></button>
         </div>`;
@@ -4622,18 +5128,19 @@
     if (!q.length) return "";
     const rows = q.map((job) => {
       const pct = Math.min(100, Math.round((job.progress || 0) * 100));
-      const icon = job.status === "error" ? "error" : job.status === "cancelled" ? "close" : job.status === "done" ? "check_circle" : "download";
-      const cls = job.status === "error" ? "dl-err" : job.status === "cancelled" ? "dl-cancel" : "dl-live";
-      const label = job.status === "error" ? "Failed" : job.status === "cancelled" ? "Cancelled" : job.status === "done" ? "Saved" : job.status === "saving" ? "Saving…" : `${pct}%`;
+      const icon = job.status === "error" ? "error" : job.status === "cancelled" ? "refresh" : job.status === "done" ? "check_circle" : job.status === "saving" ? "save" : job.status === "downloading" ? "downloading" : "sync";
+      const cls = job.status === "error" ? "dl-err" : job.status === "cancelled" ? "dl-cancel" : job.status === "done" ? "dl-done" : "dl-live";
+      const label = downloadJobLabel(job);
       return `
-        <div class="dl-job ${cls}" id="dlRow-${job.id}">
+        <div class="dl-job ${cls}" id="dlRow-${escapeAttr(job.id)}">
           <span class="material-symbols-outlined">${icon}</span>
           <div class="dl-job-main">
-            <div class="dl-job-title">${escapeHTML(job.filename)}</div>
-            <div class="dl-progress"><div class="dl-progress-bar" id="dlBar-${job.id}" style="width:${pct}%"></div></div>
-            <div class="dl-stat" id="dlStat-${job.id}">${label}${job.total ? " · " + escapeHTML(fmtBytes(job.bytes)) + " / " + escapeHTML(fmtBytes(job.total)) : ""}</div>
+            <div class="dl-job-title" id="dlTitle-${escapeAttr(job.id)}">${escapeHTML(job.filename || (job.track && job.track.title) || "Track")}</div>
+            <div class="dl-progress"><div class="dl-progress-bar" id="dlBar-${escapeAttr(job.id)}" style="width:${pct}%"></div></div>
+            <div class="dl-stat" id="dlStat-${escapeAttr(job.id)}">${escapeHTML(label)}${job.total ? " · " + escapeHTML(fmtBytes(job.bytes)) + " / " + escapeHTML(fmtBytes(job.total)) : ""}</div>
           </div>
-          ${job.status === "downloading" || job.status === "saving" ? `<button class="icon-btn dl-cancel-btn" data-cancel-dl="${escapeAttr(job.id)}" title="Cancel"><span class="material-symbols-outlined">close</span></button>` : ""}
+          ${DOWNLOAD_ACTIVE_STATUSES.has(job.status) ? `<button class="icon-btn dl-cancel-btn" data-cancel-dl="${escapeAttr(job.id)}" title="Cancel"><span class="material-symbols-outlined">close</span></button>` : ""}
+          ${job.status === "error" || job.status === "cancelled" ? `<button type="button" class="chip-btn dl-retry-btn" data-retry-dl="${escapeAttr(job.id)}" title="Retry download"><span class="material-symbols-outlined">refresh</span> Retry</button>` : ""}
         </div>`;
     }).join("");
     return `<div class="set-card dl-card"><h3>Downloads</h3>${rows}</div>`;
@@ -4970,6 +5477,297 @@
     audio.crossOrigin = "anonymous";
   } catch {}
 
+  let activeAudioEl = audio;
+  let shadowAudioEl = null;
+  let shadowSwitchSeq = 0;
+  let shadowSwitchAbort = null;
+  let shadowReadyTimer = null;
+  let shadowCatchupRaf = 0;
+  let coldLosslessSeq = 0;
+  let nextPrebufferAudioEl = null;
+  let nextPrebufferTrackKey = "";
+  let nextPrebufferUrl = "";
+
+  function getActiveAudio() {
+    return activeAudioEl || audio;
+  }
+
+  function clearNextTrackPrebuffer() {
+    nextPrebufferTrackKey = "";
+    nextPrebufferUrl = "";
+    if (nextPrebufferAudioEl && nextPrebufferAudioEl !== getActiveAudio() && nextPrebufferAudioEl !== audio) {
+      const stale = nextPrebufferAudioEl;
+      nextPrebufferAudioEl = null;
+      retireAudioDeck(stale);
+    } else {
+      nextPrebufferAudioEl = null;
+    }
+  }
+
+  function prebufferNextTrackAudioDeck(nextT, rawStreamUrl) {
+    if (!nextT || !rawStreamUrl) return;
+    let url = String(rawStreamUrl || "").trim();
+    if (!url) return;
+    if (url.startsWith("/")) url = API_BASE + url;
+    const core = typeof MuchiCore !== "undefined" ? MuchiCore : null;
+    const tk = trackKey(nextT) || String(nextT.id || "");
+    const eligible = core && typeof core.isEligibleNextDeckPrebuffer === "function"
+      ? core.isEligibleNextDeckPrebuffer({
+        isNative: Boolean(IS_NATIVE),
+        showVideo: Boolean(state.showVideo),
+        isPlaying: Boolean(state.playing || wantPlay),
+        hasNextTrack: Boolean(nextT),
+        nextIsRadio: nextT.source === "radio",
+        nextStreamUrl: url,
+        alreadyPrebufferedUrl: (nextPrebufferTrackKey === tk ? nextPrebufferUrl : ""),
+      })
+      : (!IS_NATIVE && !state.showVideo && (state.playing || wantPlay) && nextT.source !== "radio" && !(nextPrebufferTrackKey === tk && nextPrebufferUrl === url));
+    if (!eligible) return;
+
+    const isLo = isLosslessStreamTrack(nextT, url);
+    if (!nextPrebufferAudioEl || nextPrebufferAudioEl === getActiveAudio() || nextPrebufferAudioEl === audio) {
+      nextPrebufferAudioEl = createShadowAudioDeck(isLo);
+    }
+    const deck = nextPrebufferAudioEl;
+    deck._isNextPrebufferDeck = true;
+    deck._isShadowDeck = true;
+    deck._isRetiredDeck = false;
+    deck._isDetachedLossless = Boolean(isLo);
+    deck._proxiedDirectFallbackTried = false;
+    if (isLo) {
+      try { deck.removeAttribute("crossorigin"); } catch {}
+    } else {
+      deck.crossOrigin = "anonymous";
+    }
+    deck.preload = "auto";
+    deck.volume = 0;
+    nextPrebufferTrackKey = tk;
+    nextPrebufferUrl = url;
+    try {
+      deck.src = url;
+      deck.load();
+    } catch {}
+  }
+
+  function attachAudioDeckEvents(el) {
+    if (!el || el._muchiDeckBound) return el;
+    el._muchiDeckBound = true;
+    const isActiveDeck = () => !el._isShadowDeck && !el._isRetiredDeck && el === getActiveAudio();
+
+    el.addEventListener("ended", () => {
+      if (!isActiveDeck()) return;
+      if (state.playing) {
+        state.playing = false;
+        updateMediaSession();
+        renderChrome();
+      }
+      next(false);
+    });
+    el.addEventListener("play", () => {
+      if (!isActiveDeck()) return;
+      state.playing = true;
+      if (!state.timer) startTimer();
+      updateMediaSession();
+      renderChrome();
+    });
+    el.addEventListener("playing", () => {
+      if (!isActiveDeck()) return;
+      onPlaybackPlaying();
+    });
+    el.addEventListener("timeupdate", () => {
+      if (!isActiveDeck()) return;
+      if (!document.hidden && !npActive) updateProgress();
+    });
+    el.addEventListener("loadedmetadata", () => {
+      if (!isActiveDeck()) return;
+      if (_webSeekTarget >= 0) {
+        try {
+          const target = _webSeekTarget;
+          _webSeekTarget = -1;
+          el.currentTime = target;
+        } catch {}
+      }
+      if (!npActive) {
+        if (el.duration && isFinite(el.duration) && el.duration > 20 && typeof maybeReconcileLyricsWithActualDuration === "function") {
+          maybeReconcileLyricsWithActualDuration(el.duration);
+        }
+        updateProgress();
+      }
+    });
+    el.addEventListener("durationchange", () => {
+      if (!isActiveDeck()) return;
+      if (!npActive) {
+        if (el.duration && isFinite(el.duration) && el.duration > 20 && typeof maybeReconcileLyricsWithActualDuration === "function") {
+          maybeReconcileLyricsWithActualDuration(el.duration);
+        }
+        updateProgress();
+      }
+    });
+    el.addEventListener("ratechange", () => {
+      if (!isActiveDeck()) return;
+      if (!npActive && typeof highlightLyric === "function") highlightLyric(position(), false);
+    });
+    el.addEventListener("seeked", () => {
+      if (!isActiveDeck()) return;
+      if (!npActive) {
+        highlightLyric(position(), true);
+        if (typeof scheduleLyricWordLoop === "function") scheduleLyricWordLoop();
+      }
+    });
+    el.addEventListener("waiting", () => {
+      if (!isActiveDeck()) return;
+      onPlaybackWaiting();
+    });
+    el.addEventListener("stalled", () => {
+      if (!isActiveDeck()) return;
+      onPlaybackWaiting();
+    });
+    el.addEventListener("progress", () => {
+      if (!isActiveDeck()) return;
+      checkBufferResume();
+    });
+    el.addEventListener("canplay", () => {
+      if (!isActiveDeck()) return;
+      if (_webSeekTarget >= 0) {
+        try {
+          const target = _webSeekTarget;
+          _webSeekTarget = -1;
+          el.currentTime = target;
+        } catch {}
+      }
+      checkBufferResume();
+    });
+    el.addEventListener("canplaythrough", () => {
+      if (!isActiveDeck()) return;
+      checkBufferResume();
+    });
+    el.addEventListener("pause", () => {
+      if (!isActiveDeck()) return;
+      if (current() && current().source === "youtube" && !current()._playingViaAudio) return;
+      if (el.ended) return;
+      if (wantPlay && state.prefs.bgPlay !== false && document.hidden) {
+        el.play().catch(() => {});
+        return;
+      }
+      if (state.playing) {
+        state.playing = false;
+        updateMediaSession();
+        renderChrome();
+      }
+    });
+    el.addEventListener("error", () => {
+      if (!isActiveDeck()) return;
+      const src = el.getAttribute("src") || el.src;
+      if (!src || src === window.location.href) return;
+      if (el.error && el.error.code === 1) return;
+      const cur = current();
+      if (!cur) return;
+      if (((cur.source === "youtube" || cur.videoId) && !cur._playingViaAudio) || npActive) return;
+      if (!el._proxiedDirectFallbackTried && !src.includes("/api/stream") && !src.includes("/api/preview/audio") && !src.startsWith("blob:") && /^https?:\/\//i.test(src)) {
+        el._proxiedDirectFallbackTried = true;
+        const proxied = `${API_BASE}/api/stream?url=${encodeURIComponent(src)}`;
+        if (cur.streamUrl === src) cur.streamUrl = proxied;
+        try {
+          el.src = proxied;
+          el.play().catch(() => {});
+          return;
+        } catch {}
+      }
+      if (cur.videoId && !cur._webYtFallbackTried) {
+        cur._webYtFallbackTried = true;
+        cur._playingViaAudio = false;
+        playYouTube(cur).catch(() => {
+          if (current() === cur) skipFailed("Stream failed");
+        });
+        return;
+      }
+      skipFailed("Stream failed");
+    });
+    return el;
+  }
+
+  function createShadowAudioDeck(detached = false) {
+    const el = document.createElement("audio");
+    el._isShadowDeck = true;
+    el._isRetiredDeck = false;
+    el._isDetachedLossless = Boolean(detached);
+    el.preload = "auto";
+    if (!detached) {
+      el.crossOrigin = "anonymous";
+    }
+    el.playsInline = true;
+    el.setAttribute("playsinline", "");
+    el.setAttribute("webkit-playsinline", "");
+    el.volume = 0;
+    attachAudioDeckEvents(el);
+    return el;
+  }
+
+  function retireAudioDeck(el) {
+    if (!el) return;
+    el._isRetiredDeck = true;
+    el._isShadowDeck = false;
+    try { el.pause(); } catch {}
+    if (el !== audio) {
+      try {
+        el.removeAttribute("src");
+        el.load();
+      } catch {}
+    }
+  }
+
+  function cancelShadowQualitySwitch(reason = "cancelled") {
+    shadowSwitchSeq += 1;
+    if (shadowReadyTimer) {
+      clearTimeout(shadowReadyTimer);
+      shadowReadyTimer = null;
+    }
+    if (shadowCatchupRaf) {
+      cancelAnimationFrame(shadowCatchupRaf);
+      shadowCatchupRaf = 0;
+    }
+    if (shadowSwitchAbort) {
+      try { shadowSwitchAbort.abort(reason); } catch {}
+      shadowSwitchAbort = null;
+    }
+    if (shadowAudioEl) {
+      const stale = shadowAudioEl;
+      shadowAudioEl = null;
+      if (stale !== getActiveAudio()) retireAudioDeck(stale);
+    }
+    const cur = current();
+    if (cur && cur._shadowSwitchLabel) {
+      delete cur._shadowSwitchLabel;
+      syncListeningQualityUi(cur);
+    }
+  }
+
+  function isLosslessStreamTrack(t, urlOverride = "") {
+    if (!t && !urlOverride) return false;
+    if (t && (t.lossless || t.qualityTier === "lossless")) return true;
+    const fmt = String((t && (t.streamFormat || t.format || t.ext)) || "").toLowerCase();
+    if (fmt === "flac" || fmt === "wav" || fmt === "alac" || fmt === "aiff") return true;
+    const u = String(urlOverride || (t && t.streamUrl) || "").toLowerCase();
+    return /\.(?:flac|wav|alac|aiff)(?:\?|$)/i.test(u) || /[?&](?:fmt|format)=(?:flac|wav|alac)\b/i.test(u) || /\/api\/lossless\//i.test(u);
+  }
+
+  function applySafeWebDsp(t = current(), urlOverride = "") {
+    if (IS_NATIVE) return;
+    if (getActiveAudio() !== audio) return;
+    if (isLosslessStreamTrack(t, urlOverride)) {
+      if (fx.src && fx.ctx) {
+        try {
+          if (fx.ctx.state === "suspended") fx.ctx.resume().catch(() => {});
+          fx.src.disconnect();
+          clearFx();
+          fx.src.connect(fx.ctx.destination);
+        } catch {}
+      }
+      return;
+    }
+    hookSound();
+  }
+
   // ── Adaptive Audio Buffering Strategy ─────────────────────────────────
   // Balances immediate start latency with smooth playback on high-bitrate
   // streams (AAC 256k, MP3 320k) under fluctuating network conditions.
@@ -4984,8 +5782,9 @@
 
   function getBufferedAhead() {
     try {
-      const pos = audio.currentTime || 0;
-      const b = audio.buffered;
+      const act = getActiveAudio();
+      const pos = act.currentTime || 0;
+      const b = act.buffered;
       if (!b || !b.length) return 0;
       for (let i = 0; i < b.length; i++) {
         if (b.start(i) <= pos + 0.35 && pos <= b.end(i)) {
@@ -5011,7 +5810,8 @@
   }
 
   function onPlaybackWaiting() {
-    if (!state.playing || audio.paused || audio.ended) return;
+    const act = getActiveAudio();
+    if (!state.playing || act.paused || act.ended) return;
     const now = performance.now();
     adaptiveBuffer.buffering = true;
     renderBufferState(true);
@@ -5029,15 +5829,16 @@
 
   function checkBufferResume() {
     if (!adaptiveBuffer.buffering) return;
+    const act = getActiveAudio();
     const ahead = getBufferedAhead();
-    const dur = audio.duration;
-    const isNearEnd = dur && isFinite(dur) && (ahead + audio.currentTime >= dur - 0.5);
+    const dur = act.duration;
+    const isNearEnd = dur && isFinite(dur) && (ahead + act.currentTime >= dur - 0.5);
 
     if (ahead >= adaptiveBuffer.targetBufferAhead || isNearEnd) {
       adaptiveBuffer.buffering = false;
       renderBufferState(false);
-      if (state.playing && audio.paused && !audio.ended) {
-        audio.play().catch(() => {});
+      if (state.playing && act.paused && !act.ended) {
+        act.play().catch(() => {});
       }
     }
   }
@@ -5073,15 +5874,62 @@
     return "fast";
   }
 
-  function resolvedQuality() {
-    const q = state.prefs.quality || "high";
+  const LISTENING_QUALITY_TIERS = [
+    { id: "auto", label: "Auto", shortLabel: "Auto", icon: "auto_awesome", sub: "Adapts to network", bitrate: "Adaptive" },
+    { id: "lossless", label: "Lossless FLAC", shortLabel: "Lossless", icon: "graphic_eq", sub: "FLAC / WAV bit-perfect", bitrate: "FLAC" },
+    { id: "high_m4a", label: "High M4A", shortLabel: "High", icon: "high_quality", sub: "AAC / M4A 256 kbps", bitrate: "256k" },
+    { id: "standard", label: "Standard", shortLabel: "Standard", icon: "music_note", sub: "Balanced 160 kbps", bitrate: "160k" },
+    { id: "data_saver", label: "Data Saver", shortLabel: "Saver", icon: "data_saver_on", sub: "Lightweight ~96 kbps", bitrate: "96k" },
+  ];
+
+  function normalizeListeningQuality(raw) {
+    const q = String(raw || "").trim().toLowerCase();
+    if (q === "auto") return "auto";
+    if (q === "lossless" || q === "hi-res" || q === "hires" || q === "flac") return "lossless";
+    if (q === "highest" || q === "high" || q === "high_m4a" || q === "m4a" || q === "320" || q === "256") return "high_m4a";
+    if (q === "standard" || q === "medium" || q === "mid") return "standard";
+    if (q === "low" || q === "data_saver" || q === "saver") return "data_saver";
+    return "high_m4a";
+  }
+
+  function effectiveQualityForApi(raw = state.prefs.quality) {
+    const q = normalizeListeningQuality(raw || "high_m4a");
     if (q === "auto") {
       const net = networkHint();
-      if (net === "slow") return "low";
+      if (net === "slow") return "data_saver";
       if (net === "mid") return "standard";
-      return "high";
+      return "high_m4a";
     }
-    return ["low", "standard", "high", "highest"].includes(q) ? q : "high";
+    return q;
+  }
+
+  function qualityTierMeta(raw = state.prefs.quality) {
+    const q = normalizeListeningQuality(raw || "high_m4a");
+    return LISTENING_QUALITY_TIERS.find((item) => item.id === q) || LISTENING_QUALITY_TIERS[2];
+  }
+
+  function listeningQualityDetailText(t = current()) {
+    const pref = normalizeListeningQuality(state.prefs.quality || "high_m4a");
+    const eff = effectiveQualityForApi(pref);
+    const meta = qualityTierMeta(pref);
+    const effMeta = qualityTierMeta(eff);
+    if (t && t._shadowSwitchLabel) return String(t._shadowSwitchLabel);
+    const needsReload = Boolean(t && t._needsQualityReload);
+    const activeFmt = needsReload ? "" : String((t && (t.streamFormat || t.format || t.ext)) || "").toUpperCase();
+    const isLo = Boolean(t && !needsReload && isLosslessStreamTrack(t) && (eff === "lossless" || isSaved(t)));
+    if (isLo) return `${activeFmt || "FLAC"} Lossless active · DSP bypassed for bit-perfect audio`;
+    if (pref === "auto") return `Auto (${effMeta.shortLabel} · ${effMeta.bitrate}) on current network`;
+    if (activeFmt) return `${meta.label} (${activeFmt}) active`;
+    return `${meta.label} · ${meta.sub}`;
+  }
+
+  function resolvedQuality() {
+    const q = normalizeListeningQuality(state.prefs.quality || "high_m4a");
+    const eff = q === "auto" ? effectiveQualityForApi("auto") : q;
+    if (eff === "data_saver") return "low";
+    if (eff === "standard") return "standard";
+    if (eff === "lossless") return "highest";
+    return "high";
   }
 
   function ytQualityVq() {
@@ -5110,12 +5958,13 @@
   }
 
   function applyPlaybackPrefs() {
+    const act = getActiveAudio();
     const rate = Number(state.prefs.speed || 1);
-    try { audio.playbackRate = rate; } catch {}
-    let vol = state.volume / 100;
-    // Even volume — single, consistent loudness trim (was 0.92/0.88/0.92).
-    audio.volume = volumeFor(state.volume, state.prefs.normalize);
-    vol = audio.volume;
+    try { act.playbackRate = rate; } catch {}
+    const cur = current();
+    const isLo = Boolean(cur && isLosslessStreamTrack(cur));
+    // Even volume — single, consistent loudness trim (was 0.92/0.88/0.92); lossless stays bit-perfect.
+    act.volume = isLo ? Math.min(1, Math.max(0, state.volume / 100)) : volumeFor(state.volume, state.prefs.normalize);
     if (state.yt && state.yt.setPlaybackRate) {
       try { state.yt.setPlaybackRate(rate); } catch {}
     }
@@ -5126,17 +5975,503 @@
       npPos = position();
       npPosAt = performance.now();
     }
-    hookSound();
+    applySafeWebDsp();
     applyYtQuality();
     nativeSyncAudioPrefs();
     if (typeof highlightLyric === "function") highlightLyric(position(), false);
   }
 
-  const QUALITY_NAMES = { low: "Low", standard: "Standard", high: "High", highest: "Highest" };
+  const QUALITY_NAMES = {
+    low: "Data Saver",
+    data_saver: "Data Saver",
+    standard: "Standard",
+    high: "High M4A",
+    high_m4a: "High M4A",
+    highest: "Lossless",
+    lossless: "Lossless",
+  };
   function qualityLabel() {
-    const auto = (state.prefs.quality || "auto") === "auto";
-    const r = resolvedQuality();
-    return auto ? `Auto · ${QUALITY_NAMES[r] || "High"}` : (QUALITY_NAMES[r] || "High");
+    const pref = normalizeListeningQuality(state.prefs.quality || "high_m4a");
+    const eff = effectiveQualityForApi(pref);
+    return pref === "auto" ? `Auto · ${QUALITY_NAMES[eff] || "High M4A"}` : (QUALITY_NAMES[eff] || "High M4A");
+  }
+
+  function syncListeningQualityUi(t = current()) {
+    const clean = normalizeListeningQuality(state.prefs.quality || "high_m4a");
+    const detail = listeningQualityDetailText(t);
+    document.querySelectorAll("[data-po-quality]").forEach((b) => {
+      const on = b.dataset.poQuality === clean;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-checked", on ? "true" : "false");
+    });
+    const poSub = $("poQualitySub");
+    if (poSub) poSub.textContent = detail;
+    document.querySelectorAll("[data-npo-quality]").forEach((b) => {
+      const on = b.dataset.npoQuality === clean;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-checked", on ? "true" : "false");
+    });
+    const npoSub = $("npoQualitySub");
+    if (npoSub) npoSub.textContent = detail;
+    if (state.view === "settings") render();
+  }
+
+  async function resolveStreamForQuality(t, targetQuality, signal = null) {
+    if (!t) return null;
+    const effTitle = String(t._resolvedTitle || t.title || "").trim();
+    const effArtist = String(t._resolvedArtist || artistName(t) || t.artist || "").trim();
+    const core = typeof MuchiCore !== "undefined" ? MuchiCore : null;
+    const pickUrl = (payload) => {
+      if (core && typeof core.pickPreferredStreamUrl === "function") {
+        return core.pickPreferredStreamUrl(payload, { apiBase: API_BASE, preferDirect: !IS_NATIVE });
+      }
+      return { url: payload.url, fallbackUrl: payload.url };
+    };
+    const syncHit = getSyncWarmStream(t.videoId || "", effTitle, effArtist, t.isrc || "", targetQuality);
+    if (syncHit && syncHit.url && !syncHit.isPreview) {
+      const picked = pickUrl(syncHit);
+      return {
+        url: picked.url,
+        fallbackUrl: picked.fallbackUrl,
+        format: syncHit.format || (syncHit.lossless ? "FLAC" : "M4A"),
+        mime: syncHit.mime || syncHit.mimeType || "",
+        bitrate: syncHit.bitrate || 0,
+        lossless: Boolean(syncHit.lossless || targetQuality === "lossless" || isLosslessStreamTrack(t, picked.url)),
+      };
+    }
+    const res = await getWarmStream(
+      t.videoId || "",
+      effTitle,
+      effArtist,
+      t._ytCandidates || [],
+      targetQuality === "lossless" ? 9000 : 7000,
+      false,
+      t.isrc || "",
+      targetQuality,
+      signal
+    ).catch(() => null);
+    if (res && res.url && !res.isPreview) {
+      const picked = pickUrl(res);
+      return {
+        url: picked.url,
+        fallbackUrl: picked.fallbackUrl,
+        format: res.format || (res.lossless ? "FLAC" : "M4A"),
+        mime: res.mime || res.mimeType || "",
+        bitrate: res.bitrate || 0,
+        lossless: Boolean(res.lossless || targetQuality === "lossless" || isLosslessStreamTrack(t, picked.url)),
+      };
+    }
+    return null;
+  }
+
+  async function performShadowQualitySwitchWeb({ t, effPrev, effNext, wasUsingAudio, preResolved = null }) {
+    cancelShadowQualitySwitch("superseded");
+    const seq = shadowSwitchSeq;
+    const targetTrackKey = trackKey(t) || String(t.id || "");
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    shadowSwitchAbort = ctrl;
+    const meta = qualityTierMeta(effNext);
+    t._shadowSwitchLabel = t._fastStartActive ? `Upgrading to ${meta.shortLabel}…` : `Preparing ${meta.shortLabel}…`;
+    syncListeningQualityUi(t);
+
+    const resolved = preResolved && preResolved.url
+      ? preResolved
+      : await resolveStreamForQuality(t, effNext, ctrl ? ctrl.signal : null);
+    if (seq !== shadowSwitchSeq || (trackKey(current()) || String((current() && current().id) || "")) !== targetTrackKey) {
+      return false;
+    }
+    if (!resolved || !resolved.url) {
+      delete t._shadowSwitchLabel;
+      syncListeningQualityUi(t);
+      if (effPrev === "lossless" && effNext !== "lossless" && t.videoId && (!t._blockedVideoIds || !t._blockedVideoIds.has(String(t.videoId))) && typeof playYouTube === "function") {
+        t._playingViaAudio = false;
+        _resumeTrackId = targetTrackKey;
+        _pendingSeek = Math.max(0, Number(position()) || 0);
+        _pendingSeekApplied = false;
+        try { await playYouTube(t, false); } catch {}
+        return true;
+      }
+      return false;
+    }
+
+    let rawUrl = String(resolved.url);
+    if (rawUrl.startsWith("/")) rawUrl = API_BASE + rawUrl;
+    const deckA = getActiveAudio();
+    const ytWasActive = !wasUsingAudio && Boolean(t.videoId && state.yt && typeof ytPlayingId === "function" && ytPlayingId() === String(t.videoId));
+    const targetIsLossless = Boolean(resolved.lossless || isLosslessStreamTrack(t, rawUrl));
+    const reuseMainDeck = !targetIsLossless && deckA !== audio;
+    const deckB = reuseMainDeck ? audio : createShadowAudioDeck(targetIsLossless);
+    if (reuseMainDeck) {
+      deckB._isShadowDeck = true;
+      deckB._isRetiredDeck = false;
+      deckB._isDetachedLossless = false;
+      attachAudioDeckEvents(deckB);
+    }
+    shadowAudioEl = deckB;
+
+    const core = typeof MuchiCore !== "undefined" ? MuchiCore : null;
+    const startedAtMs = performance.now();
+    const rate = Number(state.prefs.speed || 1);
+    const liveDur = Number(duration()) || Number(t.duration) || 0;
+    const initSeek = core && typeof core.computePredictiveSeekSec === "function"
+      ? core.computePredictiveSeekSec({ livePosSec: Math.max(0, Number(position()) || 0), durationSec: liveDur, bufferLeadSec: 0.14 })
+      : Math.max(0, Number(position()) || 0) + 0.14;
+
+    const readyOk = await new Promise((resolveReady) => {
+      let settled = false;
+      let seekIssued = false;
+      let seekCompleted = false;
+      let proxiedRetried = false;
+      let targetSeek = initSeek;
+
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        if (shadowReadyTimer) {
+          clearTimeout(shadowReadyTimer);
+          shadowReadyTimer = null;
+        }
+        deckB.removeEventListener("loadedmetadata", onMeta);
+        deckB.removeEventListener("canplay", onCanPlay);
+        deckB.removeEventListener("canplaythrough", onCanPlay);
+        deckB.removeEventListener("seeked", onSeeked);
+        deckB.removeEventListener("error", onError);
+        resolveReady(ok);
+      };
+
+      const checkReady = () => {
+        if (settled) return;
+        if (seq !== shadowSwitchSeq) { finish(false); return; }
+        const st = core && typeof core.evaluateShadowHandoffReadiness === "function"
+          ? core.evaluateShadowHandoffReadiness({
+            readyState: deckB.readyState,
+            seekCompleted,
+            startedAtMs,
+            nowMs: performance.now(),
+            timeoutMs: 10000,
+            currentTrackKey: trackKey(current()) || String((current() && current().id) || ""),
+            targetTrackKey,
+            seq,
+            activeSeq: shadowSwitchSeq,
+          })
+          : (performance.now() - startedAtMs >= 10000
+            ? "timed_out"
+            : (seekCompleted && deckB.readyState >= 3 ? "ready" : "waiting"));
+        if (st === "aborted" || st === "timed_out" || (st && (st.aborted || st.timedOut))) { finish(false); return; }
+        if (st === "ready" || (st && st.ready) || (seekCompleted && deckB.readyState >= 3)) finish(true);
+      };
+
+      const issueSeek = () => {
+        if (seekIssued || settled) return;
+        seekIssued = true;
+        const deckDur = Number(deckB.duration);
+        const effDur = Number.isFinite(deckDur) && deckDur > 0 ? deckDur : liveDur;
+        const liveNow = Math.max(0, Number(position()) || 0);
+        targetSeek = core && typeof core.computePredictiveSeekSec === "function"
+          ? core.computePredictiveSeekSec({ livePosSec: liveNow, durationSec: effDur, bufferLeadSec: 0.14 })
+          : Math.min(effDur > 1 ? effDur - 0.5 : liveNow + 0.14, liveNow + 0.14);
+        if (targetSeek <= 0.05) {
+          seekCompleted = true;
+          checkReady();
+          return;
+        }
+        try {
+          deckB.currentTime = targetSeek;
+        } catch {
+          seekCompleted = true;
+          checkReady();
+        }
+      };
+
+      const onMeta = () => {
+        if (settled) return;
+        issueSeek();
+        checkReady();
+      };
+      const onCanPlay = () => {
+        if (settled) return;
+        if (!seekIssued && deckB.readyState >= 1) issueSeek();
+        checkReady();
+      };
+      const onSeeked = () => {
+        if (settled) return;
+        seekCompleted = true;
+        checkReady();
+      };
+      const onError = () => {
+        if (settled) return;
+        if (!proxiedRetried && !rawUrl.includes("/api/stream") && /^https?:\/\//i.test(rawUrl)) {
+          proxiedRetried = true;
+          rawUrl = `${API_BASE}/api/stream?url=${encodeURIComponent(rawUrl)}`;
+          seekIssued = false;
+          seekCompleted = false;
+          deckB.src = rawUrl;
+          deckB.load();
+          return;
+        }
+        finish(false);
+      };
+
+      deckB.addEventListener("loadedmetadata", onMeta);
+      deckB.addEventListener("canplay", onCanPlay);
+      deckB.addEventListener("canplaythrough", onCanPlay);
+      deckB.addEventListener("seeked", onSeeked);
+      deckB.addEventListener("error", onError);
+      shadowReadyTimer = setTimeout(() => finish(false), 10000);
+
+      try {
+        deckB.volume = 0;
+        deckB.playbackRate = rate;
+        deckB.src = rawUrl;
+        deckB.load();
+        if (deckB.readyState >= 1) onMeta();
+      } catch {
+        finish(false);
+      }
+    });
+
+    if (!readyOk || seq !== shadowSwitchSeq || (trackKey(current()) || String((current() && current().id) || "")) !== targetTrackKey || (!state.playing && !wantPlay)) {
+      if (seq === shadowSwitchSeq) cancelShadowQualitySwitch("not_ready");
+      else if (deckB !== getActiveAudio()) retireAudioDeck(deckB);
+      return false;
+    }
+
+    let retriesUsed = 0;
+    await new Promise((resolveAlign) => {
+      const waitDeadline = performance.now() + 900;
+      const stepAlign = () => {
+        if (seq !== shadowSwitchSeq || performance.now() > waitDeadline) {
+          resolveAlign();
+          return;
+        }
+        const deckAPos = Math.max(0, Number(position()) || 0);
+        const deckBPos = Number(deckB.currentTime) || 0;
+        const deckDur = Number(deckB.duration) || liveDur;
+        const action = core && typeof core.computeShadowCatchupAction === "function"
+          ? core.computeShadowCatchupAction({
+            deckAPosSec: deckAPos,
+            targetSeekSec: deckBPos,
+            driftToleranceSec: 0.35,
+            caughtUpSlackSec: 0.04,
+            retriesUsed,
+            maxRetries: 2,
+            durationSec: deckDur,
+          })
+          : { action: deckAPos >= deckBPos - 0.04 ? "swap" : "wait", nextSeekSec: deckAPos + 0.08 };
+        if (action.action === "swap" || action.action === "abort") {
+          resolveAlign();
+          return;
+        }
+        if (action.action === "resync" || action.action === "reseek") {
+          retriesUsed += 1;
+          try { deckB.currentTime = action.nextSeekSec; } catch {}
+        }
+        shadowCatchupRaf = requestAnimationFrame(stepAlign);
+      };
+      shadowCatchupRaf = requestAnimationFrame(stepAlign);
+    });
+    shadowCatchupRaf = 0;
+
+    if (seq !== shadowSwitchSeq || (trackKey(current()) || String((current() && current().id) || "")) !== targetTrackKey || (!state.playing && !wantPlay)) {
+      if (seq === shadowSwitchSeq) cancelShadowQualitySwitch("aborted_before_swap");
+      else if (deckB !== getActiveAudio()) retireAudioDeck(deckB);
+      return false;
+    }
+
+    const deckBTargetVol = targetIsLossless
+      ? Math.min(1, Math.max(0, state.volume / 100))
+      : volumeFor(state.volume, state.prefs.normalize);
+    const deckAStartVol = deckA ? Number(deckA.volume || 0) : 0;
+
+    deckB.volume = 0;
+    try { deckB.playbackRate = rate; } catch {}
+    try {
+      const playPromise = deckB.play();
+      if (playPromise && typeof playPromise.then === "function") await playPromise;
+    } catch {
+      cancelShadowQualitySwitch("play_rejected");
+      return false;
+    }
+    if (seq !== shadowSwitchSeq) {
+      retireAudioDeck(deckB);
+      return false;
+    }
+
+    shadowAudioEl = null;
+    deckB._isShadowDeck = false;
+    deckB._isRetiredDeck = false;
+    activeAudioEl = deckB;
+    _audioTrackKey = lyricsKey(t);
+    _webSeekTarget = -1;
+    _pendingSeek = 0;
+    _pendingSeekApplied = true;
+    t._playingViaAudio = true;
+    t.streamUrl = rawUrl;
+    t.lossless = targetIsLossless;
+    t.qualityTier = effNext;
+    t.streamFormat = resolved.format || (targetIsLossless ? "FLAC" : "M4A");
+    t.streamMime = resolved.mime || "";
+    t.streamBitrate = resolved.bitrate || 0;
+    delete t._fastStartActive;
+    delete t._fastStartM4aUrl;
+    delete t._shadowSwitchLabel;
+    delete t._needsQualityReload;
+
+    if (ytWasActive && state.yt) {
+      ytSwitching = false;
+      try { state.yt.pauseVideo(); } catch {}
+    }
+    applySafeWebDsp(t, rawUrl);
+
+    const fadeStart = performance.now();
+    const fadeMs = 60;
+    const stepFade = () => {
+      const u = Math.min(1, (performance.now() - fadeStart) / fadeMs);
+      try { deckB.volume = deckBTargetVol * u; } catch {}
+      if (deckA && deckA !== deckB) {
+        try { deckA.volume = deckAStartVol * (1 - u); } catch {}
+      }
+      if (u < 1 && getActiveAudio() === deckB) {
+        requestAnimationFrame(stepFade);
+      } else {
+        try { deckB.volume = deckBTargetVol; } catch {}
+        if (deckA && deckA !== deckB) retireAudioDeck(deckA);
+      }
+    };
+    requestAnimationFrame(stepFade);
+
+    if (updateProgress._last) {
+      updateProgress._last.curStr = "";
+      updateProgress._last.seekTv = -1;
+    }
+    if (state.playing && !state.timer) startTimer();
+    else updateProgress();
+    if (typeof highlightLyric === "function") highlightLyric(position(), false);
+    if (typeof scheduleLyricWordLoop === "function") scheduleLyricWordLoop();
+    renderChrome();
+    syncListeningQualityUi(t);
+    return true;
+  }
+
+  async function applyListeningQuality(nextQ) {
+    const clean = normalizeListeningQuality(nextQ);
+    const prev = normalizeListeningQuality(state.prefs.quality || "high_m4a");
+    const effPrev = effectiveQualityForApi(prev);
+    const effNext = effectiveQualityForApi(clean);
+    state.prefs.quality = clean;
+    savePrefs();
+    applyYtQuality();
+    nativeSyncAudioPrefs();
+    const NP = nativePlayer();
+    const t = current();
+    const wasUsingAudio = Boolean(t && t._playingViaAudio);
+    const wasPlaying = Boolean(state.playing || wantPlay);
+    const resumeAt = Math.max(0, Number(position()) || 0);
+    const core = typeof MuchiCore !== "undefined" ? MuchiCore : null;
+    const strategy = core && typeof core.planQualitySwitchStrategy === "function"
+      ? core.planQualitySwitchStrategy({
+        hasTrack: Boolean(t),
+        isRadio: Boolean(t && t.source === "radio"),
+        isSaved: Boolean(t && isSaved(t)),
+        showVideo: Boolean(state.showVideo),
+        effPrev,
+        effNext,
+        needsQualityReload: Boolean(t && t._needsQualityReload),
+        wasPlaying,
+        isNative: Boolean(IS_NATIVE),
+        npActive: Boolean(npActive),
+        wasUsingAudio,
+        trackVideoId: t && t.videoId ? String(t.videoId) : "",
+        ytPlayingId: typeof ytPlayingId === "function" ? ytPlayingId() : "",
+      })
+      : (prev === clean || !t || t.source === "radio" || isSaved(t) || state.showVideo || (effPrev === effNext && !t._needsQualityReload)
+        ? "noop"
+        : (!wasPlaying
+          ? "paused_defer"
+          : (IS_NATIVE && npActive ? "native_seamless" : "web_dual_deck_audio")));
+
+    if ((strategy === "native_seamless" || strategy === "native_shadow") && NP && typeof NP.switchQuality === "function") {
+      t._shadowSwitchLabel = `Preparing ${qualityTierMeta(effNext).shortLabel}…`;
+      syncListeningQualityUi(t);
+      try {
+        await NP.switchQuality({
+          quality: effNext,
+          applyNow: true,
+          videoId: String(t.videoId || ""),
+          candidates: Array.isArray(t._ytCandidates) ? t._ytCandidates.slice(0, 5).join(",") : "",
+          title: String(t._resolvedTitle || t.title || ""),
+          artist: String(t._resolvedArtist || artistName(t) || t.artist || ""),
+          isrc: String(t.isrc || ""),
+          duration: Math.round((Number(duration()) || Number(t.duration) || 0) * 1000),
+          position: Math.round(resumeAt * 1000),
+        });
+      } catch {
+        delete t._shadowSwitchLabel;
+        syncListeningQualityUi(t);
+      }
+      return;
+    }
+
+    if (IS_NATIVE && NP && typeof NP.setQuality === "function") {
+      try { await NP.setQuality({ quality: effNext }).catch(() => {}); } catch {}
+    }
+
+    if (strategy === "noop" || prev === clean) {
+      syncListeningQualityUi(t);
+      return;
+    }
+
+    if (strategy === "yt_bitrate_update" || strategy === "yt_bitrate_only") {
+      applyYtQuality();
+      ytSwitching = false;
+      if (typeof anchorYtClock === "function") anchorYtClock(resumeAt, Boolean(state.playing), { switching: false });
+      if (updateProgress._last) {
+        updateProgress._last.curStr = "";
+        updateProgress._last.seekTv = -1;
+      }
+      if (wasPlaying && !state.timer) startTimer();
+      else updateProgress();
+      if (typeof highlightLyric === "function") highlightLyric(resumeAt, false);
+      if (typeof scheduleLyricWordLoop === "function") scheduleLyricWordLoop();
+      renderChrome();
+      syncListeningQualityUi(t);
+      return;
+    }
+
+    if (
+      strategy === "web_dual_deck_audio" ||
+      strategy === "web_shadow" ||
+      strategy === "fallback_reload" ||
+      ((strategy === "native_seamless" || strategy === "native_shadow") && wasPlaying)
+    ) {
+      if (strategy === "web_dual_deck_audio" || strategy === "web_shadow") {
+        await performShadowQualitySwitchWeb({ t, prevQuality: prev, effPrev, effNext, wasUsingAudio });
+        return;
+      }
+      delete t._shadowSwitchLabel;
+      _resumeTrackId = trackKey(t) || String(t.id || "");
+      _pendingSeek = resumeAt;
+      _pendingSeekApplied = false;
+      try { await playCurrent(false); } catch {}
+      syncListeningQualityUi(current() || t);
+      return;
+    }
+
+    if (t && (strategy === "paused_defer" || strategy === "mark_paused_reload")) {
+      if (t.url && isLosslessStreamTrack(t, t.url)) t.url = "";
+      t.streamUrl = "";
+      t._warmedAt = 0;
+      t.lossless = false;
+      t.qualityTier = "";
+      t.streamFormat = "";
+      t.format = "";
+      t.ext = "";
+      t.streamMime = "";
+      t.streamBitrate = 0;
+      t._needsQualityReload = true;
+      t._pausedResumeAt = resumeAt;
+    }
+    syncListeningQualityUi(t);
   }
 
   function baseVolume() {
@@ -5144,19 +6479,23 @@
   }
 
   function fadeInTrack() {
+    const act = getActiveAudio();
+    const cur = current();
+    const isLo = Boolean(cur && isLosslessStreamTrack(cur));
+    const target = isLo ? Math.min(1, Math.max(0, state.volume / 100)) : baseVolume();
     const fade = Number(state.prefs.crossfade || 0);
     state._xfading = false;
     if (!fade) {
-      audio.volume = baseVolume();
+      act.volume = target;
       return;
     }
-    const target = baseVolume();
-    audio.volume = 0;
+    act.volume = 0;
     const started = performance.now();
     const step = () => {
+      if (getActiveAudio() !== act) return;
       const t = Math.min(1, (performance.now() - started) / (fade * 1000));
-      audio.volume = target * t;
-      if (t < 1 && !audio.paused) requestAnimationFrame(step);
+      act.volume = target * t;
+      if (t < 1 && !act.paused) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
   }
@@ -5166,9 +6505,12 @@
     const t = current();
     if (npActive || !fade || !t || t.source === "youtube" || t.source === "radio") return;
     if (!d || d < fade + 1.5) return;
+    const act = getActiveAudio();
+    const isLo = isLosslessStreamTrack(t);
+    const target = isLo ? Math.min(1, Math.max(0, state.volume / 100)) : baseVolume();
     const left = d - p;
     if (left <= fade && left > 0) {
-      audio.volume = baseVolume() * Math.max(0, left / fade);
+      act.volume = target * Math.max(0, left / fade);
       if (left < 0.4 && !state._xfading) {
         state._xfading = true;
         next(false);
@@ -5204,10 +6546,12 @@
   function pauseForSleep() {
     if (state.sleep.timer) clearTimeout(state.sleep.timer);
     state.sleep = { mode: "off", until: 0, timer: null, preset: "off" };
+    cancelShadowQualitySwitch("sleep");
     setWantPlay(false);
     state.playing = false;
     showEl($("eqBars"), false);
-    audio.pause();
+    try { getActiveAudio().pause(); } catch {}
+    if (audio !== getActiveAudio()) { try { audio.pause(); } catch {} }
     nativePausePlayback();
     if (state.yt && state.yt.pauseVideo) {
       try { state.yt.pauseVideo(); } catch {}
@@ -5303,35 +6647,103 @@
       b.addEventListener("click", () => { setSleep(b.dataset.poSleep); hideModal(); });
     });
   }
+  const _poArtistPhotoCache = new Map();
+  function getCachedPlayerOptionArtistPhoto(t, artistLabel) {
+    const clean = String(artistLabel || artistName(t) || (t && t.artist) || "").trim();
+    if (!clean) return "";
+    const fold = clean.toLowerCase();
+    if (_poArtistPhotoCache.has(fold)) return _poArtistPhotoCache.get(fold) || "";
+    if (state.artistPage && state.artistPage.name && String(state.artistPage.name).trim().toLowerCase() === fold && state.artistPage.artwork && !String(state.artistPage.artwork).startsWith("/cover")) {
+      _poArtistPhotoCache.set(fold, state.artistPage.artwork);
+      return state.artistPage.artwork;
+    }
+    const followed = (state.following || []).find((f) => f && f.name && String(f.name).trim().toLowerCase() === fold && f.artwork && !String(f.artwork).startsWith("/cover"));
+    if (followed && followed.artwork) return followed.artwork;
+    return "";
+  }
+  function hydratePlayerOptionArtistPhoto(t, artistLabel, wrapId = "poArtistAvatarWrap") {
+    const clean = String(artistLabel || "").trim();
+    if (!clean) return;
+    const fold = clean.toLowerCase();
+    const applyAvatar = (photoUrl) => {
+      const safe = safeImageUrl(photoUrl, "");
+      if (!safe) return;
+      _poArtistPhotoCache.set(fold, safe);
+      const wrap = $(wrapId);
+      if (!wrap || wrap.dataset.artistFold !== fold) return;
+      const init = (clean.slice(0, 1) || "?").toUpperCase();
+      wrap.innerHTML = `<img class="po-artist-avatar" src="${escapeAttr(safe)}" alt="${escapeAttr(clean)}" data-err="hide-show-next" /><span class="po-artist-avatar-fallback" style="display:none">${escapeHTML(init)}</span>`;
+    };
+    Promise.resolve()
+      .then(() => typeof deezerBrowserCatalog === "function" ? deezerBrowserCatalog(clean).catch(() => null) : null)
+      .then((dzRes) => {
+        const dzPhoto = dzRes && dzRes.artist && dzRes.artist.artwork ? String(dzRes.artist.artwork) : "";
+        if (dzPhoto && !dzPhoto.startsWith("/cover")) {
+          applyAvatar(dzPhoto);
+          return;
+        }
+        return api(`/api/artist?q=${encodeURIComponent(clean)}&${glq()}`, 7000).catch(() => null).then((apiRes) => {
+          const apiPhoto = apiRes && apiRes.artwork ? String(apiRes.artwork) : "";
+          if (apiPhoto && !apiPhoto.startsWith("/cover")) applyAvatar(apiPhoto);
+        });
+      })
+      .catch(() => {});
+  }
   function openPlayerOptions() {
     const t = current();
     const saved = !!(t && isSaved(t));
-    hookSound();
+    applySafeWebDsp();
     const canDl = !!t && t.source !== "radio" && !!(t.videoId || t.trackId || t.source === "youtube" || t.source === "apple" || t.source === "itunes" || t.source === "deezer" || saved);
     const canFollow = !!(t && t.source !== "radio");
     const followingNow = !!(canFollow && isFollowing(t));
     const hasOfflineLyr = !!(t && hasOfflineSyncedLyrics(t));
     const canLyrics = !!t && t.source !== "radio";
+    const artistLabel = (t && (artistName(t) || t.artist)) || "Artist";
+    const artistInit = (String(artistLabel).trim().slice(0, 1) || "?").toUpperCase();
+    const cachedArtistPhoto = t && t.source !== "radio" ? getCachedPlayerOptionArtistPhoto(t, artistLabel) : "";
+    const artistAvatarHTML = cachedArtistPhoto
+      ? `<img class="po-artist-avatar" src="${escapeAttr(safeImageUrl(cachedArtistPhoto))}" alt="${escapeAttr(artistLabel)}" data-err="hide-show-next" /><span class="po-artist-avatar-fallback" style="display:none">${escapeHTML(artistInit)}</span>`
+      : `<span class="po-artist-avatar-fallback"><span class="material-symbols-outlined">person</span></span>`;
+    const dlInfo = t ? nativeDownloadButtonState(t) : { state: "idle", percent: 0, icon: "download", label: "Save offline", title: "Save offline" };
+    const dlOpt = downloadFormatOption(state.prefs.dlFormat || "auto");
+    const curQuality = normalizeListeningQuality(state.prefs.quality || "high_m4a");
     const ytChip = ytConnected() && t && t.videoId
-      ? `<div class="po-row"><div><strong>YouTube</strong><p>Add the current song to your account.</p></div>
+      ? `<div class="set-card po-modal-card"><div class="po-row"><div><strong>YouTube</strong><p>Add the current song to your account.</p></div>
           <div class="po-yt-actions">
-            <button type="button" class="chip-btn" id="poYtLike">Like</button>
-            <button type="button" class="chip-btn" id="poYtPl">Add to playlist</button>
-          </div></div>`
+            <button type="button" class="chip-btn po-btn" id="poYtLike"><span class="material-symbols-outlined">thumb_up</span><span>Like</span></button>
+            <button type="button" class="chip-btn po-btn" id="poYtPl"><span class="material-symbols-outlined">playlist_add</span><span>Add to playlist</span></button>
+          </div></div></div>`
       : "";
 
     showModal({
       title: "Player options",
       body: `
-        <div class="set-card">
+        <div class="set-card po-modal-card">
+          <div class="po-row po-row-quality">
+            <div style="width:100%">
+              <div class="po-quality-head">
+                <strong>Listening quality</strong>
+                <p id="poQualitySub">${escapeHTML(listeningQualityDetailText(t))}</p>
+              </div>
+              <div class="po-quality-grid" role="radiogroup" aria-label="Listening quality">
+                ${LISTENING_QUALITY_TIERS.map((tier) => {
+                  const active = curQuality === tier.id;
+                  return `<button type="button" class="chip-btn po-quality-chip${active ? " active" : ""}" data-po-quality="${escapeAttr(tier.id)}" aria-checked="${active ? "true" : "false"}" title="${escapeAttr(tier.sub)}"><span class="material-symbols-outlined">${escapeHTML(tier.icon)}</span><span>${escapeHTML(tier.shortLabel)}</span></button>`;
+                }).join("")}
+              </div>
+            </div>
+          </div>
           <div class="po-row">
-            <div><strong>${saved ? "Saved offline" : "Download song"}</strong><p>${
+            <div><strong id="poDlTitle">${saved ? "Saved offline" : "Download song"}</strong><p id="poDlSub">${
               saved ? "Already on this device — it plays without internet."
-              : canDl ? "Keep this track on the device (real audio file with cover art)."
+              : canDl ? `Format: ${escapeHTML(dlOpt.label)}${state.prefs.dlEmbedMeta !== false ? " · Metadata + art" : ""}${state.prefs.dlIncludeLyrics ? " · +.lrc" : ""}`
               : t && t.source === "radio" ? "Live radio can't be saved."
               : "Nothing to save for this item."}</p></div>
             ${canDl
-              ? `<button type="button" class="chip-btn" id="poDl">${saved ? "✓ Saved" : "Download"}</button>`
+              ? `<div class="po-yt-actions">
+                  <button type="button" class="chip-btn po-btn download-action${saved ? " on" : ""}" id="poDl" data-download-state="${escapeAttr(dlInfo.state)}"><span class="material-symbols-outlined">${escapeHTML(dlInfo.icon)}</span><span>${escapeHTML(dlInfo.label)}</span></button>
+                  <button type="button" class="chip-btn po-btn" id="poDlFormatBtn" title="Choose download format and metadata options" aria-label="Choose download format and metadata options"><span class="material-symbols-outlined">tune</span><span>${escapeHTML(dlOpt.shortLabel)}</span></button>
+                </div>`
               : ""}
           </div>
           ${canLyrics ? `
@@ -5342,29 +6754,35 @@
                 : "Save time-synced lyrics so they scroll without internet."
             }</p></div>
             <div class="po-yt-actions">
-              <button type="button" class="chip-btn" id="poSaveLyrics">
+              <button type="button" class="chip-btn po-btn" id="poSaveLyrics">
                 <span class="material-symbols-outlined">subtitles</span>
-                ${hasOfflineLyr ? "Update lyrics" : "Offline sync lyrics"}
+                <span>${hasOfflineLyr ? "Update lyrics" : "Offline sync lyrics"}</span>
               </button>
               ${hasOfflineLyr ? `
-              <button type="button" class="chip-btn" id="poExportLrc" title="Export .lrc file">
+              <button type="button" class="chip-btn po-btn" id="poExportLrc" title="Export .lrc file">
                 <span class="material-symbols-outlined">description</span>
-                .LRC
+                <span>.LRC</span>
               </button>` : ""}
             </div>
           </div>` : ""}
           ${t && t.source !== "radio" ? `
           <div class="po-row">
-            <div><strong>Playlist &amp; Artist</strong><p>${escapeHTML(artistName(t) || t.artist || "Artist")}</p></div>
+            <div>
+              <strong>Playlist &amp; Artist</strong>
+              <button type="button" class="po-artist-line" id="poArtistLine" title="Open ${escapeAttr(artistLabel)} profile">
+                <span class="po-artist-avatar-wrap" id="poArtistAvatarWrap" data-artist-fold="${escapeAttr(String(artistLabel).trim().toLowerCase())}">${artistAvatarHTML}</span>
+                <span class="po-artist-name">${escapeHTML(artistLabel)}</span>
+              </button>
+            </div>
             <div class="po-yt-actions">
-              <button type="button" class="chip-btn" id="poAddPl">+ Playlist</button>
-              ${canFollow ? `<button type="button" class="chip-btn" id="poFollow">${followingNow ? "✓ Following" : "Follow"}</button>` : ""}
-              <button type="button" class="chip-btn" id="poDetails">Details</button>
+              <button type="button" class="chip-btn po-btn" id="poAddPl"><span class="material-symbols-outlined">playlist_add</span><span>Playlist</span></button>
+              ${canFollow ? `<button type="button" class="chip-btn po-btn${followingNow ? " on" : ""}" id="poFollow" aria-pressed="${followingNow ? "true" : "false"}"><span class="material-symbols-outlined">${followingNow ? "person_check" : "person_add"}</span><span>${followingNow ? "Following" : "Follow"}</span></button>` : ""}
+              <button type="button" class="chip-btn po-btn" id="poDetails"><span class="material-symbols-outlined">info</span><span>Details</span></button>
             </div>
           </div>` : ""}
           <div class="po-row">
             <div><strong>Sleep timer</strong><p>${escapeHTML(sleepStatusLabel())}</p></div>
-            <button type="button" class="chip-btn" id="poSleep">Choose…</button>
+            <button type="button" class="chip-btn po-btn" id="poSleep"><span class="material-symbols-outlined">bedtime</span><span>Choose…</span></button>
           </div>
         </div>
         ${ytChip}`,
@@ -5372,9 +6790,56 @@
       onOk: () => {},
     });
 
+    if (t && t.source !== "radio" && artistLabel && artistLabel !== "Artist") {
+      hydratePlayerOptionArtistPhoto(t, artistLabel);
+    }
+    const modalCard = $("modalCard");
+    if (modalCard) {
+      modalCard.querySelectorAll("[data-po-quality]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const picked = normalizeListeningQuality(btn.dataset.poQuality);
+          modalCard.querySelectorAll("[data-po-quality]").forEach((b) => {
+            const on = b.dataset.poQuality === picked;
+            b.classList.toggle("active", on);
+            b.setAttribute("aria-checked", on ? "true" : "false");
+          });
+          applyListeningQuality(picked).then(() => {
+            const sub = $("poQualitySub");
+            if (sub) sub.textContent = listeningQualityDetailText(current() || t);
+          });
+          const sub = $("poQualitySub");
+          if (sub) sub.textContent = listeningQualityDetailText(t);
+        });
+      });
+    }
+    const poArtistLine = $("poArtistLine");
+    if (poArtistLine) {
+      poArtistLine.addEventListener("click", () => {
+        hideModal();
+        if (typeof openArtistFromTrack === "function" && t) openArtistFromTrack(t);
+      });
+    }
     $("poSleep").addEventListener("click", () => { hideModal(); openSleepTimerSheet(); });
     const poDl = $("poDl");
-    if (poDl) poDl.addEventListener("click", () => { hideModal(); downloadTrack(t); });
+    if (poDl) {
+      syncNativeDownloadButton(poDl, t);
+      poDl.addEventListener("click", () => { hideModal(); downloadTrack(t); });
+    }
+    const poDlFormatBtn = $("poDlFormatBtn");
+    if (poDlFormatBtn && t) {
+      poDlFormatBtn.addEventListener("click", () => {
+        openDownloadOptionsModal(t, {
+          onConfirm: (dlOpts) => {
+            openPlayerOptions();
+            downloadTrack(t, {
+              silent: !IS_NATIVE,
+              forceRedownload: Boolean(isSaved(t)),
+              ...dlOpts,
+            });
+          },
+        });
+      });
+    }
     const poSaveLyrics = $("poSaveLyrics");
     if (poSaveLyrics) poSaveLyrics.addEventListener("click", () => { hideModal(); saveSyncedLyricsForTrackInteractive(t); });
     const poExportLrc = $("poExportLrc");
@@ -5873,7 +7338,8 @@
       );
       const ytState = (state.yt && typeof state.yt.getPlayerState === "function") ? state.yt.getPlayerState() : -1;
       const ytActivelyLoaded = Boolean(cur.videoId && !cur._playingViaAudio && (ytState === 1 || ytState === 2 || ytState === 3));
-      const audioActivelyLoaded = Boolean((cur._playingViaAudio || !cur.videoId) && audio.src && audio.networkState !== HTMLMediaElement.NETWORK_EMPTY && !audio.error);
+      const actAudio = getActiveAudio();
+      const audioActivelyLoaded = Boolean((cur._playingViaAudio || !cur.videoId) && actAudio.src && actAudio.networkState !== HTMLMediaElement.NETWORK_EMPTY && !actAudio.error);
       if (hasResolvedMedia && (ytActivelyLoaded || audioActivelyLoaded || npActive)) {
         if (!state.playing) togglePlay();
         renderQueue();
@@ -8086,21 +9552,42 @@
           title: String(tr.title || ""),
           artist: String(artistName(tr) || tr.artist || ""),
           isrc: String(tr.isrc || ""),
+          quality: String(effectiveQualityForApi()),
         })).catch(() => {});
       } catch {}
     };
     preloadNative(t);
+    if (IS_NATIVE && nativePlayer() && state.prefs.ytAudio !== false && !state.showVideo) {
+      return;
+    }
     const warmResolved = (tr) => {
       if (!tr || !isCurrentWarmRequest()) return;
       preloadNative(tr);
-      if ((tr.videoId || tr.title) && !tr.streamUrl) {
-        Promise.resolve(getWarmStream(tr.videoId || "", tr.title || "", artistName(tr) || tr.artist || "", tr._ytCandidates || [], 5000, true, tr.isrc || "")).then((res) => {
+      if ((tr.videoId || tr.title) && (!tr.streamUrl || (effectiveQualityForApi() === "lossless" && !isLosslessStreamTrack(tr)))) {
+        const effQ = effectiveQualityForApi();
+        const warmTimeout = effQ === "lossless" ? 7000 : 5000;
+        Promise.resolve(getWarmStream(tr.videoId || "", tr.title || "", artistName(tr) || tr.artist || "", tr._ytCandidates || [], warmTimeout, effQ !== "lossless", tr.isrc || "")).then((res) => {
           if (!isCurrentWarmRequest()) return;
           if (res && res.url && !res.isPreview && (!IS_NATIVE || tr.source === "audius" || (res.source !== "soundcloud" && res.source !== "audius" && !/sndcdn\.com|audius\.co/i.test(res.url)))) {
-            tr.streamUrl = res.url.startsWith("/") ? API_BASE + res.url : res.url;
+            const core = typeof MuchiCore !== "undefined" ? MuchiCore : null;
+            const picked = core && typeof core.pickPreferredStreamUrl === "function"
+              ? core.pickPreferredStreamUrl(res, { apiBase: API_BASE, preferDirect: !IS_NATIVE })
+              : { url: res.url.startsWith("/") ? API_BASE + res.url : res.url };
+            const fullUrl = picked.url.startsWith("/") ? API_BASE + picked.url : picked.url;
+            tr.streamUrl = fullUrl;
             tr._isPreviewStream = false;
             if (res.videoId && !tr.videoId) tr.videoId = res.videoId;
             if (res.duration && !tr.duration) tr.duration = Number(res.duration);
+            if (res.qualityTier) tr.qualityTier = res.qualityTier;
+            if (res.format) tr.streamFormat = res.format;
+            if (typeof res.lossless === "boolean") tr.lossless = res.lossless;
+            if (!IS_NATIVE && !tr._prefetched) {
+              tr._prefetched = true;
+              fetch(fullUrl, { headers: { Range: "bytes=0-524287" } }).catch(() => {});
+            }
+            if (!IS_NATIVE && state.queue[state.index + 1] === tr) {
+              prebufferNextTrackAudioDeck(tr, fullUrl);
+            }
           }
         }).catch(() => {});
       }
@@ -8114,29 +9601,103 @@
     }
   }
 
-  // In-flight & warm stream cache: key (videoId or query) -> { promise, data, exp }
+  function getFastStartStream(videoId, title = "", artist = "", candidates = [], isrc = "", timeoutMs = 3200) {
+    return getWarmStream(videoId, title, artist, candidates, timeoutMs, true, isrc, "high_m4a");
+  }
+
+  // In-flight & warm stream cache: key (videoId or query + quality) -> { promise, data, exp }
   const warmStreamMap = new Map();
-  function getSyncWarmStream(videoId, title = "", artist = "", isrc = "") {
+  let _losslessPrewarmTimer = null;
+  let _losslessPrewarmAbort = null;
+  let _losslessPrewarmSeq = 0;
+
+  function scheduleLosslessPrewarm(t) {
+    if (_losslessPrewarmTimer) { clearTimeout(_losslessPrewarmTimer); _losslessPrewarmTimer = null; }
+    if (_losslessPrewarmAbort) { try { _losslessPrewarmAbort.abort(); } catch {} _losslessPrewarmAbort = null; }
+    const seq = ++_losslessPrewarmSeq;
+    if (!t || t.source === "radio" || isSaved(t)) return;
+    if (state.offlineMode || state.isNetworkOffline || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+    if (effectiveQualityForApi() === "lossless") return;
+    const targetKey = trackKey(t) || String(t.id || "");
+    _losslessPrewarmTimer = setTimeout(() => {
+      _losslessPrewarmTimer = null;
+      if (seq !== _losslessPrewarmSeq) return;
+      const cur = current();
+      if (!cur || (trackKey(cur) || String(cur.id || "")) !== targetKey) return;
+      if (!state.playing && !wantPlay) return;
+      if (effectiveQualityForApi() === "lossless") return;
+      const effTitle = String(cur._resolvedTitle || cur.title || "").trim();
+      const effArtist = String(cur._resolvedArtist || artistName(cur) || cur.artist || "").trim();
+      if (!cur.videoId && !effTitle && !cur.isrc) return;
+      const existing = getSyncWarmStream(cur.videoId || "", effTitle, effArtist, cur.isrc || "", "lossless");
+      if (existing && existing.url) return;
+      const NP = nativePlayer();
+      if (IS_NATIVE && NP && typeof NP.preload === "function") {
+        try {
+          Promise.resolve(NP.preload({
+            videoId: String(cur.videoId || ""),
+            candidates: Array.isArray(cur._ytCandidates) ? cur._ytCandidates.slice(0, 5).join(",") : "",
+            title: effTitle,
+            artist: effArtist,
+            isrc: String(cur.isrc || ""),
+            quality: "lossless",
+          })).catch(() => {});
+        } catch {}
+        return;
+      }
+      const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      _losslessPrewarmAbort = ctrl;
+      getWarmStream(
+        cur.videoId || "",
+        effTitle,
+        effArtist,
+        cur._ytCandidates || [],
+        6500,
+        false,
+        cur.isrc || "",
+        "lossless",
+        ctrl ? ctrl.signal : null
+      ).catch(() => {});
+    }, 1500);
+  }
+
+  function getSyncWarmStream(videoId, title = "", artist = "", isrc = "", qualityOverride = "") {
     const vid = String(videoId || "").trim();
     const cleanT = String(title || "").trim().toLowerCase();
     const cleanA = String(artist || "").trim().toLowerCase();
     const cleanIsrc = String(isrc || "").trim().toUpperCase();
-    const key = vid || (cleanT ? `q:${cleanT}|${cleanA}` : (cleanIsrc ? `isrc:${cleanIsrc}` : ""));
-    if (!key && !cleanIsrc) return null;
+    const effQ = qualityOverride ? normalizeListeningQuality(qualityOverride) : effectiveQualityForApi();
+    const core = typeof MuchiCore !== "undefined" ? MuchiCore : null;
+    const keys = core && typeof core.buildStreamCacheKeys === "function"
+      ? core.buildStreamCacheKeys({ videoId: vid, title: cleanT, artist: cleanA, isrc: cleanIsrc, qualityTier: effQ })
+      : null;
+    const key = keys ? keys.primaryKey : `${vid || (cleanT ? `q:${cleanT}|${cleanA}` : (cleanIsrc ? `isrc:${cleanIsrc}` : ""))}|q:${effQ}`;
+    if (!key) return null;
     const now = Date.now();
-    const hit = (cleanIsrc ? warmStreamMap.get(`isrc:${cleanIsrc}`) : null) || warmStreamMap.get(key) || (vid && cleanT ? warmStreamMap.get(`q:${cleanT}|${cleanA}`) : null);
+    const isrcKey = keys ? keys.isrcKey : (cleanIsrc ? `isrc:${cleanIsrc}|q:${effQ}` : "");
+    const queryKey = keys ? keys.queryKey : (vid && cleanT ? `q:${cleanT}|${cleanA}|q:${effQ}` : "");
+    const hit = (isrcKey ? warmStreamMap.get(isrcKey) : null) || warmStreamMap.get(key) || (queryKey ? warmStreamMap.get(queryKey) : null);
     if (hit && hit.exp > now && hit.data) return hit.data;
     return null;
   }
-  function getWarmStream(videoId, title = "", artist = "", candidates = [], timeoutMs = 4000, fast = false, isrc = "") {
+  function getWarmStream(videoId, title = "", artist = "", candidates = [], timeoutMs = 4000, fast = false, isrc = "", qualityOverride = "", abortSignal = null) {
     const vid = String(videoId || "").trim();
     const cleanT = String(title || "").trim().toLowerCase();
     const cleanA = String(artist || "").trim().toLowerCase();
     const cleanIsrc = String(isrc || "").trim().toUpperCase();
-    const key = vid || (cleanT ? `q:${cleanT}|${cleanA}` : (cleanIsrc ? `isrc:${cleanIsrc}` : ""));
-    if (!key && !cleanIsrc) return Promise.resolve(null);
+    const effQ = qualityOverride ? normalizeListeningQuality(qualityOverride) : effectiveQualityForApi();
+    const core = typeof MuchiCore !== "undefined" ? MuchiCore : null;
+    const keys = core && typeof core.buildStreamCacheKeys === "function"
+      ? core.buildStreamCacheKeys({ videoId: vid, title: cleanT, artist: cleanA, isrc: cleanIsrc, qualityTier: effQ })
+      : null;
+    const key = keys ? keys.primaryKey : "";
+    const baseKey = vid || (cleanT ? `q:${cleanT}|${cleanA}` : (cleanIsrc ? `isrc:${cleanIsrc}` : ""));
+    if (!baseKey && !cleanIsrc) return Promise.resolve(null);
+    const cacheKey = key || `${baseKey}|q:${effQ}`;
+    const isrcCacheKey = (keys && keys.isrcKey) || (cleanIsrc ? `isrc:${cleanIsrc}|q:${effQ}` : "");
+    const queryCacheKey = (keys && keys.queryKey) || (cleanT ? `q:${cleanT}|${cleanA}|q:${effQ}` : "");
     const now = Date.now();
-    const hit = (cleanIsrc ? warmStreamMap.get(`isrc:${cleanIsrc}`) : null) || warmStreamMap.get(key) || (vid && cleanT ? warmStreamMap.get(`q:${cleanT}|${cleanA}`) : null);
+    const hit = (isrcCacheKey ? warmStreamMap.get(isrcCacheKey) : null) || warmStreamMap.get(cacheKey) || (vid && queryCacheKey ? warmStreamMap.get(queryCacheKey) : null);
     if (hit && hit.exp > now) {
       if (hit.data) return Promise.resolve(hit.data);
       if (hit.promise) {
@@ -8150,39 +9711,41 @@
       ? `&candidates=${encodeURIComponent(candidates.slice(0, 5).join(","))}`
       : "";
     const isrcParam = cleanIsrc ? `&isrc=${encodeURIComponent(cleanIsrc)}` : "";
-    const fastParam = fast ? "&fast=1" : "";
+    const fastParam = (fast && effQ !== "lossless") ? "&fast=1" : "";
+    const apiOpts = abortSignal ? { signal: abortSignal } : undefined;
     const p = api(
-      `/api/yt/stream?v=${encodeURIComponent(vid)}&title=${encodeURIComponent(title || "")}&artist=${encodeURIComponent(artist || "")}${isrcParam}${candParam}${fastParam}&allowPreview=0`,
-      timeoutMs
+      `/api/yt/stream?v=${encodeURIComponent(vid)}&title=${encodeURIComponent(title || "")}&artist=${encodeURIComponent(artist || "")}${isrcParam}${candParam}${fastParam}&quality=${encodeURIComponent(effQ)}&allowPreview=0`,
+      timeoutMs,
+      apiOpts
     ).then((d) => {
       if (d && d.url && !d.isPreview) {
         if (isOneMinuteCappedStreamUrl(d.url) || d.source === "soundcloud" || d.source === "audius" || isUnwantedRemixStreamUrl(d.url, "youtube")) {
-          warmStreamMap.delete(key);
-          if (cleanIsrc) warmStreamMap.delete(`isrc:${cleanIsrc}`);
+          warmStreamMap.delete(cacheKey);
+          if (isrcCacheKey) warmStreamMap.delete(isrcCacheKey);
           return null;
         }
         if (d.url.startsWith("/")) d.url = API_BASE + d.url;
         const entry = { data: d, promise: null, exp: Date.now() + 12 * 60 * 1000 };
-        warmStreamMap.set(key, entry);
-        if (d.videoId) warmStreamMap.set(String(d.videoId), entry);
-        if (cleanT) warmStreamMap.set(`q:${cleanT}|${cleanA}`, entry);
-        if (cleanIsrc) warmStreamMap.set(`isrc:${cleanIsrc}`, entry);
+        warmStreamMap.set(cacheKey, entry);
+        if (d.videoId) warmStreamMap.set(`${String(d.videoId)}|q:${effQ}`, entry);
+        if (queryCacheKey) warmStreamMap.set(queryCacheKey, entry);
+        if (isrcCacheKey) warmStreamMap.set(isrcCacheKey, entry);
         return d;
       }
-      warmStreamMap.delete(key);
-      if (cleanIsrc) warmStreamMap.delete(`isrc:${cleanIsrc}`);
+      warmStreamMap.delete(cacheKey);
+      if (isrcCacheKey) warmStreamMap.delete(isrcCacheKey);
       return null;
     }).catch(() => {
-      warmStreamMap.delete(key);
-      if (cleanIsrc) warmStreamMap.delete(`isrc:${cleanIsrc}`);
+      warmStreamMap.delete(cacheKey);
+      if (isrcCacheKey) warmStreamMap.delete(isrcCacheKey);
       return null;
     });
     if (warmStreamMap.size > 200) {
       const oldest = warmStreamMap.keys().next().value;
       if (oldest) warmStreamMap.delete(oldest);
     }
-    warmStreamMap.set(key, { data: null, promise: p, exp: now + 30000 });
-    if (cleanIsrc) warmStreamMap.set(`isrc:${cleanIsrc}`, { data: null, promise: p, exp: now + 30000 });
+    warmStreamMap.set(cacheKey, { data: null, promise: p, exp: now + 30000 });
+    if (isrcCacheKey) warmStreamMap.set(isrcCacheKey, { data: null, promise: p, exp: now + 30000 });
     return p;
   }
 
@@ -8293,6 +9856,9 @@
           t._isPreviewStream = false;
           if (warm.videoId && !t.videoId) t.videoId = warm.videoId;
           if (warm.duration && !t.duration) t.duration = Number(warm.duration);
+          if (warm.qualityTier) t.qualityTier = warm.qualityTier;
+          if (warm.format) t.streamFormat = warm.format;
+          if (typeof warm.lossless === "boolean") t.lossless = warm.lossless;
           return t.streamUrl;
         }
       } catch {}
@@ -8301,14 +9867,18 @@
       ? `&candidates=${encodeURIComponent(t._ytCandidates.slice(0, 5).join(","))}`
       : "";
     const isrcParam = (t && t.isrc) ? `&isrc=${encodeURIComponent(t.isrc)}` : "";
+    const qParam = `&quality=${encodeURIComponent(typeof effectiveQualityForApi === "function" ? effectiveQualityForApi() : ((state && state.prefs && state.prefs.quality) || "high_m4a"))}`;
     if (!skipYtStream && (t.videoId || effTitle)) {
       try {
-        const sData = await api(`/api/yt/stream?v=${encodeURIComponent(t.videoId || "")}&title=${encodeURIComponent(effTitle)}&artist=${encodeURIComponent(t._resolvedArtist || t.artist || "")}${isrcParam}${candParam}&allowPreview=0`, 6500);
+        const sData = await api(`/api/yt/stream?v=${encodeURIComponent(t.videoId || "")}&title=${encodeURIComponent(effTitle)}&artist=${encodeURIComponent(t._resolvedArtist || t.artist || "")}${isrcParam}${candParam}${qParam}&allowPreview=0`, 6500);
         if (sData && sData.url && !sData.isPreview && !isUnwantedRemixStreamUrl(sData.url, t.source) && (t.source === "audius" || (sData.source !== "soundcloud" && sData.source !== "audius"))) {
           t.streamUrl = sData.url.startsWith("/") ? API_BASE + sData.url : sData.url;
           t._isPreviewStream = false;
           if (sData.videoId && !t.videoId) t.videoId = sData.videoId;
           if (sData.duration && !t.duration) t.duration = Number(sData.duration);
+          if (sData.qualityTier) t.qualityTier = sData.qualityTier;
+          if (sData.format) t.streamFormat = sData.format;
+          if (typeof sData.lossless === "boolean") t.lossless = sData.lossless;
           return t.streamUrl;
         }
       } catch {}
@@ -8323,24 +9893,30 @@
     const primaryArtist = rawArtist.split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\swith\s|\/)\s*/i)[0].trim() || rawArtist;
     if (cleanTitle) {
       try {
-        const sData = await api(`/api/yt/stream?title=${encodeURIComponent(cleanTitle)}&artist=${encodeURIComponent(primaryArtist)}${isrcParam}${candParam}&allowPreview=0&refresh=1`, 6000);
+        const sData = await api(`/api/yt/stream?title=${encodeURIComponent(cleanTitle)}&artist=${encodeURIComponent(primaryArtist)}${isrcParam}${candParam}${qParam}&allowPreview=0&refresh=1`, 6000);
         if (sData && sData.url && !sData.isPreview && !isUnwantedRemixStreamUrl(sData.url, t.source)) {
           t.streamUrl = sData.url.startsWith("/") ? API_BASE + sData.url : sData.url;
           t._isPreviewStream = false;
           if (sData.videoId && !t.videoId) t.videoId = sData.videoId;
           if (sData.duration && !t.duration) t.duration = Number(sData.duration);
+          if (sData.qualityTier) t.qualityTier = sData.qualityTier;
+          if (sData.format) t.streamFormat = sData.format;
+          if (typeof sData.lossless === "boolean") t.lossless = sData.lossless;
           return t.streamUrl;
         }
       } catch {}
       if (!isUnwantedRemixCandidateTitle(rawTitle, rawTitle)) {
         try {
-          const aData = await api(`/api/yt/stream?title=${encodeURIComponent(cleanTitle)}&artist=${encodeURIComponent(primaryArtist)}${isrcParam}&allowPreview=0&refresh=1&allowAudius=1`, 6000);
+          const aData = await api(`/api/yt/stream?title=${encodeURIComponent(cleanTitle)}&artist=${encodeURIComponent(primaryArtist)}${isrcParam}${qParam}&allowPreview=0&refresh=1&allowAudius=1`, 6000);
           if (aData && aData.url && !aData.isPreview && !isOneMinuteCappedStreamUrl(aData.url)) {
             t.streamUrl = aData.url.startsWith("/") ? API_BASE + aData.url : aData.url;
             t._isPreviewStream = false;
             t._allowFallbackAudioUrl = true;
             if (aData.videoId && !t.videoId) t.videoId = aData.videoId;
             if (aData.duration && !t.duration) t.duration = Number(aData.duration);
+            if (aData.qualityTier) t.qualityTier = aData.qualityTier;
+            if (aData.format) t.streamFormat = aData.format;
+            if (typeof aData.lossless === "boolean") t.lossless = aData.lossless;
             return t.streamUrl;
           }
         } catch {}
@@ -8352,12 +9928,15 @@
       if (repaired && repaired.title && repaired.artist) {
         const repIsrc = (t && t.isrc) ? `&isrc=${encodeURIComponent(t.isrc)}` : "";
         try {
-          const cData = await api(`/api/yt/stream?title=${encodeURIComponent(repaired.title)}&artist=${encodeURIComponent(repaired.artist)}${repIsrc}&allowPreview=0&refresh=1&catalogTried=1`, 6500);
+          const cData = await api(`/api/yt/stream?title=${encodeURIComponent(repaired.title)}&artist=${encodeURIComponent(repaired.artist)}${repIsrc}${qParam}&allowPreview=0&refresh=1&catalogTried=1`, 6500);
           if (cData && cData.url && !cData.isPreview && !isUnwantedRemixStreamUrl(cData.url, t.source) && (t.source === "audius" || (cData.source !== "soundcloud" && cData.source !== "audius"))) {
             t.streamUrl = cData.url.startsWith("/") ? API_BASE + cData.url : cData.url;
             t._isPreviewStream = false;
             if (cData.videoId) t.videoId = cData.videoId;
             if (cData.duration && !t.duration) t.duration = Number(cData.duration);
+            if (cData.qualityTier) t.qualityTier = cData.qualityTier;
+            if (cData.format) t.streamFormat = cData.format;
+            if (typeof cData.lossless === "boolean") t.lossless = cData.lossless;
             return t.streamUrl;
           }
         } catch {}
@@ -8570,6 +10149,7 @@
       _resumeTrackId = null;
     }
     const gen = ++playGen;
+    cancelShadowQualitySwitch("track_changed");
     savePlayerSession(true);
     playCurrentInFlight = true;
     t._playingViaAudio = false;
@@ -8598,11 +10178,18 @@
       t._catalogIdentityRepaired = false;
       delete t._resolvedTitle;
       delete t._resolvedArtist;
+      delete t._needsQualityReload;
+      delete t._pausedResumeAt;
+      delete t._fastStartActive;
+      delete t._fastStartM4aUrl;
+      delete t._shadowSwitchLabel;
       if (t._isPreviewStream) {
         t.streamUrl = "";
         t._isPreviewStream = false;
       }
     }
+    coldLosslessSeq += 1;
+    cancelShadowQualitySwitch("new_track");
     state.playing = true;
     setWantPlay(true);
     if (reset) {
@@ -8692,6 +10279,8 @@
           renderChrome();
           updateProgress();
           if (state.view === "now" && gen === playGen) render();
+          if (typeof highlightLyric === "function") highlightLyric(position(), true);
+          if (typeof scheduleLyricWordLoop === "function") scheduleLyricWordLoop();
           return;
         } else {
           state.playing = false;
@@ -8719,31 +10308,129 @@
       const needsResolve =
         !t.videoId && !t.streamUrl && !t.url &&
         t.source !== "audius" && t.source !== "radio";
-      if (needsResolve) {
+      if (needsResolve && !(useNativeAudioPipe && t.title)) {
         if (t.title) {
           getWarmStream(t.videoId || "", t._resolvedTitle || t.title || "", t._resolvedArtist || artistName(t) || t.artist || "", t._ytCandidates || [], 3000, true, t.isrc || "").catch(() => {});
         }
-        if (useNativeAudioPipe && t.title) {
-          resolveYouTubePlay(t)
-            .then(() => {
-              if (gen === playGen && current() === t && typeof syncPlayingTrackRows === "function") {
-                syncPlayingTrackRows();
-              }
-            })
-            .catch(() => {});
-        } else {
-          renderBufferState(true);
-          try {
-            await resolveYouTubePlay(t);
-          } finally {
-            if (gen === playGen) {
-              renderBufferState(false);
-              renderChrome();
-            }
+        renderBufferState(true);
+        try {
+          await resolveYouTubePlay(t);
+        } finally {
+          if (gen === playGen) {
+            renderBufferState(false);
+            renderChrome();
           }
         }
       }
       if (gen !== playGen) return;
+
+      const effQNow = effectiveQualityForApi();
+      const coldCore = typeof MuchiCore !== "undefined" ? MuchiCore : null;
+      const effTitleNow = String(t._resolvedTitle || t.title || "").trim();
+      const effArtistNow = String(t._resolvedArtist || artistName(t) || t.artist || "").trim();
+      const syncLosslessHit = (!IS_NATIVE && !useNativeAudioPipe && !state.showVideo && effQNow === "lossless" && t.source !== "radio")
+        ? getSyncWarmStream(t.videoId || "", effTitleNow, effArtistNow, t.isrc || "", "lossless")
+        : null;
+      const coldStrategy = coldCore && typeof coldCore.planColdStartStrategy === "function"
+        ? coldCore.planColdStartStrategy({
+          isNative: Boolean(IS_NATIVE),
+          useNativeAudioPipe: Boolean(useNativeAudioPipe),
+          showVideo: Boolean(state.showVideo),
+          isRadio: t.source === "radio",
+          isOffline: Boolean(hasOfflinePlayback || isNetworkOff),
+          qualityTier: effQNow,
+          hasWarmLossless: Boolean(syncLosslessHit && syncLosslessHit.url),
+          hasTrackStream: Boolean(t.streamUrl && !t._isPreviewStream),
+          isLosslessStream: isLosslessStreamTrack(t),
+          hasVideoOrTitle: Boolean(t.videoId || effTitleNow),
+        })
+        : "standard";
+
+      if (coldStrategy === "direct_lossless") {
+        if (syncLosslessHit && syncLosslessHit.url) {
+          const pickedLo = coldCore && typeof coldCore.pickPreferredStreamUrl === "function"
+            ? coldCore.pickPreferredStreamUrl(syncLosslessHit, { apiBase: API_BASE, preferDirect: true })
+            : { url: syncLosslessHit.url.startsWith("/") ? API_BASE + syncLosslessHit.url : syncLosslessHit.url };
+          t.streamUrl = pickedLo.url;
+          t._isPreviewStream = false;
+          t.lossless = Boolean(syncLosslessHit.lossless !== false);
+          t.qualityTier = "lossless";
+          t.streamFormat = syncLosslessHit.format || "FLAC";
+          if (syncLosslessHit.duration && !t.duration) t.duration = Number(syncLosslessHit.duration);
+        }
+        t._playingViaAudio = true;
+      } else if (coldStrategy === "instant_m4a_with_shadow_lossless") {
+        const myColdSeq = coldLosslessSeq;
+        const cachedFastM4aUrl = (t.streamUrl && !t._isPreviewStream && !isLosslessStreamTrack(t)) ? t.streamUrl : "";
+        if (cachedFastM4aUrl) t.streamUrl = "";
+        const losslessPromise = resolveStreamForQuality(t, "lossless").catch(() => null);
+        const fastM4aPromise = cachedFastM4aUrl
+          ? Promise.resolve({ url: cachedFastM4aUrl, format: t.streamFormat || "M4A", qualityTier: "high_m4a", lossless: false })
+          : getFastStartStream(t.videoId || "", effTitleNow, effArtistNow, t._ytCandidates || [], t.isrc || "", 3200).catch(() => null);
+
+        const raceWin = await Promise.race([
+          losslessPromise.then((res) => ({ kind: "lossless", res })),
+          new Promise((resolve) => setTimeout(() => resolve({ kind: "timeout", res: null }), 220)),
+        ]);
+        if (gen !== playGen) return;
+
+        if (raceWin && raceWin.kind === "lossless" && raceWin.res && raceWin.res.url) {
+          t.streamUrl = raceWin.res.url;
+          t._isPreviewStream = false;
+          t.lossless = Boolean(raceWin.res.lossless);
+          t.qualityTier = "lossless";
+          t.streamFormat = raceWin.res.format || "FLAC";
+          t._playingViaAudio = true;
+        } else {
+          const fastRes = await fastM4aPromise;
+          if (gen !== playGen) return;
+          if (fastRes && fastRes.url && !fastRes.isPreview) {
+            const fastUrl = fastRes.url.startsWith("/") ? API_BASE + fastRes.url : fastRes.url;
+            t._fastStartActive = true;
+            t._fastStartM4aUrl = fastUrl;
+            t._allowFallbackAudioUrl = true;
+            t.lossless = false;
+            t.qualityTier = "high_m4a";
+            t.streamFormat = fastRes.format || "M4A";
+            t._shadowSwitchLabel = "Loading Lossless FLAC…";
+            t._playingViaAudio = true;
+            const targetColdKey = trackKey(t) || String(t.id || "");
+            losslessPromise.then((lRes) => {
+              if (myColdSeq !== coldLosslessSeq || gen !== playGen) return;
+              const curNow = current();
+              if (!curNow || (trackKey(curNow) || String(curNow.id || "")) !== targetColdKey) return;
+              if (lRes && lRes.url && (state.playing || wantPlay) && effectiveQualityForApi() === "lossless") {
+                performShadowQualitySwitchWeb({
+                  t: curNow,
+                  effPrev: "high_m4a",
+                  effNext: "lossless",
+                  wasUsingAudio: true,
+                  preResolved: lRes,
+                }).catch(() => {});
+              } else {
+                delete curNow._shadowSwitchLabel;
+                syncListeningQualityUi(curNow);
+              }
+            }).catch(() => {
+              if (myColdSeq === coldLosslessSeq && current() === t) {
+                delete t._shadowSwitchLabel;
+                syncListeningQualityUi(t);
+              }
+            });
+          } else {
+            const lFallback = await losslessPromise;
+            if (gen !== playGen) return;
+            if (lFallback && lFallback.url) {
+              t.streamUrl = lFallback.url;
+              t._isPreviewStream = false;
+              t.lossless = Boolean(lFallback.lossless);
+              t.qualityTier = "lossless";
+              t.streamFormat = lFallback.format || "FLAC";
+              t._playingViaAudio = true;
+            }
+          }
+        }
+      }
 
       if ((t.videoId || (useNativeAudioPipe && t.title && !t.streamUrl && !t.url && t.source !== "audius" && t.source !== "radio")) && !t._playingViaAudio) {
         // On native shells, play YouTube as a background audio stream when
@@ -8754,16 +10441,13 @@
         const usedNative = await playYtWithAudio(t, reset);
         if (usedNative) {
           // resolved + handed to native player; nothing more to do here
+        } else if (IS_NATIVE && nativePlayer() && !state.showVideo) {
+          throw new Error("Native audio unavailable");
         } else {
           try {
             if (!t.videoId) await resolveYouTubePlay(t);
             if (gen !== playGen) return;
-            if (IS_NATIVE && nativePlayer() && !state.showVideo) {
-              const okFallback = await playFallbackAudioForTrack(t);
-              if (!okFallback) {
-                throw new Error("Native audio unavailable");
-              }
-            } else if (!state.showVideo) {
+            if (!state.showVideo) {
               const okFallback = await playFallbackAudioForTrack(t);
               if (!okFallback) {
                 if (t.videoId) {
@@ -8778,7 +10462,6 @@
             }
           } catch (ytErr) {
             if (gen !== playGen) return;
-            if (IS_NATIVE && nativePlayer() && !state.showVideo) throw ytErr;
             const okFallback = await playFallbackAudioForTrack(t);
             if (!okFallback) {
               if (t.videoId) {
@@ -8794,7 +10477,7 @@
           }
         }
       }
-      else if (t.source === "youtube" && !t.streamUrl && !t.url) throw new Error("No video");
+      else if (t.source === "youtube" && !t.streamUrl && !t._fastStartM4aUrl && !t.url) throw new Error("No video");
       else {
         t._playingViaAudio = true;
         await playAudio(t);
@@ -8807,6 +10490,7 @@
       if (!isNetworkOff) {
         const postPlayWarm = () => {
           if (gen !== playGen) return;
+          scheduleLosslessPrewarm(t);
           if (!t._fromNativeAppCache) {
             loadQueueRecs(t);
           }
@@ -8814,7 +10498,7 @@
           if (remainingUpcoming <= 2 && t.source !== "radio") {
             fillRelatedQueue(t);
           }
-          if (!IS_NATIVE && state.index + 1 < state.queue.length) {
+          if (state.index + 1 < state.queue.length) {
             warmTrack(state.queue[state.index + 1]);
           }
           if (state.index + 2 < state.queue.length) {
@@ -8853,6 +10537,27 @@
             return;
           }
         } catch {}
+        if (!IS_NATIVE && !t._webYtFallbackTried && t.videoId) {
+          t._webYtFallbackTried = true;
+          try {
+            t._playingViaAudio = false;
+            await playYouTube(t, false);
+            if (gen !== playGen) return;
+            failSkip = 0;
+            state.playing = true;
+            setWantPlay(true);
+            showEl($("eqBars"), true);
+            updateMediaSession();
+            updateWakeLock();
+            startTimer();
+            renderChrome();
+            updateProgress();
+            if (state.view === "now" && gen === playGen) render();
+            if (typeof highlightLyric === "function") highlightLyric(position(), true);
+            if (typeof scheduleLyricWordLoop === "function") scheduleLyricWordLoop();
+            return;
+          } catch {}
+        }
       }
       // Last-chance offline fallback if network failed unexpectedly (e.g. data turned off)
       try {
@@ -8878,6 +10583,11 @@
       if (gen === playGen) playCurrentInFlight = false;
     }
     if (state.view === "now" && gen === playGen) render();
+    if (gen === playGen) {
+      if (typeof highlightLyric === "function") highlightLyric(position(), true);
+      if (typeof scheduleLyricWordLoop === "function") scheduleLyricWordLoop();
+      if (typeof syncListeningQualityUi === "function") syncListeningQualityUi(t);
+    }
   }
 
   // Try to play a YouTube track through the native audio pipeline connected to Cloudflare backend
@@ -8908,16 +10618,18 @@
           resolvedStream = syncWarm.url.startsWith("/") ? API_BASE + syncWarm.url : syncWarm.url;
           if (syncWarm.videoId && !t.videoId) t.videoId = syncWarm.videoId;
           if (syncWarm.duration && !dur) dur = Number(syncWarm.duration);
-        } else if (IS_NATIVE && nativePlayer()) {
-          if (!(t._fromNativeAppCache && t.videoId)) {
-            getWarmStream(t.videoId || "", t.title || "", artistName(t) || t.artist || "", t._ytCandidates || [], 3000, true, t.isrc || "").catch(() => {});
-          }
-        } else {
+          if (syncWarm.qualityTier) t.qualityTier = syncWarm.qualityTier;
+          if (syncWarm.format) t.streamFormat = syncWarm.format;
+          if (typeof syncWarm.lossless === "boolean") t.lossless = syncWarm.lossless;
+        } else if (!(IS_NATIVE && nativePlayer())) {
           const warm = await getWarmStream(t.videoId || "", t.title || "", artistName(t) || t.artist || "", t._ytCandidates || [], 3000, true, t.isrc || "");
           if (warm && warm.url && !warm.isPreview && !isOneMinuteCappedStreamUrl(warm.url) && (t.source === "audius" || (warm.source !== "soundcloud" && warm.source !== "audius" && !/sndcdn\.com|audius\.co/i.test(warm.url)))) {
             resolvedStream = warm.url.startsWith("/") ? API_BASE + warm.url : warm.url;
             if (warm.videoId && !t.videoId) t.videoId = warm.videoId;
             if (warm.duration && !dur) dur = Number(warm.duration);
+            if (warm.qualityTier) t.qualityTier = warm.qualityTier;
+            if (warm.format) t.streamFormat = warm.format;
+            if (typeof warm.lossless === "boolean") t.lossless = warm.lossless;
           }
         }
       } catch {}
@@ -8945,7 +10657,8 @@
     }
     t._playingViaAudio = true;
     await playAudio(t);
-    return (!!nativePlayer() && npActive) || !audio.paused;
+    const actPlay = getActiveAudio();
+    return (!!nativePlayer() && npActive) || !actPlay.paused;
   }
 
   function pauseYouTubeSink() {
@@ -8959,7 +10672,8 @@
   // native service to release its sink before starting another one.
   function stopOthers(keep) {
     if (keep !== "audio") {
-      try { audio.pause(); } catch {}
+      try { getActiveAudio().pause(); } catch {}
+      if (audio !== getActiveAudio()) { try { audio.pause(); } catch {} }
     }
     const nativeStop = keep !== "native" ? nativeStopPlayback() : Promise.resolve();
     if (keep !== "yt") pauseYouTubeSink();
@@ -9040,7 +10754,7 @@
       if (t.url && !t._allowFallbackAudioUrl && isUnwantedRemixStreamUrl(t.url, t.source)) {
         t.url = "";
       }
-      url = t.streamUrl || t.url || "";
+      url = (t._fastStartActive && t._fastStartM4aUrl) ? t._fastStartM4aUrl : (t.streamUrl || t.url || "");
       if (IS_NATIVE && nativePlayer() && (t.videoId || t.title) && !t._nativeOnDeviceTried && !url) {
         url = `yt:${t.videoId || ""}`;
         t._nativeOnDeviceTried = true;
@@ -9089,11 +10803,15 @@
       } else if (t.videoId) {
         try {
           const isrcParam = (t && t.isrc) ? `&isrc=${encodeURIComponent(t.isrc)}` : "";
-          const sData = await api(`/api/yt/stream?v=${encodeURIComponent(t.videoId)}&title=${encodeURIComponent(t.title || "")}&artist=${encodeURIComponent(artistName(t) || t.artist || "")}${isrcParam}`, 6000);
+          const qParam = `&quality=${encodeURIComponent(effectiveQualityForApi())}`;
+          const sData = await api(`/api/yt/stream?v=${encodeURIComponent(t.videoId)}&title=${encodeURIComponent(t.title || "")}&artist=${encodeURIComponent(artistName(t) || t.artist || "")}${isrcParam}${qParam}`, 6000);
           if (sData && sData.url) {
             url = sData.url;
             t.streamUrl = url;
             if (sData.duration && !t.duration) t.duration = Number(sData.duration);
+            if (sData.qualityTier) t.qualityTier = sData.qualityTier;
+            if (sData.format) t.streamFormat = sData.format;
+            if (typeof sData.lossless === "boolean") t.lossless = sData.lossless;
           }
         } catch {}
       }
@@ -9173,6 +10891,7 @@
     const t = current();
     if (!t || !url) return;
     if (url.startsWith("/")) url = API_BASE + url;
+    cancelShadowQualitySwitch("new_audio_web");
     // WebView audio is the sink being kept; release native/YouTube first.
     await stopOthers("audio");
     t._playingViaAudio = true;
@@ -9181,19 +10900,55 @@
     adaptiveBuffer.buffering = false;
     adaptiveBuffer.startTime = performance.now();
     renderBufferState(false);
-    if (_audioTrackKey !== tKey || audio.src !== url) {
+
+    const prevDeck = getActiveAudio();
+    const isLoTarget = isLosslessStreamTrack(t, url);
+    const canPromoteNextDeck = Boolean(
+      !IS_NATIVE &&
+      isLoTarget &&
+      nextPrebufferAudioEl &&
+      nextPrebufferTrackKey === tKey &&
+      nextPrebufferUrl === url &&
+      nextPrebufferAudioEl.readyState >= 2 &&
+      nextPrebufferAudioEl !== prevDeck
+    );
+    const wantDetachedLossless = !IS_NATIVE && isLoTarget && (Boolean(fx.src) || !url.includes("/api/stream"));
+    let act = canPromoteNextDeck
+      ? nextPrebufferAudioEl
+      : (wantDetachedLossless ? createShadowAudioDeck(true) : audio);
+    if (canPromoteNextDeck) {
+      nextPrebufferAudioEl = null;
+      nextPrebufferTrackKey = "";
+      nextPrebufferUrl = "";
+      act._isNextPrebufferDeck = false;
+    } else if (nextPrebufferAudioEl && nextPrebufferTrackKey !== tKey) {
+      clearNextTrackPrebuffer();
+    }
+    if (prevDeck && prevDeck !== act) {
+      retireAudioDeck(prevDeck);
+    }
+    act._isShadowDeck = false;
+    act._isRetiredDeck = false;
+    activeAudioEl = act;
+    attachAudioDeckEvents(act);
+
+    if (_audioTrackKey !== tKey || act.src !== url) {
       _audioTrackKey = tKey;
       _webSeekTarget = -1;
-      audio.src = url;
+      act._proxiedDirectFallbackTried = false;
+      if (!canPromoteNextDeck) {
+        act.src = url;
+      }
     }
     applyPlaybackPrefs();
+    applySafeWebDsp(t, url);
     try {
-      if (fx.ctx && fx.ctx.state === "suspended") {
+      if (act === audio && fx.ctx && fx.ctx.state === "suspended") {
         fx.ctx.resume().catch(() => {});
       }
     } catch {}
     try {
-      const p = audio.play();
+      const p = act.play();
       if (p !== undefined) {
         await p;
       }
@@ -9211,8 +10966,9 @@
       if (!url.includes("/api/stream") && !url.includes("/api/preview/audio") && /^https?:\/\//i.test(url)) {
         try {
           const proxied = `${API_BASE}/api/stream?url=${encodeURIComponent(url)}`;
-          audio.src = proxied;
-          const p2 = audio.play();
+          act.src = proxied;
+          applySafeWebDsp(t, proxied);
+          const p2 = act.play();
           if (p2 !== undefined) await p2;
         } catch {
           throw err;
@@ -9226,15 +10982,25 @@
     if (_pendingSeek > 0 && !_pendingSeekApplied) {
       _pendingSeekApplied = true;
       const seek = _pendingSeek;
+      _webSeekTarget = seek;
       const once = () => {
         try {
-          const ok = Number(audio.duration);
-          if (ok && ok > 0.5) audio.currentTime = Math.min(seek, ok - 0.25);
+          const ok = Number(act.duration);
+          if (ok && ok > 0.5) act.currentTime = Math.min(seek, ok - 0.25);
         } catch (err) { console.error(err); }
-        audio.removeEventListener("loadedmetadata", once);
+        _pendingSeek = 0;
+        _webSeekTarget = -1;
+        if (updateProgress._last) {
+          updateProgress._last.curStr = "";
+          updateProgress._last.seekTv = -1;
+        }
+        updateProgress();
+        if (typeof highlightLyric === "function") highlightLyric(position(), true);
+        if (typeof scheduleLyricWordLoop === "function") scheduleLyricWordLoop();
+        act.removeEventListener("loadedmetadata", once);
       };
-      if (audio.readyState >= 1) once();
-      else audio.addEventListener("loadedmetadata", once);
+      if (act.readyState >= 1) once();
+      else act.addEventListener("loadedmetadata", once);
     }
     fadeInTrack();
     startTimer();
@@ -9467,10 +11233,12 @@
     if (blockedVid) t._blockedVideoIds.add(blockedVid);
 
     // 0. Instant path: if background warm stream already resolved direct audio for this track, play it in 0ms!
-    const warmEntry = blockedVid ? warmStreamMap.get(blockedVid) : null;
-    if ((t.streamUrl && !t._isPreviewStream) || (warmEntry && warmEntry.data && warmEntry.data.url)) {
-      if (!t.streamUrl && warmEntry && warmEntry.data && warmEntry.data.url) {
-        t.streamUrl = warmEntry.data.url;
+    const syncWarmData = blockedVid ? getSyncWarmStream(blockedVid, t.title || "", artistName(t) || t.artist || "", t.isrc || "") : null;
+    const warmEntry = !syncWarmData && blockedVid ? warmStreamMap.get(blockedVid) : null;
+    const resolvedWarmUrl = (syncWarmData && syncWarmData.url) || (warmEntry && warmEntry.data && warmEntry.data.url) || "";
+    if ((t.streamUrl && !t._isPreviewStream) || resolvedWarmUrl) {
+      if (!t.streamUrl && resolvedWarmUrl) {
+        t.streamUrl = resolvedWarmUrl;
       }
       if (current() === t && await playFallbackAudioForTrack(t)) return;
     }
@@ -9589,8 +11357,27 @@
     }
     if (state.yt && typeof state.yt.loadVideoById === "function") {
       if (ytPlayingId() === id) {
+        ytSwitching = false;
+        if (ytSeekReset > 0) {
+          try { state.yt.seekTo(ytSeekReset, true); } catch {}
+          ytSeekReset = 0;
+        }
+        applyYtQuality();
         try { state.yt.playVideo(); } catch {}
+        let ytSt = -1;
+        let curPos = 0;
+        try {
+          ytSt = typeof state.yt.getPlayerState === "function" ? state.yt.getPlayerState() : -1;
+          curPos = typeof state.yt.getCurrentTime === "function" ? Number(state.yt.getCurrentTime()) || 0 : 0;
+        } catch {}
+        if (typeof anchorYtClock === "function") anchorYtClock(curPos, ytSt === 1 || state.playing, { switching: false });
+        if (updateProgress._last) {
+          updateProgress._last.curStr = "";
+          updateProgress._last.seekTv = -1;
+        }
         startTimer();
+        if (typeof highlightLyric === "function") highlightLyric(position(), false);
+        if (typeof scheduleLyricWordLoop === "function") scheduleLyricWordLoop();
         scheduleYtWatchdog(t, id, token);
         return;
       }
@@ -9666,6 +11453,18 @@
       playCurrent(true);
       return;
     }
+    if (t._needsQualityReload) {
+      const resumeAt = Math.max(0, Number(t._pausedResumeAt) || Number(position()) || 0);
+      delete t._needsQualityReload;
+      delete t._pausedResumeAt;
+      _resumeTrackId = trackKey(t) || String(t.id || "");
+      _pendingSeek = resumeAt;
+      _pendingSeekApplied = false;
+      ytSeekReset = resumeAt;
+      setWantPlay(true);
+      playCurrent(false);
+      return;
+    }
     const isYt = (t.source === "youtube" || !!t.videoId) && !t._playingViaAudio && state.yt && typeof state.yt.getPlayerState === "function";
     if (isYt) {
       const s = state.yt.getPlayerState();
@@ -9692,7 +11491,7 @@
         nativeResumePlayback();
         state.playing = true;
       }
-    } else if (IS_NATIVE && nativePlayer() && !npActive && (t._playingViaAudio || !audio.src)) {
+    } else if (IS_NATIVE && nativePlayer() && !npActive && (t._playingViaAudio || !getActiveAudio().src)) {
       if (npPos > 0) {
         _pendingSeek = npPos;
         _pendingSeekApplied = false;
@@ -9700,14 +11499,15 @@
       setWantPlay(true);
       playCurrent(false);
       return;
-    } else if (audio.paused) {
-      if (!audio.src || audio.networkState === HTMLMediaElement.NETWORK_EMPTY) {
+    } else if (getActiveAudio().paused) {
+      const act = getActiveAudio();
+      if (!act.src || act.networkState === HTMLMediaElement.NETWORK_EMPTY) {
         setWantPlay(true);
         playCurrent(false);
         return;
       }
       setWantPlay(true);
-      const p = audio.play();
+      const p = act.play();
       if (p && typeof p.catch === "function") {
         p.catch((err) => {
           if (err && (err.name === "AbortError" || String(err.message || "").includes("interrupted"))) return;
@@ -9717,7 +11517,7 @@
       state.playing = true;
     } else {
       setWantPlay(false);
-      try { audio.pause(); } catch {}
+      try { getActiveAudio().pause(); } catch {}
       state.playing = false;
     }
     if (state.playing && !state.timer) startTimer();
@@ -9741,6 +11541,26 @@
       state.playing = false;
       renderChrome();
       return;
+    }
+    if (force === true && IS_NATIVE && nativeQueueActive && !state.showVideo && state.prefs.ytAudio !== false && !nativeNetworkOffline()) {
+      const NP = nativePlayer();
+      if (NP && typeof NP.nextTrack === "function") {
+        if (cur && cur.source !== "radio") {
+          const listenedSec = _trackStartedAt > 0 ? (Date.now() - _trackStartedAt) / 1000 : 0;
+          const curDur = Number(cur.duration) || 180;
+          let posSec = 0;
+          try { posSec = position() || 0; } catch {}
+          const actualTime = Math.max(listenedSec, posSec);
+          const ratio = actualTime / curDur;
+          if (actualTime < 30 || ratio < 0.35) recordSessionSkip(cur);
+          else if (actualTime >= 45 || ratio >= 0.65) recordSessionAffinity(cur);
+        }
+        syncNativeQueue();
+        npCmdUntil = Date.now() + 1200;
+        _trackStartedAt = Date.now();
+        Promise.resolve(NP.nextTrack()).catch(() => {});
+        return;
+      }
     }
     if (state.repeat === "one" && !force) return playCurrent(true);
     if (cur && cur.source !== "radio") {
@@ -9856,6 +11676,16 @@
 
   function prev() {
     hapticFeedback("light");
+    if (IS_NATIVE && nativeQueueActive && state.queue && state.queue.length && !state.showVideo && state.prefs.ytAudio !== false && !nativeNetworkOffline()) {
+      const NP = nativePlayer();
+      if (NP && typeof NP.prevTrack === "function") {
+        syncNativeQueue();
+        npCmdUntil = Date.now() + 1200;
+        _trackStartedAt = Date.now();
+        Promise.resolve(NP.prevTrack()).catch(() => {});
+        return;
+      }
+    }
     const pos = position();
     if (pos > 3) return seekTo(0);
     const targetIdx = (state.index - 1 + state.queue.length) % state.queue.length;
@@ -9985,10 +11815,10 @@
     const t = current();
     if (!t) return 0;
     if (npActive) {
-      if (state.playing && npPlaying && npPosAt > 0 && Date.now() >= npSeekGuardUntil) {
+      if (state.playing && npPlaying && npPosAt > 0 && (Date.now() >= npSeekGuardUntil || (!npPendingSeek && npSeenPlaying))) {
         const rate = Number(state.prefs.speed || 1) || 1;
         const rawElapsed = ((performance.now() - npPosAt) / 1000) * rate;
-        const elapsed = Math.max(0, Math.min(300.0, rawElapsed));
+        const elapsed = Math.max(0, Math.min(0.45, rawElapsed));
         const basePos = npPos || 0;
         if (basePos > 0 || npSeenPlaying || rawElapsed > 0.5) {
           const est = basePos + elapsed;
@@ -9998,20 +11828,21 @@
       }
       return npPos || 0;
     }
-    if (_pendingSeek > 0 && !_pendingSeekApplied && !state.playing) {
+    const act = getActiveAudio();
+    const isUsingAudioEl = Boolean(t._playingViaAudio || (act.src && act.src.startsWith("blob:")));
+    if (_pendingSeek > 0 && !_pendingSeekApplied && (!state.playing || (isUsingAudioEl && (act.readyState < 1 || (act.currentTime || 0) < 0.5)))) {
       return _pendingSeek;
     }
-    const isUsingAudioEl = Boolean(t._playingViaAudio || (audio.src && audio.src.startsWith("blob:")));
     if ((t.source === "youtube" || !!t.videoId) && !isUsingAudioEl && state.yt && typeof state.yt.getCurrentTime === "function") {
       return smoothYtPosition();
     }
     if (_audioTrackKey && _audioTrackKey !== lyricsKey(t)) {
       return _webSeekTarget >= 0 ? _webSeekTarget : 0;
     }
-    if (_webSeekTarget >= 0 && audio.readyState < 1) {
+    if (_webSeekTarget >= 0 && (act.readyState < 1 || act.seeking || ((act.currentTime || 0) < 0.5 && _webSeekTarget > 1))) {
       return _webSeekTarget;
     }
-    return audio.currentTime || 0;
+    return act.currentTime || 0;
   }
 
   function duration() {
@@ -10023,15 +11854,16 @@
       if (d > 0 && !t.duration) t.duration = d;
       return d;
     }
-    const isUsingAudioEl = Boolean(t._playingViaAudio || (audio.src && audio.src.startsWith("blob:")));
+    const act = getActiveAudio();
+    const isUsingAudioEl = Boolean(t._playingViaAudio || (act.src && act.src.startsWith("blob:")));
     if ((t.source === "youtube" || !!t.videoId) && !isUsingAudioEl && state.yt && typeof state.yt.getDuration === "function") {
       const d = state.yt.getDuration() || t.duration || 0;
       if (d > 0 && !t.duration) t.duration = Math.round(d);
       return d;
     }
-    if (audio.duration && isFinite(audio.duration) && audio.duration > 0) {
-      if (!t.duration) t.duration = Math.round(audio.duration);
-      return audio.duration;
+    if (act.duration && isFinite(act.duration) && act.duration > 0) {
+      if (!t.duration) t.duration = Math.round(act.duration);
+      return act.duration;
     }
     const saved = findSavedTrack(t);
     const fallbackDur = t.duration || (saved && saved.duration) || parseStreamUrlDuration(t.streamUrl || t.url || "") || 0;
@@ -10059,7 +11891,8 @@
       savePlayerSession(true);
       return;
     }
-    const isUsingAudioEl = Boolean(t._playingViaAudio || (audio.src && audio.src.startsWith("blob:")));
+    const act = getActiveAudio();
+    const isUsingAudioEl = Boolean(t._playingViaAudio || (act.src && act.src.startsWith("blob:")));
     if ((t.source === "youtube" || !!t.videoId) && !isUsingAudioEl && state.yt && typeof state.yt.seekTo === "function") {
       state.yt.seekTo(at, true);
       anchorYtClock(at, state.playing);
@@ -10067,8 +11900,8 @@
       _audioTrackKey = lyricsKey(t);
       _webSeekTarget = at;
       try {
-        audio.currentTime = at;
-        if (audio.readyState >= 1 && Math.abs((audio.currentTime || 0) - at) < 1.5) {
+        act.currentTime = at;
+        if (act.readyState >= 1 && Math.abs((act.currentTime || 0) - at) < 1.5) {
           _webSeekTarget = -1;
         }
       } catch {}
@@ -10184,11 +12017,12 @@
         ensureQueueRefill();
       }
     }
-    // Audio playback optimization: pre-resolve next track stream via Cloudflare backend & native preload for gapless playback
-    if (state.playing && p > 6 && state.index + 1 < state.queue.length) {
+    // Audio playback optimization: pre-resolve next track stream for web/desktop; native engine preloads on-device
+    if (!IS_NATIVE && state.playing && p > 0.5 && state.index + 1 < state.queue.length) {
       const nextT = state.queue[state.index + 1];
       const nowWarm = Date.now();
-      if (nextT && (nextT.videoId || nextT.title) && !nextT.streamUrl && !nextT._resolving && (!nextT._gaplessWarmAt || nowWarm - nextT._gaplessWarmAt > 60000) && nextT.source !== "audius" && nextT.source !== "radio") {
+      const needLosslessUpgrade = effectiveQualityForApi() === "lossless" && !isLosslessStreamTrack(nextT);
+      if (nextT && (nextT.videoId || nextT.title) && (!nextT.streamUrl || needLosslessUpgrade) && !nextT._resolving && (!nextT._gaplessWarmAt || nowWarm - nextT._gaplessWarmAt > 60000) && nextT.source !== "audius" && nextT.source !== "radio") {
         nextT._gaplessWarmAt = nowWarm;
         nextT._resolving = true;
         const nativeWarmSeqAtStart = nativeNextSyncSeq;
@@ -10204,14 +12038,24 @@
           Promise.resolve(getWarmStream(nextT.videoId || "", nextT.title || "", artistName(nextT) || nextT.artist || "", nextT._ytCandidates || [], 8000, false, nextT.isrc || "")).then((res) => {
             if (!stillCurrentNativeNext()) return;
             if (res && res.url && !res.isPreview) {
-              const fullUrl = res.url.startsWith("/") ? API_BASE + res.url : res.url;
+              const core = typeof MuchiCore !== "undefined" ? MuchiCore : null;
+              const picked = core && typeof core.pickPreferredStreamUrl === "function"
+                ? core.pickPreferredStreamUrl(res, { apiBase: API_BASE, preferDirect: !IS_NATIVE })
+                : { url: res.url.startsWith("/") ? API_BASE + res.url : res.url };
+              const fullUrl = picked.url.startsWith("/") ? API_BASE + picked.url : picked.url;
               nextT.streamUrl = fullUrl;
               nextT._isPreviewStream = false;
               if (res.videoId && !nextT.videoId) nextT.videoId = res.videoId;
               if (res.duration && !nextT.duration) nextT.duration = Number(res.duration);
+              if (res.qualityTier) nextT.qualityTier = res.qualityTier;
+              if (res.format) nextT.streamFormat = res.format;
+              if (typeof res.lossless === "boolean") nextT.lossless = res.lossless;
               if (!IS_NATIVE && !nextT._prefetched) {
                 nextT._prefetched = true;
-                fetch(fullUrl, { headers: { Range: "bytes=0-131071" } }).catch(() => {});
+                fetch(fullUrl, { headers: { Range: "bytes=0-524287" } }).catch(() => {});
+              }
+              if (!IS_NATIVE) {
+                prebufferNextTrackAudioDeck(nextT, fullUrl);
               }
             }
           }).catch(() => {}).finally(() => { nextT._resolving = false; });
@@ -10223,6 +12067,8 @@
         } else {
           warmNextStream();
         }
+      } else if (nextT && nextT.streamUrl && !IS_NATIVE && nextT.source !== "radio") {
+        prebufferNextTrackAudioDeck(nextT, nextT.streamUrl);
       } else if (nextT && nextT.source === "audius" && nextT.trackId && !nextT.streamUrl) {
         nextT.streamUrl = `${API_BASE}/api/audius/file/${encodeURIComponent(nextT.trackId)}`;
         if (!nextT._prefetched) {
@@ -10426,13 +12272,14 @@
   function setVolume(v) {
     state.volume = v;
     save("aura.vol", v);
-    const vol = v / 100;
-    audio.volume = volumeFor(v, state.prefs.normalize);
+    const act = getActiveAudio();
+    const isLo = isLosslessStreamTrack(current()) && act !== audio;
+    act.volume = isLo ? Math.min(1, Math.max(0, v / 100)) : volumeFor(v, state.prefs.normalize);
     if (state.yt && state.yt.setVolume) {
       try { state.yt.setVolume(Math.min(100, Math.round(v))); } catch {}
       try { if (state.yt.unMute) state.yt.unMute(); } catch {}
     }
-    hookSound();
+    applySafeWebDsp();
     nativeSyncAudioPrefs();
     syncAndroid();
   }
@@ -10552,7 +12399,8 @@
     if (IS_NATIVE && nativePlayer() && (document.hidden || nativeAppInBackground) && t.source !== "radio") {
       const resumeSec = Math.max(0, Number(position()) || 0);
       try { if (state.yt && state.yt.pauseVideo) state.yt.pauseVideo(); } catch {}
-      try { audio.pause(); } catch {}
+      try { getActiveAudio().pause(); } catch {}
+      if (audio !== getActiveAudio()) { try { audio.pause(); } catch {} }
       const cands = Array.isArray(t._ytCandidates) ? t._ytCandidates.slice(0, 5).join(",") : "";
       const handoffUrl = (t.streamUrl && !t.streamUrl.startsWith("yt:") && !t._isPreviewStream)
         ? (t.streamUrl.startsWith("/") ? API_BASE + t.streamUrl : t.streamUrl)
@@ -10563,6 +12411,7 @@
       }
     }
     if (!document.hidden && !nativeAppInBackground) unlockSound();
+    const act = getActiveAudio();
     if ((t.videoId || t.source === "youtube") && !t._playingViaAudio) {
       if (IS_NATIVE) nativeSyncSession();
       if (!state.yt || !state.yt.getPlayerState) return;
@@ -10571,9 +12420,9 @@
       if (s === 2 || s === -1 || s === 5) {
         try { state.yt.playVideo(); } catch {}
       }
-    } else if (audio.paused && audio.src && !audio.ended) {
+    } else if (act.paused && act.src && !act.ended) {
       if (IS_NATIVE) nativeSyncSession();
-      audio.play().catch(() => {});
+      act.play().catch(() => {});
     }
     updateMediaSession();
   }
@@ -10720,6 +12569,7 @@
         normalize: Boolean(state.prefs.normalize),
         speed: Number(state.prefs.speed || 1),
         spatial: String(spatialMode() || "phone"),
+        quality: String(effectiveQualityForApi()),
       }).catch(() => {});
     } catch {}
   }
@@ -10777,6 +12627,12 @@
     npCmdUntil = Date.now() + 4500;
     npSeekGuardUntil = initPos > 0 ? Date.now() + 2500 : 0;
     npPendingSeek = null;
+    if (updateProgress._last) {
+      updateProgress._last.curStr = "";
+      updateProgress._last.seekTv = -1;
+      updateProgress._last.npCurStr = "";
+      updateProgress._last.npSeekValue = -1;
+    }
     const handleNativeStartFailure = async () => {
       const failedPos = npSeenPlaying ? Math.max(npPos || 0, _pendingSeek || 0) : 0;
       await nativeStopPlayback();
@@ -10802,6 +12658,7 @@
         normalize: Boolean(state.prefs.normalize),
         speed: Number(state.prefs.speed || 1),
         spatial: String(spatialMode() || "phone"),
+        quality: String(effectiveQualityForApi()),
       })).catch(handleNativeStartFailure);
     } catch {
       handleNativeStartFailure();
@@ -10929,6 +12786,7 @@
       artist: String(artistName(nt) || nt.artist || ""),
       artwork: String(absArt(nt) || ""),
       duration: Math.round((Number(nt.duration) || 0) * 1000),
+      quality: String(effectiveQualityForApi()),
       sequence: syncSeq,
       preload: !nativePreloadAlreadyRequested,
     }).catch(() => {});
@@ -10937,6 +12795,11 @@
   let nativeQueueActive = false;
   let nativeAppliedStateVersion = 0;
   let nativeQueueSyncSeq = 0;
+  let lastNativeQueueSyncSig = "";
+  function computeNativeQueueSig(tracks, idx, shuffle, repeat) {
+    return `${idx}|${shuffle ? 1 : 0}|${String(repeat || "off")}|` +
+      tracks.map((tr) => `${tr.id}:${tr.videoId}:${tr.url}:${tr.quality}:${tr.durationMs}`).join(";");
+  }
   function serializeTrackForNative(t) {
     if (!t || typeof t !== "object") return null;
     const cands = Array.isArray(t._ytCandidates)
@@ -10945,6 +12808,12 @@
     let streamUrl = (t.streamUrl && !t._isPreviewStream && !/^blob:/i.test(String(t.streamUrl)))
       ? (t.streamUrl.startsWith("/") ? API_BASE + t.streamUrl : t.streamUrl)
       : "";
+    if (!streamUrl) {
+      const saved = findSavedTrack(t);
+      if (saved && saved.uri && !saved.uri.startsWith("fsp:") && !saved.uri.startsWith("blob:")) {
+        streamUrl = saved.uri;
+      }
+    }
     if (streamUrl && (isOneMinuteCappedStreamUrl(streamUrl) || isUnwantedRemixStreamUrl(streamUrl, t.source))) {
       streamUrl = "";
     }
@@ -10964,6 +12833,7 @@
       url: String(streamUrl || (t.url && !/^blob:/i.test(t.url) ? (t.url.startsWith("/") ? API_BASE + t.url : t.url) : "")),
       trackId: String(t.trackId || ""),
       stationId: String(t.stationId || ""),
+      quality: String(effectiveQualityForApi()),
       duration: Math.max(0, Math.round(Number(t.duration) || 0)),
       durationMs: Math.max(0, Math.round((Number(t.duration) || 0) * 1000)),
     };
@@ -10972,18 +12842,23 @@
     if (!IS_NATIVE) return;
     const NP = nativePlayer();
     if (!NP || typeof NP.setQueue !== "function") return;
-    const seq = ++nativeQueueSyncSeq;
     const tracks = Array.isArray(state.queue)
       ? state.queue.slice(0, 150).map(serializeTrackForNative).filter(Boolean)
       : [];
     const idx = (state.index >= 0 && state.index < tracks.length) ? state.index : 0;
+    const shuffleFlag = Boolean(state.shuffle);
+    const repeatVal = String(state.repeat || "off");
     nativeQueueActive = tracks.length > 0;
+    const sig = computeNativeQueueSig(tracks, idx, shuffleFlag, repeatVal);
+    if (sig === lastNativeQueueSyncSig) return;
+    lastNativeQueueSyncSig = sig;
+    const seq = ++nativeQueueSyncSeq;
     try {
       Promise.resolve(NP.setQueue({
         tracks,
         index: idx,
-        shuffle: Boolean(state.shuffle),
-        repeat: String(state.repeat || "off"),
+        shuffle: shuffleFlag,
+        repeat: repeatVal,
         sequence: seq,
       })).catch(() => {});
     } catch {}
@@ -10992,6 +12867,7 @@
     if (!IS_NATIVE) return;
     const NP = nativePlayer();
     if (!NP || typeof NP.updateQueuePrefs !== "function") return;
+    lastNativeQueueSyncSig = "";
     try {
       Promise.resolve(NP.updateQueuePrefs({
         shuffle: Boolean(state.shuffle),
@@ -11073,6 +12949,11 @@
     if (typeof snap.shuffle === "boolean") state.shuffle = snap.shuffle;
     if (snap.repeat === "off" || snap.repeat === "all" || snap.repeat === "one") {
       state.repeat = snap.repeat;
+    }
+    if (mappedQueue.length > 0) {
+      const syncedTracks = state.queue.slice(0, 150).map(serializeTrackForNative).filter(Boolean);
+      const syncedIdx = (state.index >= 0 && state.index < syncedTracks.length) ? state.index : 0;
+      lastNativeQueueSyncSig = computeNativeQueueSig(syncedTracks, syncedIdx, Boolean(state.shuffle), String(state.repeat || "off"));
     }
 
     const newCur = current();
@@ -11202,10 +13083,11 @@
         npCmdUntil = Date.now() + 1200;
       } else {
         const cur = current();
+        const act = getActiveAudio();
         if (cur && (cur.source === "youtube" || !!cur.videoId) && !cur._playingViaAudio && state.yt && state.yt.playVideo) {
           try { state.yt.playVideo(); } catch {}
-        } else if (audio.src) {
-          audio.play().catch(() => {});
+        } else if (act.src) {
+          act.play().catch(() => {});
         }
       }
       setWantPlay(true);
@@ -11221,10 +13103,11 @@
         npCmdUntil = Date.now() + 1200;
       } else {
         const cur = current();
+        const act = getActiveAudio();
         if (cur && (cur.source === "youtube" || !!cur.videoId) && !cur._playingViaAudio && state.yt && state.yt.pauseVideo) {
           try { state.yt.pauseVideo(); } catch {}
         } else {
-          try { audio.pause(); } catch {}
+          try { act.pause(); } catch {}
         }
       }
       setWantPlay(false);
@@ -11243,6 +13126,26 @@
       stopTimer();
       updateMediaSession();
       renderChrome();
+    } else if (msg === "quality-switched") {
+      const cur = current();
+      if (cur) {
+        delete cur._shadowSwitchLabel;
+        if (action.quality) cur.qualityTier = String(action.quality);
+        if (typeof action.lossless === "boolean") cur.lossless = action.lossless;
+        if (action.format) cur.streamFormat = String(action.format);
+        syncListeningQualityUi(cur);
+      }
+      const swPos = Number(action.position != null ? action.position : 0);
+      if (swPos > 0) {
+        npPos = swPos > 10000 ? swPos / 1000 : swPos;
+        npPosAt = performance.now();
+      }
+    } else if (msg === "quality-switch-failed") {
+      const cur = current();
+      if (cur) {
+        delete cur._shadowSwitchLabel;
+        syncListeningQualityUi(cur);
+      }
     } else if (msg === "music-controls-next" || msg === "next") {
       next(true);
     } else if (msg === "auto-advance") {
@@ -11287,60 +13190,7 @@
         if (current() === cur) nativeHandleControls({ message: "error", position: retryPosition });
       };
 
-      if (!offline && cur._nativeLastRoute !== "local" && !cur._nativeRefreshTried && !cur._nativeFallbackTried && (cur.videoId || cur.title)
-          && (Number(cur._nativeAttemptCount) || 0) < NATIVE_MAX_ATTEMPTS) {
-        cur._nativeRefreshTried = true;
-        cur._nativeRefreshFailed = false;
-        cur.streamUrl = "";
-        const candParam = Array.isArray(cur._ytCandidates) && cur._ytCandidates.length
-          ? `&candidates=${encodeURIComponent(cur._ytCandidates.slice(0, 5).join(","))}`
-          : "";
-        const exclParam = cur.videoId ? `&exclude=${encodeURIComponent(cur.videoId)}` : "";
-        const isrcParam = (cur && cur.isrc) ? `&isrc=${encodeURIComponent(cur.isrc)}` : "";
-        api(`/api/yt/stream?v=${encodeURIComponent(cur.videoId || "")}&title=${encodeURIComponent(cur._resolvedTitle || cur.title || "")}&artist=${encodeURIComponent(cur._resolvedArtist || artistName(cur) || cur.artist || "")}${isrcParam}${candParam}${exclParam}&allowPreview=0&refresh=1`, 10000)
-          .then((fresh) => {
-            if (current() !== cur) return;
-            if (fresh && fresh.url && !fresh.isPreview) {
-              cur.streamUrl = fresh.url.startsWith("/") ? API_BASE + fresh.url : fresh.url;
-              cur._isPreviewStream = false;
-              if (fresh.videoId) cur.videoId = fresh.videoId;
-              if (fresh.duration && !cur.duration) cur.duration = Number(fresh.duration);
-              cur._playingViaAudio = true;
-              cur._nativeFallbackInFlight = false;
-              return playAudio(cur);
-            }
-            throw new Error("no fresh stream");
-          })
-          .catch(() => {
-            cur._nativeRefreshFailed = true;
-            retryError();
-          });
-        return;
-      }
-
-      if (!offline && !cur._nativeFallbackTried && (Number(cur._nativeAttemptCount) || 0) < NATIVE_MAX_ATTEMPTS) {
-        cur._nativeFallbackTried = true;
-        const existingStream = nativeResolvedStreamCandidate(cur);
-        cur.streamUrl = "";
-        cur._isPreviewStream = false;
-        let fallbackAttempt;
-        if (existingStream) {
-          cur.streamUrl = existingStream;
-          cur._playingViaAudio = true;
-          cur._nativeFallbackInFlight = false;
-          fallbackAttempt = playAudio(cur);
-        } else {
-          fallbackAttempt = playFallbackAudioForTrack(cur, true);
-        }
-        Promise.resolve(fallbackAttempt).then((ok) => {
-          cur._nativeFallbackInFlight = false;
-          if (ok) return;
-          retryError();
-        }).catch(retryError);
-        return;
-      }
-
-      if (!offline && (!cur._nativeOnDeviceTried || (cur.videoId && cur._nativeOnDeviceVid !== String(cur.videoId)) || (Array.isArray(cur._ytCandidates) && cur._ytCandidates.length > 0 && cur._nativeOnDeviceVid !== String(cur.videoId || cur._ytCandidates[0])))
+      if (!offline && (!cur._nativeOnDeviceTried || (cur.videoId && cur._nativeOnDeviceVid !== String(cur.videoId)))
           && (cur.videoId || cur.title) && nativePlayer()
           && (Number(cur._nativeAttemptCount) || 0) < NATIVE_MAX_ATTEMPTS) {
         const nextCandidateVid = (!cur.videoId && Array.isArray(cur._ytCandidates) && cur._ytCandidates.length) ? String(cur._ytCandidates[0]) : String(cur.videoId || "");
@@ -11535,6 +13385,7 @@
           renderChrome();
         }
         if (!state.timer) startTimer();
+        if (typeof scheduleLyricWordLoop === "function") scheduleLyricWordLoop();
       } else {
         if ((document.hidden || nativeAppInBackground) && wantPlay && state.prefs.bgPlay !== false) {
           if (now >= npCmdUntil) {
@@ -11594,7 +13445,11 @@
         });
         DL.addListener("error", (e) => {
           const job = (state.dlQueue || []).find((d) => d.id === (e && e.id));
-          if (job) { job.status = "error"; saveDlJob(job); }
+          if (job) {
+            job.status = "error";
+            if (e && e.message) job.error = String(e.message).slice(0, 160);
+            saveDlJob(job);
+          }
         });
       } catch {}
     }
@@ -12188,9 +14043,16 @@
       lrcOffsetMs: Number(data.lrcOffsetMs) || 0,
       mvIntroOffsetMs: Number(data.mvIntroOffsetMs) || 0,
       _providerSource: data._providerSource || "",
+      _sourceUrl: String(data._sourceUrl || ""),
+      _submitterName: String(data._submitterName || ""),
+      _submitterUrl: String(data._submitterUrl || ""),
+      timingTier: String(data.timingTier || (hasExactWords ? "WORD" : (syncedArr.length && !data._synthesized ? "LINE" : (isInst ? "INSTRUMENTAL" : "PLAIN")))),
+      isrc: String(data.isrc || ""),
       _instrumental: isInst,
       _synthesized: Boolean(data._synthesized),
       _wordUpgradeVer: upgradeVer,
+      _lyricsEngineVer: Number(data._lyricsEngineVer) || 4,
+      upgradedCheckedAt: Number(data.upgradedCheckedAt) || Date.now(),
       _matchedDur: matchedDurVal,
       _matchedArtist: String(data._matchedArtist || ""),
       updatedAt: Date.now(),
@@ -12225,9 +14087,16 @@
             lrcOffsetMs: payload.lrcOffsetMs,
             mvIntroOffsetMs: payload.mvIntroOffsetMs,
             _providerSource: payload._providerSource,
+            _sourceUrl: payload._sourceUrl,
+            _submitterName: payload._submitterName,
+            _submitterUrl: payload._submitterUrl,
+            timingTier: payload.timingTier,
+            isrc: payload.isrc,
             _instrumental: payload._instrumental,
             _synthesized: payload._synthesized,
             _wordUpgradeVer: payload._wordUpgradeVer,
+            _lyricsEngineVer: payload._lyricsEngineVer,
+            upgradedCheckedAt: payload.upgradedCheckedAt,
             _matchedDur: payload._matchedDur,
             _matchedArtist: payload._matchedArtist,
           });
@@ -12271,8 +14140,15 @@
       lrcOffsetMs: Number(obj.lrcOffsetMs) || 0,
       mvIntroOffsetMs: Number(obj.mvIntroOffsetMs) || 0,
       _providerSource: obj._providerSource || "",
+      _sourceUrl: String(obj._sourceUrl || ""),
+      _submitterName: String(obj._submitterName || ""),
+      _submitterUrl: String(obj._submitterUrl || ""),
+      timingTier: String(obj.timingTier || ""),
+      isrc: String(obj.isrc || ""),
       _instrumental: Boolean(obj._instrumental || obj.mode === "INSTRUMENTAL"),
       _wordUpgradeVer: Number(obj._wordUpgradeVer) || 0,
+      _lyricsEngineVer: Number(obj._lyricsEngineVer) || 0,
+      upgradedCheckedAt: Number(obj.upgradedCheckedAt) || 0,
       _matchedDur: Number(obj._matchedDur || obj._syncDur || 0) || 0,
       _matchedArtist: String(obj._matchedArtist || ""),
     });
@@ -12602,19 +14478,26 @@
       const gapBanner = !L._synthesized && lyView && typeof lyView.instrumentalGapBannerHTML === "function"
         ? lyView.instrumentalGapBannerHTML(null)
         : "";
+      const attribHtml = lyView && typeof lyView.providerAttributionHTML === "function" ? lyView.providerAttributionHTML(L) : "";
       return `${calHtml}${gapBanner}${synced.map((l, i) => {
         const bgCls = l && l.isBackground ? " is-bg-vocal" : "";
-        const words = !L._synthesized && Array.isArray(l.words) && l.words.length ? l.words : null;
-        if (words) {
-          const wordHtml = words.map((w, wi) =>
-            `${wi > 0 && w.spaceBefore ? " " : ""}<span class="ly-word" data-wi="${wi}"${l.exactWords ? ` data-wt="${Number(w.t) || 0}"` : ""}>${escapeHTML(w.w)}</span>`
+        const scriptAttrs = lyView && typeof lyView.getLineScriptAttrs === "function"
+          ? lyView.getLineScriptAttrs(l.text || "")
+          : { dirAttr: "", cls: "" };
+        const hasGenuineWords = Boolean(!L._synthesized && l && l.exactWords === true && Array.isArray(l.words) && l.words.length);
+        if (hasGenuineWords) {
+          const wordHtml = l.words.map((w, wi) =>
+            `${wi > 0 && w.spaceBefore ? " " : ""}<span class="ly-word" data-wi="${wi}" data-wt="${Number(w.t) || 0}">${escapeHTML(w.w)}</span>`
           ).join("");
-          return `<button type="button" class="ly-line is-word-timed${bgCls}${i === lyActive ? " on" : ""}" data-ly="${i}" data-ly-t="${Number(l.t) || 0}">${wordHtml}</button>`;
+          return `<button type="button" class="ly-line is-word-timed${bgCls}${scriptAttrs.cls}${i === lyActive ? " on" : ""}"${scriptAttrs.dirAttr} data-ly="${i}" data-ly-t="${Number(l.t) || 0}">${wordHtml}</button>`;
         }
-        return `<button type="button" class="ly-line${bgCls}${i === lyActive ? " on" : ""}" data-ly="${i}" data-ly-t="${Number(l.t) || 0}">${escapeHTML(l.text || " ")}</button>`;
-      }).join("")}`;
+        return `<button type="button" class="ly-line${bgCls}${scriptAttrs.cls}${i === lyActive ? " on" : ""}"${scriptAttrs.dirAttr} data-ly="${i}" data-ly-t="${Number(l.t) || 0}">${escapeHTML(l.text || " ")}</button>`;
+      }).join("")}${attribHtml}`;
     }
-    if (L.lyrics) return `<pre class="ly-plain">${escapeHTML(L.lyrics)}</pre>`;
+    if (L.lyrics) {
+      const attribHtml = lyView && typeof lyView.providerAttributionHTML === "function" ? lyView.providerAttributionHTML(L) : "";
+      return `<pre class="ly-plain">${escapeHTML(L.lyrics)}</pre>${attribHtml}`;
+    }
     return `<div class="ly-wait"><h3>Lyrics aren’t available</h3><p>Not every recording has words on file. Try another version of the song.</p></div>`;
   }
 
@@ -12652,6 +14535,16 @@
         highlightLyric(position(), true);
       });
     }
+    box.querySelectorAll("[data-lyrics-refresh]").forEach((el) => {
+      if (el._muchiLyricsRefreshBound) return;
+      el._muchiLyricsRefreshBound = true;
+      el.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const t = current();
+        if (t && t.source !== "radio") loadLyrics(t, { forceDurationRefresh: true, skipCache: true });
+      });
+    });
   }
 
   function paintLyricsBox() {
@@ -12687,7 +14580,7 @@
     const rawTitle = String((t && t.title) || "").trim();
     const rawArtist = String(artistName(t) || (t && t.artist) || "").trim();
     let cleanTitle = rawTitle
-      .replace(/\s*[\[(][^)\]]*(official|audio|video|lyric|visualizer|hd|4k|hq|remaster|topic|feat\.?|ft\.?|with\s|prod\.?|from\s|full\s+song|full\s+video|music\s+video|live|radio\s+edit)[^)\]]*[)\]]/gi, "")
+      .replace(/\s*[\[(][^)\]]*(official|audio|video|lyric|visualizer|hd|4k|hq|remaster|topic|feat\.?|ft\.?|with\s|prod\.?|from\s|full\s+song|full\s+video|music\s+video|radio\s+edit)[^)\]]*[)\]]/gi, "")
       .replace(/\s*[-–—|]\s*(official|audio|lyrics?|video|visualizer|full\s+song|full\s+video|remaster(ed)?|hd|4k|hq|from\s+["']?.*).*$/i, "")
       .replace(/\b(official\s+music\s+video|official\s+audio|official\s+video|lyrics?\s+video|visualizer|audio\s+only|full\s+audio|full\s+video)\b/gi, "")
       .replace(/\s*\b(feat\.?|ft\.?)\s+[^-–—|(\[]+$/i, "")
@@ -12938,11 +14831,20 @@
       highlightLyric(position(), true);
       const hasExactWordsMem = Boolean(
         state.lyrics._instrumental ||
-        state.lyrics.mode === "WORD" ||
-        (Array.isArray(state.lyrics.synced) && state.lyrics.synced.some((r) => Boolean(r && r.exactWords)))
+        (Array.isArray(state.lyrics.synced) && state.lyrics.synced.some((r) => Boolean(r && r.exactWords === true)))
       );
-      const memUpgraded = Number(state.lyrics._wordUpgradeVer || 0) >= 3 && Array.isArray(state.lyrics.synced) && state.lyrics.synced.length > 0 && !state.lyrics._synthesized;
-      if (isNetworkOff || ((hasExactWordsMem || memUpgraded) && !isDurStaleAgainst(state.lyrics))) {
+      const lyCacheMod = (typeof MuchiLyricsCache !== "undefined" && MuchiLyricsCache) || (typeof window !== "undefined" && window.MuchiLyricsCache) || null;
+      const memNeedsUpgrade = !hasExactWordsMem && (lyCacheMod && typeof lyCacheMod.shouldAttemptWordUpgrade === "function"
+        ? lyCacheMod.shouldAttemptWordUpgrade({
+            mode: state.lyrics.mode,
+            exactWords: hasExactWordsMem,
+            instrumental: state.lyrics._instrumental,
+            engineVer: state.lyrics._lyricsEngineVer,
+            upgradedCheckedAt: state.lyrics.upgradedCheckedAt,
+            lines: state.lyrics.synced,
+          })
+        : Number(state.lyrics._lyricsEngineVer || 0) < 4);
+      if (isNetworkOff || (!memNeedsUpgrade && !isDurStaleAgainst(state.lyrics))) {
         return;
       }
     }
@@ -12960,17 +14862,24 @@
           syncedRows = synthesizeSyncedLyrics(cachedLyr.lyrics, effDur);
           isSynth = true;
         }
-        const hasExactWordsNative = Boolean(!isInstCached && syncedRows.some((r) => Boolean(r && r.exactWords)));
+        const hasExactWordsNative = Boolean(!isInstCached && syncedRows.some((r) => Boolean(r && r.exactWords === true)));
         lyActive = -1;
         state.lyrics = ensureLyricsWordTimings({
           lyrics: cachedLyr.lyrics || "",
           synced: syncedRows,
           _instrumental: isInstCached,
-          mode: isInstCached ? "INSTRUMENTAL" : (hasExactWordsNative ? "WORD" : (cachedLyr.mode || (syncedRows.length && !isSynth ? "LINE" : "PLAIN"))),
+          mode: isInstCached ? "INSTRUMENTAL" : (hasExactWordsNative ? "WORD" : (syncedRows.length && !isSynth ? "LINE" : "PLAIN")),
+          timingTier: cachedLyr.timingTier || (isInstCached ? "INSTRUMENTAL" : (hasExactWordsNative ? "WORD" : (syncedRows.length && !isSynth ? "LINE" : "PLAIN"))),
           lrcOffsetMs: Number(cachedLyr.lrcOffsetMs) || 0,
           mvIntroOffsetMs: Number(cachedLyr.mvIntroOffsetMs) || 0,
           _providerSource: cachedLyr._providerSource || "",
+          _sourceUrl: String(cachedLyr._sourceUrl || ""),
+          _submitterName: String(cachedLyr._submitterName || ""),
+          _submitterUrl: String(cachedLyr._submitterUrl || ""),
+          isrc: String(cachedLyr.isrc || ""),
           _wordUpgradeVer: Number(cachedLyr._wordUpgradeVer) || 0,
+          _lyricsEngineVer: Number(cachedLyr._lyricsEngineVer) || 0,
+          upgradedCheckedAt: Number(cachedLyr.upgradedCheckedAt) || 0,
           _synthesized: isSynth,
           _syncDur: Number(cachedLyr._syncDur) || effDur,
           _matchedDur: Number(cachedLyr._matchedDur || cachedLyr._syncDur) || 0,
@@ -12984,8 +14893,18 @@
         }
         highlightLyric(position(), true);
         scheduleLyricWordLoop();
-        const nativeUpgraded = Number(cachedLyr._wordUpgradeVer || 0) >= 3 && syncedRows.length > 0 && !isSynth;
-        if (isNetworkOff || isInstCached || ((hasExactWordsNative || nativeUpgraded) && !isDurStaleAgainst(cachedLyr))) {
+        const lyCacheMod = (typeof MuchiLyricsCache !== "undefined" && MuchiLyricsCache) || (typeof window !== "undefined" && window.MuchiLyricsCache) || null;
+        const nativeNeedsUpgrade = !isInstCached && !hasExactWordsNative && (lyCacheMod && typeof lyCacheMod.shouldAttemptWordUpgrade === "function"
+          ? lyCacheMod.shouldAttemptWordUpgrade({
+              mode: state.lyrics.mode,
+              exactWords: hasExactWordsNative,
+              instrumental: isInstCached,
+              engineVer: cachedLyr._lyricsEngineVer,
+              upgradedCheckedAt: cachedLyr.upgradedCheckedAt,
+              lines: syncedRows,
+            })
+          : Number(cachedLyr._lyricsEngineVer || 0) < 4);
+        if (isNetworkOff || isInstCached || (!nativeNeedsUpgrade && !isDurStaleAgainst(cachedLyr))) {
           return;
         }
       }
@@ -13011,17 +14930,24 @@
         syncedRows = synthesizeSyncedLyrics(cached.lyrics, effDur);
         isSynth = true;
       }
-      const hasExactWordsCached = Boolean(!isInstCached && syncedRows.some((r) => Boolean(r && r.exactWords)));
+      const hasExactWordsCached = Boolean(!isInstCached && syncedRows.some((r) => Boolean(r && r.exactWords === true)));
       lyActive = -1;
       state.lyrics = ensureLyricsWordTimings({
         lyrics: cached.lyrics || "",
         synced: syncedRows,
         _instrumental: isInstCached,
-        mode: isInstCached ? "INSTRUMENTAL" : (hasExactWordsCached ? "WORD" : (cached.mode || (syncedRows.length && !isSynth ? "LINE" : "PLAIN"))),
+        mode: isInstCached ? "INSTRUMENTAL" : (hasExactWordsCached ? "WORD" : (syncedRows.length && !isSynth ? "LINE" : "PLAIN")),
+        timingTier: cached.timingTier || (isInstCached ? "INSTRUMENTAL" : (hasExactWordsCached ? "WORD" : (syncedRows.length && !isSynth ? "LINE" : "PLAIN"))),
         lrcOffsetMs: Number(cached.lrcOffsetMs) || 0,
         mvIntroOffsetMs: Number(cached.mvIntroOffsetMs) || 0,
         _providerSource: cached._providerSource || "",
+        _sourceUrl: String(cached._sourceUrl || ""),
+        _submitterName: String(cached._submitterName || ""),
+        _submitterUrl: String(cached._submitterUrl || ""),
+        isrc: String(cached.isrc || ""),
         _wordUpgradeVer: Number(cached._wordUpgradeVer) || 0,
+        _lyricsEngineVer: Number(cached._lyricsEngineVer) || 0,
+        upgradedCheckedAt: Number(cached.upgradedCheckedAt) || 0,
         _synthesized: isSynth,
         _syncDur: Number(cached._syncDur) || effDur,
         _matchedDur: Number(cached._matchedDur || cached._syncDur) || 0,
@@ -13035,9 +14961,18 @@
       }
       highlightLyric(position(), true);
       scheduleLyricWordLoop();
-      // If we're offline, instrumental, or already upgraded with word timing + matching duration, we're done!
-      const cachedUpgraded = Number(cached._wordUpgradeVer || 0) >= 3 && syncedRows.length > 0 && !isSynth;
-      if (isNetworkOff || isInstCached || ((hasExactWordsCached || cachedUpgraded) && !isDurStaleAgainst(cached))) {
+      const lyCacheMod = (typeof MuchiLyricsCache !== "undefined" && MuchiLyricsCache) || (typeof window !== "undefined" && window.MuchiLyricsCache) || null;
+      const cachedNeedsUpgrade = !isInstCached && !hasExactWordsCached && (lyCacheMod && typeof lyCacheMod.shouldAttemptWordUpgrade === "function"
+        ? lyCacheMod.shouldAttemptWordUpgrade({
+            mode: state.lyrics.mode,
+            exactWords: hasExactWordsCached,
+            instrumental: isInstCached,
+            engineVer: cached._lyricsEngineVer,
+            upgradedCheckedAt: cached.upgradedCheckedAt,
+            lines: syncedRows,
+          })
+        : Number(cached._lyricsEngineVer || 0) < 4);
+      if (isNetworkOff || isInstCached || (!cachedNeedsUpgrade && !isDurStaleAgainst(cached))) {
         return;
       }
     } else if (isNetworkOff) {
@@ -13049,7 +14984,9 @@
     let found = null;
     const lyProv = (typeof MuchiLyricsProviders !== "undefined" && MuchiLyricsProviders) || (typeof window !== "undefined" && window.MuchiLyricsProviders) || null;
     const lyParse = (typeof MuchiLyricsParsers !== "undefined" && MuchiLyricsParsers) || (typeof window !== "undefined" && window.MuchiLyricsParsers) || null;
+    let waterfallRan = false;
     if (lyProv && lyParse && typeof lyProv.fetchTrackLyricsWaterfall === "function") {
+      waterfallRan = true;
       try {
         const ast = await lyProv.fetchTrackLyricsWaterfall(
           {
@@ -13058,10 +14995,11 @@
             title: t.title,
             artist: artistName(t) || t.artist || "",
             album: t.album || "",
+            isrc: t.isrc || "",
             duration: dur || Number(t.duration) || 0,
           },
           {
-            skipCache: forceDurationRefresh,
+            skipCache: Boolean(forceDurationRefresh || opts.skipCache),
             signal: abortCtrl ? abortCtrl.signal : undefined,
             apiBase: typeof API_BASE === "string" ? API_BASE : "",
           }
@@ -13069,7 +15007,14 @@
         if (gen !== lyricsGen) return;
         if (ast) {
           if (ast.mode === "INSTRUMENTAL" || ast.instrumental) {
-            found = { lyrics: "", synced: [], instrumental: true, mode: "INSTRUMENTAL", _providerSource: ast.source || "lrclib" };
+            found = {
+              lyrics: "", synced: [], instrumental: true, mode: "INSTRUMENTAL", timingTier: "INSTRUMENTAL",
+              _providerSource: ast.source || "lrclib",
+              _sourceUrl: ast.sourceUrl || "",
+              _submitterName: ast.submitterName || "",
+              _submitterUrl: ast.submitterUrl || "",
+              isrc: ast.isrc || "",
+            };
           } else if (ast.mode === "WORD" || ast.mode === "LINE") {
             const astRows = lyParse.astToLegacySyncedRows(ast);
             if (astRows && astRows.length) {
@@ -13077,15 +15022,27 @@
                 lyrics: ast.plainText || astRows.map((r) => r.text).join("\n"),
                 synced: astRows,
                 mode: ast.mode,
+                timingTier: ast.timingTier || ast.mode,
                 lrcOffsetMs: ast.lrcOffsetMs || 0,
                 mvIntroOffsetMs: Number(ast.mvIntroOffsetMs) || 0,
                 _matchedDur: Number(ast.matchedDurationSec) || dur,
                 _matchedArtist: String(ast.artist || ""),
                 _providerSource: ast.source || "network",
+                _sourceUrl: ast.sourceUrl || "",
+                _submitterName: ast.submitterName || "",
+                _submitterUrl: ast.submitterUrl || "",
+                isrc: ast.isrc || "",
               };
             }
           } else if (ast.mode === "PLAIN" && ast.plainText) {
-            found = { lyrics: ast.plainText, synced: [], mode: "PLAIN", _providerSource: ast.source || "plain" };
+            found = {
+              lyrics: ast.plainText, synced: [], mode: "PLAIN", timingTier: "PLAIN",
+              _providerSource: ast.source || "plain",
+              _sourceUrl: ast.sourceUrl || "",
+              _submitterName: ast.submitterName || "",
+              _submitterUrl: ast.submitterUrl || "",
+              isrc: ast.isrc || "",
+            };
           }
         }
       } catch {
@@ -13093,17 +15050,17 @@
       }
     }
 
-    if (!found || (!found.instrumental && (!found.synced || !found.synced.length) && found._providerSource !== "lrclib")) {
+    if (!waterfallRan && (!found || (!found.instrumental && (!found.synced || !found.synced.length)))) {
       try {
         const albumQ = t.album ? `&album=${encodeURIComponent(t.album)}` : "";
         const vidQ = t.videoId ? `&videoId=${encodeURIComponent(t.videoId)}` : "";
         const data = await api(
           `/api/lyrics?title=${encodeURIComponent(meta.cleanTitle)}&artist=${encodeURIComponent(meta.cleanArtist)}${albumQ}${dur ? `&duration=${dur}` : ""}${vidQ}`,
-          12000
+          6000
         );
         if (gen !== lyricsGen) return;
         if (data && (data.instrumental === true || data.mode === "INSTRUMENTAL")) {
-          found = { lyrics: "", synced: [], instrumental: true, mode: "INSTRUMENTAL", _providerSource: data.source || "lrclib" };
+          found = { lyrics: "", synced: [], instrumental: true, mode: "INSTRUMENTAL", _providerSource: data.source || "lrclib", _sourceUrl: data.sourceUrl || "" };
         } else if (data && ((Array.isArray(data.synced) && data.synced.length) || (!found && data.lyrics))) {
           found = {
             lyrics: data.lyrics || "",
@@ -13113,45 +15070,23 @@
             _matchedDur: Number(data.duration) || dur,
             _matchedArtist: String(data.artist || ""),
             _providerSource: data.source || "network",
+            _sourceUrl: data.sourceUrl || "",
+            _submitterName: data.submitterName || "",
+            isrc: data.isrc || "",
           };
         }
       } catch {
         if (gen !== lyricsGen) return;
       }
-    }
-    // If primary call came back without synced lyrics and we have an alternate title/artist or collaborating artist, try that too
-    if ((!found || (!found.instrumental && (!found.synced || !found.synced.length))) && meta.altTitle) {
-      try {
-        const vidQ = t.videoId ? `&videoId=${encodeURIComponent(t.videoId)}` : "";
-        const data2 = await api(
-          `/api/lyrics?title=${encodeURIComponent(meta.altTitle)}&artist=${encodeURIComponent(meta.altArtist)}${dur ? `&duration=${dur}` : ""}${vidQ}`,
-          10000
-        );
+      if (!found || (!found.instrumental && (!found.synced || !found.synced.length))) {
+        try {
+          const fb = await fetchLyricsBrowserFallback(meta, Math.round(Number(duration() || dur || 0)));
+          if (fb && ((Array.isArray(fb.synced) && fb.synced.length) || (!found && fb.lyrics))) {
+            found = fb;
+          }
+        } catch {}
         if (gen !== lyricsGen) return;
-        if (data2 && (data2.instrumental === true || data2.mode === "INSTRUMENTAL")) {
-          found = { lyrics: "", synced: [], instrumental: true, mode: "INSTRUMENTAL", _providerSource: data2.source || "lrclib" };
-        } else if (data2 && ((Array.isArray(data2.synced) && data2.synced.length) || (!found && data2.lyrics))) {
-          found = {
-            lyrics: data2.lyrics || "",
-            synced: data2.synced || [],
-            lrcOffsetMs: data2.lrcOffsetMs || 0,
-            mvIntroOffsetMs: Number(data2.mvIntroOffsetMs) || 0,
-            _matchedDur: Number(data2.duration) || dur,
-            _matchedArtist: String(data2.artist || ""),
-            _providerSource: data2.source || "network",
-          };
-        }
-      } catch {}
-    }
-    // Client-side direct fallback (LRCLIB + lyrics.ovh) if server returned empty or had no synced timestamps
-    if (!found || (!found.instrumental && (!found.synced || !found.synced.length) && found._providerSource !== "lrclib")) {
-      try {
-        const fb = await fetchLyricsBrowserFallback(meta, Math.round(Number(duration() || dur || 0)));
-        if (fb && ((Array.isArray(fb.synced) && fb.synced.length) || (!found && fb.lyrics))) {
-          found = fb;
-        }
-      } catch {}
-      if (gen !== lyricsGen) return;
+      }
     }
     if (forceDurationRefresh && (!found || (!found.instrumental && (!found.synced || !found.synced.length) && !found.lyrics))) {
       if (state.lyrics && state.lyrics.key === key) state.lyrics._reconciledDur = dur;
@@ -13197,10 +15132,17 @@
       _instrumental: isInst,
       mode: computedMode,
       _providerSource: (found && found._providerSource) || "network",
+      _sourceUrl: String((found && found._sourceUrl) || ""),
+      _submitterName: String((found && found._submitterName) || ""),
+      _submitterUrl: String((found && found._submitterUrl) || ""),
+      timingTier: String((found && found.timingTier) || computedMode),
+      isrc: String((found && found.isrc) || ""),
       lrcOffsetMs: (found && found.lrcOffsetMs) || 0,
       mvIntroOffsetMs: Number(found && found.mvIntroOffsetMs) || 0,
       _matchedArtist: String((found && found._matchedArtist) || ""),
       _wordUpgradeVer: 3,
+      _lyricsEngineVer: 4,
+      upgradedCheckedAt: Date.now(),
       _synthesized: isSynth,
       _syncDur: effDur,
       _matchedDur: Number(found && (found._matchedDur || found.duration)) || effDur,
@@ -13253,7 +15195,7 @@
     if (activeIdx < 0 || activeIdx >= lines.length) return;
     const row = state.lyrics.synced[activeIdx];
     const activeEl = lines[activeIdx];
-    if (!row || !activeEl || !Array.isArray(row.words) || !row.words.length) return;
+    if (!row || !activeEl || row.exactWords !== true || !Array.isArray(row.words) || !row.words.length) return;
     const core = (typeof MuchiCore !== "undefined" && MuchiCore) || (typeof window !== "undefined" && window.MuchiCore) || null;
     const lySync = (typeof MuchiLyricsSync !== "undefined" && MuchiLyricsSync) || (typeof window !== "undefined" && window.MuchiLyricsSync) || null;
     const lyCache = (typeof MuchiLyricsCache !== "undefined" && MuchiLyricsCache) || (typeof window !== "undefined" && window.MuchiLyricsCache) || null;
@@ -13882,12 +15824,35 @@
       openNativeSubOverlay("npOptionsOverlay");
       return;
     }
-    const saved = !!isSaved(t);
+    const dlInfo = nativeDownloadButtonState(t);
+    const dlOpt = downloadFormatOption(state.prefs.dlFormat || "auto");
     const following = !!isFollowing(t);
     const singer = artistName(t) || t.artist || "Artist";
+    const artistInit = (String(singer).trim().slice(0, 1) || "?").toUpperCase();
+    const cachedArtistPhoto = t.source !== "radio" ? getCachedPlayerOptionArtistPhoto(t, singer) : "";
+    const artistAvatarHTML = cachedArtistPhoto
+      ? `<img class="po-artist-avatar" src="${escapeAttr(safeImageUrl(cachedArtistPhoto))}" alt="${escapeAttr(singer)}" data-err="hide-show-next" /><span class="po-artist-avatar-fallback" style="display:none">${escapeHTML(artistInit)}</span>`
+      : `<span class="po-artist-avatar-fallback"><span class="material-symbols-outlined">person</span></span>`;
+    const curQuality = normalizeListeningQuality(state.prefs.quality || "high_m4a");
 
     body.innerHTML = `
       <div class="np-options-list">
+        <div class="npo-quality-card">
+          <div class="npo-quality-head">
+            <span class="material-symbols-outlined">high_quality</span>
+            <div>
+              <strong>Listening quality</strong>
+              <span id="npoQualitySub">${escapeHTML(listeningQualityDetailText(t))}</span>
+            </div>
+          </div>
+          <div class="po-quality-grid npo-quality-grid" role="radiogroup" aria-label="Listening quality">
+            ${LISTENING_QUALITY_TIERS.map((tier) => {
+              const active = curQuality === tier.id;
+              return `<button type="button" class="chip-btn po-quality-chip${active ? " active" : ""}" data-npo-quality="${escapeAttr(tier.id)}" aria-checked="${active ? "true" : "false"}"><span class="material-symbols-outlined">${escapeHTML(tier.icon)}</span><span>${escapeHTML(tier.shortLabel)}</span></button>`;
+            }).join("")}
+          </div>
+        </div>
+
         <button type="button" class="np-option-item" id="npoDetail">
           <span class="material-symbols-outlined">info</span>
           <div class="np-option-meta">
@@ -13898,7 +15863,7 @@
         </button>
 
         <button type="button" class="np-option-item" id="npoArtist">
-          <span class="material-symbols-outlined">person</span>
+          <span class="po-artist-avatar-wrap" id="npoArtistAvatarWrap" data-artist-fold="${escapeAttr(String(singer).trim().toLowerCase())}">${artistAvatarHTML}</span>
           <div class="np-option-meta">
             <strong>View Artist Profile</strong>
             <span>${escapeHTML(singer)}</span>
@@ -13914,13 +15879,19 @@
           </div>
         </button>
 
-        <button type="button" class="np-option-item" id="npoDownload">
-          <span class="material-symbols-outlined">${saved ? "check_circle" : "download"}</span>
-          <div class="np-option-meta">
-            <strong>${saved ? "Saved Offline" : "Save Offline"}</strong>
-            <span>${saved ? "Available on this device without internet" : "Keep high quality audio with cover art locally"}</span>
-          </div>
-        </button>
+        <div class="npo-dl-split">
+          <button type="button" class="np-option-item download-action" id="npoDownload" data-download-state="${escapeAttr(dlInfo.state)}" data-download-label="${escapeAttr(dlInfo.label)}" title="${escapeAttr(dlInfo.title)}" aria-label="${escapeAttr(dlInfo.title)}" aria-busy="${DOWNLOAD_ACTIVE_STATUSES.has(dlInfo.state) ? "true" : "false"}">
+            <span class="material-symbols-outlined">${dlInfo.icon}</span>
+            <div class="np-option-meta">
+              <strong>${escapeHTML(dlInfo.label)}</strong>
+              <span>${escapeHTML(dlInfo.state === "saved" ? "Available on this device without internet" : dlInfo.state === "idle" ? `Format: ${dlOpt.label}${state.prefs.dlEmbedMeta !== false ? " · Metadata + art" : ""}` : dlInfo.label)}</span>
+            </div>
+          </button>
+          <button type="button" class="chip-btn npo-dl-format-btn" id="npoDlFormat" title="Download format & metadata options" aria-label="Download format & metadata options">
+            <span class="material-symbols-outlined">tune</span>
+            <span>${escapeHTML(dlOpt.shortLabel)}</span>
+          </button>
+        </div>
 
         <button type="button" class="np-option-item" id="npoFollow">
           <span class="material-symbols-outlined">${following ? "person_check" : "person_add"}</span>
@@ -13949,6 +15920,26 @@
     `;
 
     openNativeSubOverlay("npOptionsOverlay");
+    if (t.source !== "radio" && singer && singer !== "Artist") {
+      hydratePlayerOptionArtistPhoto(t, singer, "npoArtistAvatarWrap");
+    }
+
+    body.querySelectorAll("[data-npo-quality]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const picked = normalizeListeningQuality(btn.dataset.npoQuality);
+        body.querySelectorAll("[data-npo-quality]").forEach((b) => {
+          const on = b.dataset.npoQuality === picked;
+          b.classList.toggle("active", on);
+          b.setAttribute("aria-checked", on ? "true" : "false");
+        });
+        applyListeningQuality(picked).then(() => {
+          const sub = $("npoQualitySub");
+          if (sub) sub.textContent = listeningQualityDetailText(current() || t);
+        });
+        const sub = $("npoQualitySub");
+        if (sub) sub.textContent = listeningQualityDetailText(t);
+      });
+    });
 
     const npoDet = $("npoDetail");
     if (npoDet) npoDet.onclick = () => {
@@ -13968,6 +15959,19 @@
     if (npoDl) npoDl.onclick = () => {
       closeNativeSubOverlay("npOptionsOverlay");
       downloadTrack(t);
+    };
+    const npoDlFmt = $("npoDlFormat");
+    if (npoDlFmt) npoDlFmt.onclick = () => {
+      openDownloadOptionsModal(t, {
+        onConfirm: (dlOpts) => {
+          closeNativeSubOverlay("npOptionsOverlay");
+          downloadTrack(t, {
+            silent: !IS_NATIVE,
+            forceRedownload: Boolean(isSaved(t)),
+            ...dlOpts,
+          });
+        },
+      });
     };
     const npoFol = $("npoFollow");
     if (npoFol) npoFol.onclick = () => {
@@ -18396,6 +20400,15 @@
      current release, so the user never leaves the app for a changelog. */
   const WHATS_NEW = [
     {
+      ver: "1.10.5",
+      title: "Muchi 1.10.5",
+      notes: [
+        "Hardened native Android and iOS stream extraction, shuffle progression, SABR teardown, ATS local networking, Faraday cipher force-refresh, and local range proxy recovery.",
+        "Added Windows desktop Cloudflare auth/library sync routing via muchi:// deep-link handoff while keeping playback and downloads on local Express.",
+        "Added Android R8/ProGuard keep rules for native extractors and synchronized version metadata across Web, Desktop, Android, and iOS.",
+      ],
+    },
+    {
       ver: "1.10.4",
       title: "Muchi 1.10.4",
       notes: [
@@ -19173,13 +21186,6 @@
             <button class="chip-btn" id="resetCustom" type="button">Reset</button>
           </div>
         </div>
-        <div class="set-card">
-          <h3><span class="material-symbols-outlined">apps</span>App Icon</h3>
-          <button type="button" class="set-row set-go" id="openAppIconFromAppearance">
-            <div class="set-label"><span class="material-symbols-outlined set-ico" data-ico="pink">apps</span><div><strong>Customize App Icon</strong></div></div>
-            <span class="material-symbols-outlined">chevron_right</span>
-          </button>
-        </div>
       </div>`;
   }
 
@@ -19703,12 +21709,30 @@
             </select>
           </label>
           <div class="set-row set-row-stack">
-            <div class="set-label"><span class="material-symbols-outlined set-ico" data-ico="pink">high_quality</span><div><strong>Stream quality</strong></div></div>
+            <div class="set-label"><span class="material-symbols-outlined set-ico" data-ico="pink">high_quality</span><div><strong>Stream quality</strong><p style="margin:2px 0 0;font-size:12px;opacity:0.75">${escapeHTML(listeningQualityDetailText(current()))}</p></div></div>
             <div class="chip-row quality-row">
-              ${[["auto", "Auto · network"], ["low", "Low"], ["standard", "Standard"], ["high", "High"], ["highest", "Highest"]].map(([id, label]) =>
-                `<button type="button" class="chip ${(p.quality || "high") === id ? "active" : ""}" data-set-quality="${id}">${label}</button>`
-              ).join("")}
+              ${LISTENING_QUALITY_TIERS.map((tier) => {
+                const active = normalizeListeningQuality(p.quality || "high_m4a") === tier.id;
+                return `<button type="button" class="chip chip-with-ico ${active ? "active" : ""}" data-set-quality="${escapeAttr(tier.id)}" title="${escapeAttr(tier.sub)}"><span class="material-symbols-outlined">${escapeHTML(tier.icon)}</span><span>${escapeHTML(tier.label)}</span></button>`;
+              }).join("")}
             </div>
+          </div>
+          <div class="set-row set-row-stack">
+            <div class="set-label"><span class="material-symbols-outlined set-ico" data-ico="teal">download_for_offline</span><div><strong>Download format</strong><p style="margin:2px 0 0;font-size:12px;opacity:0.75">${escapeHTML(downloadFormatOption(p.dlFormat || "auto").desc)}</p></div></div>
+            <div class="chip-row quality-row">
+              ${DOWNLOAD_FORMAT_OPTIONS.map((opt) => {
+                const active = normalizeDownloadFormat(p.dlFormat || "auto") === opt.id;
+                return `<button type="button" class="chip chip-with-ico ${active ? "active" : ""}" data-set-dl-format="${escapeAttr(opt.id)}" title="${escapeAttr(opt.desc)}"><span class="material-symbols-outlined">${escapeHTML(opt.icon)}</span><span>${escapeHTML(opt.label)}</span></button>`;
+              }).join("")}
+            </div>
+          </div>
+          <div class="set-row">
+            <div class="set-label"><span class="material-symbols-outlined set-ico" data-ico="purple">verified</span><div><strong>Embed metadata &amp; cover art</strong></div></div>
+            <button class="switch ${p.dlEmbedMeta !== false ? "on" : ""}" data-pref="dlEmbedMeta" type="button" role="switch" aria-label="Embed metadata and cover art" aria-checked="${p.dlEmbedMeta !== false ? "true" : "false"}"><i></i></button>
+          </div>
+          <div class="set-row">
+            <div class="set-label"><span class="material-symbols-outlined set-ico" data-ico="cyan">subtitles</span><div><strong>Save .lrc lyrics sidecar</strong></div></div>
+            <button class="switch ${p.dlIncludeLyrics ? "on" : ""}" data-pref="dlIncludeLyrics" type="button" role="switch" aria-label="Save LRC lyrics sidecar" aria-checked="${p.dlIncludeLyrics ? "true" : "false"}"><i></i></button>
           </div>
           <label class="set-row">
             <div class="set-label"><span class="material-symbols-outlined set-ico" data-ico="teal">audio_file</span><div><strong>Audio codec</strong></div></div>
@@ -19773,7 +21797,7 @@
 
   function renderAppIconPreview(icon, size = 58) {
     if (icon.id === "default") {
-      return `<img src="/logo.png?v=53" alt="Classic Muchi" width="${size}" height="${size}" style="border-radius:14px;object-fit:cover;display:block" />`;
+      return `<img src="/logo.png?v=54" alt="Classic Muchi" width="${size}" height="${size}" style="border-radius:14px;object-fit:cover;display:block" />`;
     }
     return getAppIconSvg(icon.id, size);
   }
@@ -19998,7 +22022,7 @@
                 <span class="material-symbols-outlined">upload</span>
                 Import Backup
               </button>
-              <input type="file" id="importDataFile" accept=".json,application/json" style="display:none" />
+              <input type="file" id="importDataFile" accept=".zip,.json,.csv,.m3u,.m3u8,.txt,application/json,application/zip,text/csv,text/plain" style="display:none" />
             </div>
           </div>
           <div class="set-row">
@@ -20188,20 +22212,6 @@
             <div class="set-label">
               <span class="material-symbols-outlined set-ico" data-ico="amber">dark_mode</span>
               <div><strong>Appearance</strong></div>
-            </div>
-            <span class="material-symbols-outlined">chevron_right</span>
-          </button>
-          <button type="button" class="set-row set-go" id="openAppIcon">
-            <div class="set-label">
-              <span class="material-symbols-outlined set-ico" data-ico="pink">apps</span>
-              <div><strong>App Icon</strong></div>
-            </div>
-            <span class="material-symbols-outlined">chevron_right</span>
-          </button>
-          <button type="button" class="set-row set-go" id="openPlayer">
-            <div class="set-label">
-              <span class="material-symbols-outlined set-ico" data-ico="cyan">equalizer</span>
-              <div><strong>Player</strong></div>
             </div>
             <span class="material-symbols-outlined">chevron_right</span>
           </button>
@@ -21512,16 +23522,10 @@
         paintNav(false);
       });
     }
-    const openPlayer = viewEl.querySelector("#openPlayer");
-    if (openPlayer) openPlayer.addEventListener("click", () => { rememberScroll(); state.settingsPage = "player"; navPush(); paintNav(false); });
     const openPlayback = viewEl.querySelector("#openPlayback");
     if (openPlayback) openPlayback.addEventListener("click", () => { rememberScroll(); state.settingsPage = "playback"; navPush(); paintNav(false); });
     const openListening = viewEl.querySelector("#openListening");
     if (openListening) openListening.addEventListener("click", () => { rememberScroll(); state.settingsPage = "listening"; navPush(); paintNav(false); });
-    const openAppIcon = viewEl.querySelector("#openAppIcon");
-    if (openAppIcon) openAppIcon.addEventListener("click", () => { rememberScroll(); state.settingsPage = "appicon"; navPush(); paintNav(false); });
-    const openAppIconFromAppearance = viewEl.querySelector("#openAppIconFromAppearance");
-    if (openAppIconFromAppearance) openAppIconFromAppearance.addEventListener("click", () => { rememberScroll(); state.settingsPage = "appicon"; navPush(); paintNav(false); });
     const openFollowing = viewEl.querySelector("#openFollowing");
     if (openFollowing) openFollowing.addEventListener("click", () => {
       rememberScroll();
@@ -21655,70 +23659,311 @@
     });
 
     // Data page listeners
-    const exportBtn = viewEl.querySelector("#exportDataBtn");
-    if (exportBtn) {
-      exportBtn.addEventListener("click", () => {
-        const payload = {
-          app: "Muchi",
-          version: APP_VERSION,
-          exportedAt: new Date().toISOString(),
-          playlists: state.playlists || [],
-          likes: state.likes || [],
-          following: state.following || [],
-          recents: (state.recents || []).slice(0, 50),
-          prefs: state.prefs || {},
-        };
-        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+
+    const openBackupExportModal = () => {
+      const B = window.MuchiBackup;
+      if (!B) { toast("Backup engine failed to load", true, "error"); return; }
+      const existing = document.getElementById("muchiBackupOverlay");
+      if (existing) existing.remove();
+      const overlay = document.createElement("div");
+      overlay.id = "muchiBackupOverlay";
+      overlay.className = "bkp-overlay";
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-label", "Export library backup");
+      overlay.innerHTML = `
+        <div class="bkp-dialog">
+          <div class="bkp-head">
+            <h3>Export Library Backup</h3>
+            <button type="button" class="icon-btn" id="bkpCloseBtn" aria-label="Close">
+              <span class="material-symbols-outlined">close</span>
+            </button>
+          </div>
+          <div class="bkp-body">
+            <p class="bkp-note">No login tokens, cookies, OAuth credentials, passwords, or device paths are ever included in exported files.</p>
+            <button type="button" class="bkp-fmt-btn primary" data-bkp-fmt="zip">
+              <div class="bkp-fmt-copy">
+                <strong>All-in-One Bundle (.zip) — Recommended</strong>
+                <span>Contains muchi-backup.json, liked-songs.csv, master CSV, per-playlist CSV &amp; M3U8 files, and a transfer README.</span>
+              </div>
+              <span class="material-symbols-outlined">folder_zip</span>
+            </button>
+            <button type="button" class="bkp-fmt-btn" data-bkp-fmt="json">
+              <div class="bkp-fmt-copy">
+                <strong>Muchi Full Backup (.json)</strong>
+                <span>Complete Muchi restore file with likes, playlists, followed artists, history, and safe preferences.</span>
+              </div>
+              <span class="material-symbols-outlined">data_object</span>
+            </button>
+            <button type="button" class="bkp-fmt-btn" data-bkp-fmt="csv">
+              <div class="bkp-fmt-copy">
+                <strong>Spotify / Universal Transfer (.csv)</strong>
+                <span>UTF-8 with BOM &amp; RFC 4180 escaping for Spotify (TuneMyMusic / Soundiiz / SongShift), Apple Music, and YouTube Music.</span>
+              </div>
+              <span class="material-symbols-outlined">table_view</span>
+            </button>
+            <button type="button" class="bkp-fmt-btn" data-bkp-fmt="m3u8">
+              <div class="bkp-fmt-copy">
+                <strong>Universal Playlists (.m3u8)</strong>
+                <span>UTF-8 #EXTM3U format for VLC, MusicBee, foobar2000, Poweramp, and Symfonium.</span>
+              </div>
+              <span class="material-symbols-outlined">queue_music</span>
+            </button>
+          </div>
+          <div class="bkp-foot">
+            <button type="button" class="chip-btn" id="bkpCancelBtn">Close</button>
+          </div>
+        </div>
+      `;
+      const close = () => overlay.remove();
+      overlay.addEventListener("click", (ev) => { if (ev.target === overlay) close(); });
+      overlay.querySelector("#bkpCloseBtn")?.addEventListener("click", close);
+      overlay.querySelector("#bkpCancelBtn")?.addEventListener("click", close);
+
+      const deliverFile = async (bundle) => {
+        const capDl = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.MuchiDownload;
+        if (typeof isNativeApp === "function" && isNativeApp()) {
+          if (capDl && typeof capDl.saveBackupFile === "function") {
+            const b64 = B.bytesToBase64(bundle.bytes);
+            const res = await capDl.saveBackupFile({
+              filename: bundle.filename,
+              mimeType: bundle.mimeType,
+              base64: b64,
+              share: true,
+            });
+            const where = (res && res.path) ? res.path : "Documents/Muchi/Backups";
+            toast(`Saved backup to ${where} (${bundle.summary})`, true, "success");
+            return;
+          }
+          // Native fallback when running an older binary without saveBackupFile
+          const capShare = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Share;
+          if (bundle.mimeType.includes("json") || bundle.mimeType.includes("csv") || bundle.mimeType.includes("mpegurl")) {
+            const txt = B.fromUtf8Bytes(bundle.bytes);
+            if (capShare && typeof capShare.share === "function") {
+              await capShare.share({ title: bundle.filename, text: txt, dialogTitle: "Export Muchi Backup" });
+              toast(`Shared ${bundle.filename}`, true, "success");
+              return;
+            }
+          }
+          throw new Error("Update the native app build to save backup files on device.");
+        }
+
+        // Web & Electron Desktop (.exe)
+        const blob = new Blob([bundle.bytes], { type: bundle.mimeType });
+        if (typeof window.showSaveFilePicker === "function") {
+          try {
+            const ext = bundle.filename.slice(bundle.filename.lastIndexOf("."));
+            const handle = await window.showSaveFilePicker({
+              suggestedName: bundle.filename,
+              types: [{ description: "Muchi Backup", accept: { [bundle.mimeType.split(";")[0]]: [ext] } }],
+            });
+            const writable = await handle.createWritable();
+            await writable.write(blob);
+            await writable.close();
+            toast(`Exported ${bundle.filename} (${bundle.summary})`, true, "success");
+            return;
+          } catch (err) {
+            if (err && err.name === "AbortError") return;
+          }
+        }
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `muchi-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        a.download = bundle.filename;
+        a.style.display = "none";
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        toast("Library backup downloaded", true, "success");
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch {} }, 2000);
+        toast(`Exported ${bundle.filename} (${bundle.summary})`, true, "success");
+      };
+
+      overlay.querySelectorAll("[data-bkp-fmt]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const fmt = btn.getAttribute("data-bkp-fmt") || "zip";
+          btn.disabled = true;
+          try {
+            const bundle = B.buildExportBundle({
+              liked: state.liked || [],
+              playlists: state.playlists || [],
+              following: state.following || [],
+              recents: state.recents || [],
+              prefs: state.prefs || {},
+            }, fmt, typeof APP_VERSION !== "undefined" ? APP_VERSION : "1.10.5");
+            await deliverFile(bundle);
+            close();
+          } catch (err) {
+            btn.disabled = false;
+            toast(`Export failed: ${(err && err.message) || "unknown error"}`, true, "error");
+          }
+        });
       });
+      document.body.appendChild(overlay);
+    };
+
+    const applyImportedLibrary = (parsed, mode) => {
+      const B = window.MuchiBackup;
+      if (mode === "replace") {
+        const ok = confirm("Replace your current library (liked songs, playlists, history, and followed artists) with this backup? This cannot be undone.");
+        if (!ok) return false;
+      }
+      const merged = B.mergeLibraries({
+        liked: state.liked || [],
+        playlists: state.playlists || [],
+        following: state.following || [],
+        recents: state.recents || [],
+        prefs: state.prefs || {},
+      }, parsed, mode);
+
+      state.liked = merged.liked;
+      save("aura.liked", state.liked);
+      save("aura.likedLocalAt", Date.now());
+
+      state.playlists = merged.playlists;
+      savePlaylists();
+
+      state.following = merged.following;
+      saveFollowing({ replaceFollowing: mode === "replace" });
+
+      state.recents = merged.recents;
+      save("aura.recents", state.recents);
+
+      if (merged.prefs && typeof merged.prefs === "object") {
+        state.prefs = mode === "replace"
+          ? Object.assign({}, state.prefs, merged.prefs)
+          : Object.assign({}, state.prefs, merged.prefs);
+        savePrefs();
+        if (typeof applyTheme === "function") applyTheme();
+        if (typeof applyUi === "function") applyUi();
+      }
+
+      if (typeof pushUserLibrary === "function" && state.auth && state.auth.signedIn) {
+        try { pushUserLibrary({ replaceFollowing: mode === "replace" }); } catch {}
+      }
+      const s = merged.stats;
+      toast(`Imported ${s.playlistsAdded} playlists, ${s.likedAdded} liked tracks, ${s.recentsAdded} history items — skipped ${s.skipped} duplicates`, true, "success");
+      render();
+      return true;
+    };
+
+    const openBackupImportModal = () => {
+      const B = window.MuchiBackup;
+      if (!B) { toast("Backup engine failed to load", true, "error"); return; }
+      const existing = document.getElementById("muchiBackupOverlay");
+      if (existing) existing.remove();
+      const overlay = document.createElement("div");
+      overlay.id = "muchiBackupOverlay";
+      overlay.className = "bkp-overlay";
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-label", "Import library backup");
+      overlay.innerHTML = `
+        <div class="bkp-dialog">
+          <div class="bkp-head">
+            <h3>Import Library or Playlist</h3>
+            <button type="button" class="icon-btn" id="bkpCloseBtn" aria-label="Close">
+              <span class="material-symbols-outlined">close</span>
+            </button>
+          </div>
+          <div class="bkp-body">
+            <p class="bkp-note">Supports Muchi .zip / .json, Spotify Account JSON, Exportify / TuneMyMusic / Soundiiz / SongShift / Apple Music / YouTube CSV, .m3u / .m3u8, and .txt lists.</p>
+            <div class="bkp-mode-row" role="radiogroup" aria-label="Import mode">
+              <label><input type="radio" name="bkpImportMode" value="merge" checked /> Merge (recommended)</label>
+              <label><input type="radio" name="bkpImportMode" value="replace" /> Replace library</label>
+            </div>
+            <label class="bkp-drop" id="bkpDropZone">
+              <span class="material-symbols-outlined" style="font-size:28px;opacity:0.82">upload_file</span>
+              <strong>Choose a backup file or drop it here</strong>
+              <span class="bkp-note" style="margin:0">.zip, .json, .csv, .m3u, .m3u8, .txt (max 25 MB)</span>
+              <input type="file" id="bkpModalFile" accept=".zip,.json,.csv,.m3u,.m3u8,.txt,application/json,application/zip,text/csv,text/plain" style="display:none" />
+            </label>
+            <div style="margin-top:4px">
+              <div class="bkp-note" style="margin-bottom:6px">Or paste playlist text (Artist - Title), CSV, M3U8, or JSON:</div>
+              <textarea class="bkp-paste" id="bkpPasteInput" placeholder="Paste JSON, CSV, M3U8, or Artist - Title lines…"></textarea>
+            </div>
+          </div>
+          <div class="bkp-foot">
+            <button type="button" class="chip-btn" id="bkpCancelBtn">Cancel</button>
+            <button type="button" class="filled-btn" id="bkpImportPasteBtn">Import Pasted Text</button>
+          </div>
+        </div>
+      `;
+      const close = () => overlay.remove();
+      const getMode = () => (overlay.querySelector('input[name="bkpImportMode"]:checked') || {}).value === "replace" ? "replace" : "merge";
+
+      const handleFile = async (file) => {
+        if (!file) return;
+        try {
+          if (file.size > B.MAX_IMPORT_BYTES) {
+            throw new Error("Backup file exceeds the 25 MB safety limit.");
+          }
+          const ab = await file.arrayBuffer();
+          const parsed = await B.parseImportData({ name: file.name || "", bytes: new Uint8Array(ab) });
+          if (applyImportedLibrary(parsed, getMode())) close();
+        } catch (err) {
+          toast(`Import failed: ${(err && err.message) || "unrecognized or corrupt file"}`, true, "error");
+        }
+      };
+
+      overlay.addEventListener("click", (ev) => { if (ev.target === overlay) close(); });
+      overlay.querySelector("#bkpCloseBtn")?.addEventListener("click", close);
+      overlay.querySelector("#bkpCancelBtn")?.addEventListener("click", close);
+
+      const fileInp = overlay.querySelector("#bkpModalFile");
+      if (fileInp) fileInp.addEventListener("change", (ev) => handleFile(ev.target.files && ev.target.files[0]));
+
+      const drop = overlay.querySelector("#bkpDropZone");
+      if (drop) {
+        drop.addEventListener("dragover", (ev) => { ev.preventDefault(); drop.classList.add("drag"); });
+        drop.addEventListener("dragleave", () => drop.classList.remove("drag"));
+        drop.addEventListener("drop", (ev) => {
+          ev.preventDefault();
+          drop.classList.remove("drag");
+          const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+          if (f) handleFile(f);
+        });
+      }
+
+      const pasteBtn = overlay.querySelector("#bkpImportPasteBtn");
+      const pasteArea = overlay.querySelector("#bkpPasteInput");
+      if (pasteBtn && pasteArea) {
+        pasteBtn.addEventListener("click", async () => {
+          const text = String(pasteArea.value || "").trim();
+          if (!text) { toast("Paste a JSON, CSV, M3U8, or text list first", true, "info"); return; }
+          try {
+            const parsed = await B.parseImportData({ name: "", text });
+            if (applyImportedLibrary(parsed, getMode())) close();
+          } catch (err) {
+            toast(`Import failed: ${(err && err.message) || "invalid backup text"}`, true, "error");
+          }
+        });
+      }
+      document.body.appendChild(overlay);
+    };
+
+    const exportBtn = viewEl.querySelector("#exportDataBtn");
+    if (exportBtn) {
+      exportBtn.addEventListener("click", openBackupExportModal);
     }
 
     const importBtn = viewEl.querySelector("#importDataBtn");
     const importFileInput = viewEl.querySelector("#importDataFile");
-    if (importBtn && importFileInput) {
-      importBtn.addEventListener("click", () => importFileInput.click());
-      importFileInput.addEventListener("change", (e) => {
+    if (importBtn) {
+      importBtn.addEventListener("click", openBackupImportModal);
+    }
+    if (importFileInput) {
+      importFileInput.addEventListener("change", async (e) => {
         const file = e.target.files && e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          try {
-            const data = JSON.parse(ev.target.result);
-            if (!data || typeof data !== "object") throw new Error("Invalid backup file");
-            if (Array.isArray(data.playlists)) {
-              state.playlists = data.playlists;
-              savePlaylists();
-            }
-            if (Array.isArray(data.likes)) {
-              state.likes = data.likes;
-              saveLikes();
-            }
-            if (Array.isArray(data.following)) {
-              state.following = data.following;
-              saveFollowing();
-            }
-            if (data.prefs && typeof data.prefs === "object") {
-              state.prefs = Object.assign({}, state.prefs, data.prefs);
-              savePrefs();
-              applyTheme();
-              applyUi();
-              applyAppIcon();
-            }
-            toast("Library backup restored!", true, "success");
-            render();
-          } catch {
-            toast("Failed to parse backup JSON file", true, "error");
-          }
-        };
-        reader.readAsText(file);
+        if (!file || !window.MuchiBackup) return;
+        try {
+          const ab = await file.arrayBuffer();
+          const parsed = await window.MuchiBackup.parseImportData({ name: file.name || "", bytes: new Uint8Array(ab) });
+          applyImportedLibrary(parsed, "merge");
+        } catch (err) {
+          toast(`Import failed: ${(err && err.message) || "invalid backup file"}`, true, "error");
+        } finally {
+          importFileInput.value = "";
+        }
       });
     }
 
@@ -21732,7 +23977,8 @@
           appIcon: "default",
           playerStyle: "pill",
           seekWiggle: "sine",
-          quality: "high",
+          quality: "high_m4a",
+          hqV: 1,
           autoplay: true,
           normalize: true,
           crossfade: 0,
@@ -21742,6 +23988,12 @@
           batterySaver: false,
         };
         savePrefs();
+        applyYtQuality();
+        nativeSyncAudioPrefs();
+        const NP = nativePlayer();
+        if (IS_NATIVE && NP && typeof NP.setQuality === "function") {
+          try { NP.setQuality({ quality: effectiveQualityForApi("high_m4a") }).catch(() => {}); } catch {}
+        }
         applyTheme();
         applyUi();
         applyAppIcon();
@@ -21920,9 +24172,13 @@
     }
     viewEl.querySelectorAll("[data-set-quality]").forEach((el) => {
       el.addEventListener("click", () => {
-        state.prefs.quality = el.dataset.setQuality;
+        applyListeningQuality(el.dataset.setQuality);
+      });
+    });
+    viewEl.querySelectorAll("[data-set-dl-format]").forEach((el) => {
+      el.addEventListener("click", () => {
+        state.prefs.dlFormat = normalizeDownloadFormat(el.dataset.setDlFormat);
         savePrefs();
-        applyYtQuality();
         render();
       });
     });
@@ -26069,106 +28325,10 @@
       window.addEventListener("scroll", () => clearPressed(true), { capture: true, passive: true });
       window.addEventListener("blur", () => clearPressed(true));
     }
-    audio.addEventListener("ended", () => {
-      // Track finished: mark stopped BEFORE advancing so the play/pause glyph
-      // is never a stale "pause" (which previously happened when next(false)
-      // ran without re-rendering, e.g. when autoplay was off or the queue ran
-      // out).
-      if (state.playing) {
-        state.playing = false;
-        updateMediaSession();
-        renderChrome();
-      }
-      next(false);
-    });
-    audio.addEventListener("play", () => {
-      state.playing = true;
-      if (!state.timer) startTimer();
-      updateMediaSession();
-      renderChrome();
-    });
-    audio.addEventListener("playing", onPlaybackPlaying);
-    audio.addEventListener("timeupdate", () => {
-      if (!document.hidden && !npActive) updateProgress();
-    });
-    audio.addEventListener("loadedmetadata", () => {
-      if (_webSeekTarget >= 0) {
-        try {
-          const target = _webSeekTarget;
-          _webSeekTarget = -1;
-          audio.currentTime = target;
-        } catch {}
-      }
-      if (!npActive) {
-        if (audio.duration && isFinite(audio.duration) && audio.duration > 20 && typeof maybeReconcileLyricsWithActualDuration === "function") {
-          maybeReconcileLyricsWithActualDuration(audio.duration);
-        }
-        updateProgress();
-      }
-    });
-    audio.addEventListener("durationchange", () => {
-      if (!npActive) {
-        if (audio.duration && isFinite(audio.duration) && audio.duration > 20 && typeof maybeReconcileLyricsWithActualDuration === "function") {
-          maybeReconcileLyricsWithActualDuration(audio.duration);
-        }
-        updateProgress();
-      }
-    });
+    attachAudioDeckEvents(audio);
     audio.addEventListener("ratechange", () => {
+      if (audio._isShadowDeck || audio._isRetiredDeck || audio !== getActiveAudio()) return;
       if (!npActive && typeof highlightLyric === "function") highlightLyric(position(), false);
-    });
-    audio.addEventListener("seeked", () => {
-      if (!npActive) {
-        highlightLyric(position(), true);
-        if (typeof scheduleLyricWordLoop === "function") scheduleLyricWordLoop();
-      }
-    });
-    audio.addEventListener("waiting", onPlaybackWaiting);
-    audio.addEventListener("stalled", onPlaybackWaiting);
-    audio.addEventListener("progress", checkBufferResume);
-    audio.addEventListener("canplay", () => {
-      if (_webSeekTarget >= 0) {
-        try {
-          const target = _webSeekTarget;
-          _webSeekTarget = -1;
-          audio.currentTime = target;
-        } catch {}
-      }
-      checkBufferResume();
-    });
-    audio.addEventListener("canplaythrough", checkBufferResume);
-    audio.addEventListener("pause", () => {
-      if (current() && current().source === "youtube" && !current()._playingViaAudio) return;
-      if (audio.ended) return;
-      if (wantPlay && state.prefs.bgPlay !== false && document.hidden) {
-        audio.play().catch(() => {});
-        return;
-      }
-      // Any other pause is a real stop — update the icon even when wantPlay is
-      // still true (the old `if (!wantPlay)` gate left a stale "pause" glyph
-      // when the element stopped for another reason).
-      if (state.playing) {
-        state.playing = false;
-        updateMediaSession();
-        renderChrome();
-      }
-    });
-    audio.addEventListener("error", () => {
-      const src = audio.getAttribute("src") || audio.src;
-      if (!src || src === window.location.href) return;
-      if (audio.error && audio.error.code === 1) return; // MEDIA_ERR_ABORTED
-      const cur = current();
-      if (!cur) return;
-      if (((cur.source === "youtube" || cur.videoId) && !cur._playingViaAudio) || npActive) return;
-      if (cur.videoId && !cur._webYtFallbackTried) {
-        cur._webYtFallbackTried = true;
-        cur._playingViaAudio = false;
-        playYouTube(cur).catch(() => {
-          if (current() === cur) skipFailed("Stream failed");
-        });
-        return;
-      }
-      skipFailed("Stream failed");
     });
 
     document.addEventListener("keydown", (e) => {
@@ -27053,7 +29213,7 @@
                  <span>Sign in with Google — returning users jump straight into the app with their saved library & taste.</span>`}
           </div>
           ${signedIn
-            ? `<span class="chip active" style="pointer-events:none">✓ Connected</span>`
+            ? `<span class="onb-connected-label"><span class="material-symbols-outlined" style="font-size:18px" aria-hidden="true">check_circle</span>Connected</span>`
             : `<button type="button" class="onb-google-btn" id="onbGoogleLoginBtn">
                  <span class="material-symbols-outlined" style="font-size:18px">account_circle</span>
                  Continue with Google
@@ -27077,9 +29237,11 @@
             ${genresForCountry.map((g) => {
               const on = selectedGenres.has(g.id);
               return `
-                <button type="button" class="onb-tile ${on ? "selected" : ""}" data-onb-genre="${escapeAttr(g.id)}" style="--tile-clr:${g.color}">
-                  <span class="onb-tile-check">✓</span>
-                  <span class="onb-tile-title">${escapeHTML(g.title)}</span>
+                <button type="button" class="onb-tile ${on ? "selected" : ""}" aria-pressed="${on ? "true" : "false"}" data-onb-genre="${escapeAttr(g.id)}" style="--tile-clr:${/^#[0-9a-fA-F]{3,8}$/.test(String(g.color)) ? g.color : "#1ed760"}">
+                  <span class="onb-tile-top">
+                    <span class="onb-tile-title">${escapeHTML(g.title)}</span>
+                    <span class="onb-tile-check" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+                  </span>
                   <span class="onb-tile-sub">${escapeHTML(g.sub)}</span>
                 </button>
               `;
@@ -27097,9 +29259,11 @@
             ${ONBOARD_MOODS.map((m) => {
               const on = selectedMoods.has(m.id);
               return `
-                <button type="button" class="onb-tile ${on ? "selected" : ""}" data-onb-mood="${escapeAttr(m.id)}" style="--tile-clr:${m.color}">
-                  <span class="onb-tile-check">✓</span>
-                  <span class="onb-tile-title">${escapeHTML(m.title)}</span>
+                <button type="button" class="onb-tile ${on ? "selected" : ""}" aria-pressed="${on ? "true" : "false"}" data-onb-mood="${escapeAttr(m.id)}" style="--tile-clr:${/^#[0-9a-fA-F]{3,8}$/.test(String(m.color)) ? m.color : "#1ed760"}">
+                  <span class="onb-tile-top">
+                    <span class="onb-tile-title">${escapeHTML(m.title)}</span>
+                    <span class="onb-tile-check" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+                  </span>
                   <span class="onb-tile-sub">${escapeHTML(m.sub)}</span>
                 </button>
               `;
@@ -27115,13 +29279,15 @@
             <p>Pick your favorite eras and how you want ${escapeHTML(cName)} & international songs blended.</p>
           </div>
           <h3 class="onb-subhead">Listening Style & Language Mix</h3>
-          <div class="onb-grid" style="margin-bottom:18px">
+          <div class="onb-grid onb-grid--spaced">
             ${stylesForCountry.map((st) => {
               const on = selectedStyles.has(st.id);
               return `
-                <button type="button" class="onb-tile ${on ? "selected" : ""}" data-onb-style="${escapeAttr(st.id)}" style="--tile-clr:${st.color}">
-                  <span class="onb-tile-check">✓</span>
-                  <span class="onb-tile-title">${escapeHTML(st.title)}</span>
+                <button type="button" class="onb-tile ${on ? "selected" : ""}" aria-pressed="${on ? "true" : "false"}" data-onb-style="${escapeAttr(st.id)}" style="--tile-clr:${/^#[0-9a-fA-F]{3,8}$/.test(String(st.color)) ? st.color : "#1ed760"}">
+                  <span class="onb-tile-top">
+                    <span class="onb-tile-title">${escapeHTML(st.title)}</span>
+                    <span class="onb-tile-check" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+                  </span>
                   <span class="onb-tile-sub">${escapeHTML(st.sub)}</span>
                 </button>
               `;
@@ -27132,9 +29298,11 @@
             ${ONBOARD_ERAS.map((er) => {
               const on = selectedEras.has(er.id);
               return `
-                <button type="button" class="onb-tile ${on ? "selected" : ""}" data-onb-era="${escapeAttr(er.id)}" style="--tile-clr:${er.color}">
-                  <span class="onb-tile-check">✓</span>
-                  <span class="onb-tile-title">${escapeHTML(er.title)}</span>
+                <button type="button" class="onb-tile ${on ? "selected" : ""}" aria-pressed="${on ? "true" : "false"}" data-onb-era="${escapeAttr(er.id)}" style="--tile-clr:${/^#[0-9a-fA-F]{3,8}$/.test(String(er.color)) ? er.color : "#1ed760"}">
+                  <span class="onb-tile-top">
+                    <span class="onb-tile-title">${escapeHTML(er.title)}</span>
+                    <span class="onb-tile-check" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+                  </span>
                   <span class="onb-tile-sub">${escapeHTML(er.sub)}</span>
                 </button>
               `;
@@ -27300,7 +29468,10 @@
           if (!id) return;
           if (selectedGenres.has(id)) selectedGenres.delete(id);
           else selectedGenres.add(id);
-          btn.classList.toggle("selected", selectedGenres.has(id));
+          const _onbNowOn = selectedGenres.has(id);
+          btn.classList.toggle("selected", _onbNowOn);
+          btn.setAttribute("aria-pressed", _onbNowOn ? "true" : "false");
+          try { if (navigator && typeof navigator.vibrate === "function") navigator.vibrate(8); } catch {}
           const hint = overlay.querySelector("#onbCountHint");
           if (hint) hint.textContent = `${selectedGenres.size} selected`;
         });
@@ -27312,7 +29483,10 @@
           if (!id) return;
           if (selectedMoods.has(id)) selectedMoods.delete(id);
           else selectedMoods.add(id);
-          btn.classList.toggle("selected", selectedMoods.has(id));
+          const _onbNowOn = selectedMoods.has(id);
+          btn.classList.toggle("selected", _onbNowOn);
+          btn.setAttribute("aria-pressed", _onbNowOn ? "true" : "false");
+          try { if (navigator && typeof navigator.vibrate === "function") navigator.vibrate(8); } catch {}
           const hint = overlay.querySelector("#onbCountHint");
           if (hint) hint.textContent = `${selectedMoods.size} selected`;
         });
@@ -27324,7 +29498,10 @@
           if (!id) return;
           if (selectedStyles.has(id)) selectedStyles.delete(id);
           else selectedStyles.add(id);
-          btn.classList.toggle("selected", selectedStyles.has(id));
+          const _onbNowOn = selectedStyles.has(id);
+          btn.classList.toggle("selected", _onbNowOn);
+          btn.setAttribute("aria-pressed", _onbNowOn ? "true" : "false");
+          try { if (navigator && typeof navigator.vibrate === "function") navigator.vibrate(8); } catch {}
           const hint = overlay.querySelector("#onbCountHint");
           if (hint) hint.textContent = `${selectedEras.size + selectedStyles.size} selected`;
         });
@@ -27336,7 +29513,10 @@
           if (!id) return;
           if (selectedEras.has(id)) selectedEras.delete(id);
           else selectedEras.add(id);
-          btn.classList.toggle("selected", selectedEras.has(id));
+          const _onbNowOn = selectedEras.has(id);
+          btn.classList.toggle("selected", _onbNowOn);
+          btn.setAttribute("aria-pressed", _onbNowOn ? "true" : "false");
+          try { if (navigator && typeof navigator.vibrate === "function") navigator.vibrate(8); } catch {}
           const hint = overlay.querySelector("#onbCountHint");
           if (hint) hint.textContent = `${selectedEras.size + selectedStyles.size} selected`;
         });
@@ -27348,7 +29528,10 @@
           if (!name) return;
           if (selectedArtists.has(name)) selectedArtists.delete(name);
           else selectedArtists.add(name);
-          btn.classList.toggle("selected", selectedArtists.has(name));
+          const _onbNowOn = selectedArtists.has(name);
+          btn.classList.toggle("selected", _onbNowOn);
+          btn.setAttribute("aria-pressed", _onbNowOn ? "true" : "false");
+          try { if (navigator && typeof navigator.vibrate === "function") navigator.vibrate(8); } catch {}
           const hint = overlay.querySelector("#onbCountHint");
           if (hint) hint.textContent = `${selectedArtists.size} followed`;
         });

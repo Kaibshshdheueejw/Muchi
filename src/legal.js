@@ -14,7 +14,9 @@ export const PRIVACY_HTML = `<!doctype html>
   <meta property="og:description" content="Muchi Privacy Policy describing Google, YouTube, music-service, and Muchi data use.">
   <meta property="og:url" content="https://muchi.twiarimascord.workers.dev/privacy.html">
   <meta property="og:type" content="website">
-  <link rel="icon" type="image/png" href="/logo.png?v=53">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=54">
+  <link rel="icon" href="/favicon.ico?v=54" sizes="16x16 32x32 48x48">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=54">
   <link rel="stylesheet" href="/legal.css">
 </head>
 <body>
@@ -127,7 +129,9 @@ export const TERMS_HTML = `<!doctype html>
   <meta property="og:description" content="Muchi Terms of Service for the Muchi music player and related services.">
   <meta property="og:url" content="https://muchi.twiarimascord.workers.dev/terms.html">
   <meta property="og:type" content="website">
-  <link rel="icon" type="image/png" href="/logo.png?v=53">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=54">
+  <link rel="icon" href="/favicon.ico?v=54" sizes="16x16 32x32 48x48">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=54">
   <link rel="stylesheet" href="/legal.css">
 </head>
 <body>

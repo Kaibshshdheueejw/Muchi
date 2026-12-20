@@ -9,12 +9,10 @@ yarn-error.log*
 .wrangler/
 .dev.vars
 .dev.vars.*
-!.dev.vars.example
 
 # ── Local environment ──
 .env
 .env.*
-!.env.example
 
 # ── Android / Gradle build output ──
 .android-sdk/
@@ -50,6 +48,13 @@ ios/App/output/
 *.jks
 *.p12
 *.pkcs12
+*.mobileprovision
+service-account*.json
+
+# ── User library backups: never commit ──
+*.muchi-backup.*
+muchi-backup-*.zip
+muchi-backup-*.json
 
 # ── IDE / OS ──
 .idea/
@@ -67,6 +72,7 @@ preview-router.cjs
 .playwright-cli/
 
 # Windows desktop build output and local Electron deps
+desktop/build/
 desktop/dist/
 desktop/out/
 desktop/node_modules/

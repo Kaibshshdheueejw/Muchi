@@ -153,6 +153,7 @@
       qualifiers,
       isMusicVideo: hasMusicVideoSignals(rawTitle, rawArtist),
       videoId: track && track.videoId ? String(track.videoId) : "",
+      isrc: track && track.isrc ? String(track.isrc).trim().toUpperCase().replace(/[^A-Z0-9]/g, "") : "",
     };
   }
 

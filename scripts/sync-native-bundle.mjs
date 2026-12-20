@@ -39,6 +39,7 @@ const SAFE_SHARED_PATHS = [
   "cover-default.jpg",
   "covers",
   "error-guard.js",
+  "backup-engine.js",
   "legal-nav.js",
   "legal.css",
   "logo.png",
@@ -73,6 +74,11 @@ const WEB_ONLY_MARKERS = [
   "download-progress-ring",
   "data-web-nav-direction",
   "muchi-artwork",
+];
+
+const FORBIDDEN_NATIVE_PATHS = [
+  "vendor/ffmpeg",
+  "ffmpeg-transcode.js",
 ];
 
 function exists(file) {
@@ -153,6 +159,11 @@ function verifyBundle(platform, bundleRoot) {
   for (const rel of SAFE_SHARED_PATHS) {
     verifyPathEqual(path.join(WEB, rel), path.join(bundleRoot, rel), `${platform.name} ${rel}`);
   }
+  for (const rel of FORBIDDEN_NATIVE_PATHS) {
+    if (exists(path.join(bundleRoot, rel))) {
+      throw new Error(`${platform.name}: forbidden web-only path present in native bundle (${rel})`);
+    }
+  }
 }
 
 function bridgeFiles(bundleRoot) {
@@ -190,6 +201,12 @@ function synchronize(platform) {
     }
     for (const rel of SAFE_SHARED_PATHS) {
       copyPath(path.join(WEB, rel), path.join(stage, rel));
+    }
+    for (const rel of FORBIDDEN_NATIVE_PATHS) {
+      const forbiddenPath = path.join(stage, rel);
+      if (exists(forbiddenPath)) {
+        fs.rmSync(forbiddenPath, { recursive: true, force: true });
+      }
     }
     // The allowlist limits newly copied assets. Existing destination files
     // are preserved even when they are not present in the release package.

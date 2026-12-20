@@ -14,6 +14,7 @@ import {
 } from "./util.js";
 import {
   searchYouTube, youtubeMusicSearch, youtubePlaylistTracks, youtubeAudioStream,
+  losslessStreamByIsrcOrQuery, normalizeQualityTier,
   itunesSearch, appleRssMostPlayed,
   audiusSearch, audiusStreamUrl, audiusTrending, audiusUnderground, audiusUserSearch, audiusUserTracks,
   soundcloudStreamForQuery, radioSearch, radioBrowser, lyricsFor, resolveShelfPlaylist,
@@ -1565,13 +1566,66 @@ export async function handleYtPlaylist(url) {
 }
 
 const resolvedStreamCache = new Map();
+const isrcLosslessCache = new Map();
 
-export async function handleYtStream(url) {
+function losslessQueryKey(title, artist) {
+  const t = String(title || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const a = String(artist || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return t ? `q:${t}|${a}` : "";
+}
+
+async function getCachedLosslessEntry(isrc, title, artist, env) {
+  const normIsrc = normalizeIsrc(isrc || "");
+  const isrcKey = normIsrc ? `isrc:${normIsrc}` : "";
+  const qKey = losslessQueryKey(title, artist);
+  const now = Date.now();
+  for (const k of [isrcKey, qKey].filter(Boolean)) {
+    const hit = isrcLosslessCache.get(k);
+    if (hit && hit.exp > now && hit.stream && hit.stream.url) return hit.stream;
+  }
+  if (isrcKey && env && env.CACHE) {
+    try {
+      const raw = await env.CACHE.get(`lossless:${isrcKey}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.url) {
+          isrcLosslessCache.set(isrcKey, { exp: now + 20 * 60 * 1000, stream: parsed });
+          return parsed;
+        }
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function putCachedLosslessEntry(isrc, title, artist, stream, env) {
+  if (!stream || !stream.url) return;
+  const normIsrc = normalizeIsrc(isrc || "");
+  const isrcKey = normIsrc ? `isrc:${normIsrc}` : "";
+  const qKey = losslessQueryKey(title, artist);
+  const exp = Date.now() + 25 * 60 * 1000;
+  for (const k of [isrcKey, qKey].filter(Boolean)) {
+    if (isrcLosslessCache.size > 500) {
+      const oldest = isrcLosslessCache.keys().next().value;
+      if (oldest !== undefined) isrcLosslessCache.delete(oldest);
+    }
+    isrcLosslessCache.set(k, { exp, stream });
+  }
+  if (isrcKey && env && env.CACHE) {
+    try {
+      Promise.resolve(env.CACHE.put(`lossless:${isrcKey}`, JSON.stringify(stream), { expirationTtl: 1500 })).catch(() => {});
+    } catch {}
+  }
+}
+
+export async function handleYtStream(url, env = null) {
   const id = (url.searchParams.get("v") || url.searchParams.get("id") || url.searchParams.get("videoId") || "").trim();
   const title = (url.searchParams.get("title") || "").trim();
   const artist = (url.searchParams.get("artist") || "").trim();
   const rawIsrc = (url.searchParams.get("isrc") || "").trim();
   const validIsrc = normalizeIsrc(rawIsrc);
+  const qualityTier = normalizeQualityTier(url.searchParams.get("quality") || url.searchParams.get("codec") || "auto");
+  const targetDur = Number(url.searchParams.get("dur") || url.searchParams.get("duration") || 0) || 0;
   const refresh = url.searchParams.get("refresh") === "1";
   const allowPreview = url.searchParams.get("allowPreview") === "1";
   const fast = url.searchParams.get("fast") === "1";
@@ -1586,6 +1640,7 @@ export async function handleYtStream(url) {
     (title ? `&title=${encodeURIComponent(title)}` : "") +
     (artist ? `&artist=${encodeURIComponent(artist)}` : "") +
     (validIsrc ? `&isrc=${encodeURIComponent(validIsrc)}` : "") +
+    (qualityTier !== "auto" ? `&quality=${encodeURIComponent(qualityTier)}` : "") +
     (allowPreview ? "&allowPreview=1" : "&allowPreview=0");
 
   const coreTitle = title
@@ -1597,16 +1652,17 @@ export async function handleYtStream(url) {
     .split(/\s*(?:,|&|\/)\s*/)[0]
     .trim() || artist;
   const searchQuery = `${coreTitle} ${coreArtist}`.trim() || `${title} ${artist}`.trim();
-  const fullCacheKey = `${id || "_"}|${(validIsrc || searchQuery).toLowerCase()}`;
+  const fullCacheKey = `${id || "_"}|${(validIsrc || searchQuery).toLowerCase()}|${qualityTier}`;
+  const vidCacheKey = id ? `vid:${id}:${qualityTier}` : "";
 
   if (!refresh) {
-    const hit = resolvedStreamCache.get(fullCacheKey) || (id ? resolvedStreamCache.get(`vid:${id}`) : null);
+    const hit = resolvedStreamCache.get(fullCacheKey) || (vidCacheKey ? resolvedStreamCache.get(vidCacheKey) : null);
     if (hit && hit.exp > Date.now() && hit.payload && hit.payload.url) {
       return json(200, hit.payload);
     }
   } else {
     resolvedStreamCache.delete(fullCacheKey);
-    if (id) resolvedStreamCache.delete(`vid:${id}`);
+    if (vidCacheKey) resolvedStreamCache.delete(vidCacheKey);
   }
 
   const rememberAndReturn = (payload) => {
@@ -1617,7 +1673,7 @@ export async function handleYtStream(url) {
       }
       const entry = { exp: Date.now() + 15 * 60 * 1000, payload };
       resolvedStreamCache.set(fullCacheKey, entry);
-      if (id) resolvedStreamCache.set(`vid:${id}`, entry);
+      if (vidCacheKey) resolvedStreamCache.set(vidCacheKey, entry);
     }
     return json(200, payload);
   };
@@ -1731,9 +1787,10 @@ export async function handleYtStream(url) {
     return true;
   };
 
-  const resolveForVideoId = async (vid) => {
-    if (refresh) invalidateCached(`ytstream:${vid}`);
-    const s = await cached(`ytstream:${vid}`, 15 * 60 * 1000, () => youtubeAudioStream(vid));
+  const resolveForVideoId = async (vid, useFast = false) => {
+    const ytKey = `ytstream:${vid}:${qualityTier}`;
+    if (refresh) invalidateCached(ytKey);
+    const s = await cached(ytKey, 15 * 60 * 1000, () => youtubeAudioStream(vid, qualityTier, { fast: useFast }));
     if (s && s.url) {
       if (!isStreamMetadataAcceptable(s)) {
         throw new Error("unacceptable video metadata (remix or wrong artist)");
@@ -1834,11 +1891,129 @@ export async function handleYtStream(url) {
   })();
   audiusPromise.catch(() => {});
 
+  // Tier 0 (SpotiFLAC-style ISRC/query lossless lookup): check persistent ISRC cache first,
+  // and when ISRC is absent, run lightweight catalog ISRC discovery in parallel with mirror race.
+  if (qualityTier === "lossless" && (validIsrc || title)) {
+    const formatLosslessPayload = (lStream, matchedIsrc = validIsrc) => {
+      if (!lStream || !lStream.url) return null;
+      putCachedLosslessEntry(matchedIsrc, coreTitle || title, coreArtist || artist, lStream, env);
+      return {
+        url: `/api/stream?url=${encodeURIComponent(lStream.url)}${buildMetaExtra(id)}`,
+        directUrl: lStream.url,
+        videoId: id || "",
+        format: lStream.format || "flac",
+        mimeType: lStream.mimeType || "audio/flac",
+        quality: lStream.quality || "FLAC 16-bit/44.1kHz",
+        qualityTier: "lossless",
+        bitrate: lStream.bitrate || "1411200",
+        bitDepth: lStream.bitDepth || 16,
+        sampleRate: lStream.sampleRate || 44100,
+        lossless: Boolean(lStream.lossless !== false),
+        duration: lStream.duration || targetDur || 0,
+        source: lStream.source || "lossless",
+        isPreview: false,
+      };
+    };
+
+    try {
+      if (!refresh) {
+        const cachedLossless = await getCachedLosslessEntry(validIsrc, coreTitle || title, coreArtist || artist, env);
+        if (cachedLossless && cachedLossless.url) {
+          return rememberAndReturn(formatLosslessPayload(cachedLossless, validIsrc));
+        }
+      }
+
+      const quickIsrcPromise = (!validIsrc && coreTitle)
+        ? (async () => {
+            try {
+              const qCat = coreArtist ? `${coreTitle} ${coreArtist}`.trim() : coreTitle;
+              const dzRes = await raceTimeout(dzFetch(`/search?q=${encodeURIComponent(qCat)}&limit=6`, 1200), 1250, null);
+              const dzItems = dzRes && Array.isArray(dzRes.data) ? dzRes.data.map(normalizeDeezerTrack).filter(Boolean) : [];
+              for (const cand of dzItems) {
+                const cIsrc = normalizeIsrc(cand && cand.isrc ? cand.isrc : "");
+                if (!cIsrc) continue;
+                if (cand.title && isStreamTitleAcceptable(cand.title, coreTitle)) {
+                  return cIsrc;
+                }
+              }
+            } catch {}
+            return "";
+          })()
+        : Promise.resolve("");
+
+      const mirrorRaceCtrl = new AbortController();
+      const titleMirrorPromise = losslessStreamByIsrcOrQuery({
+        isrc: validIsrc,
+        title,
+        artist,
+        duration: targetDur,
+        timeoutMs: fast ? 1800 : 2200,
+        signal: mirrorRaceCtrl.signal,
+      });
+      const isrcCacheRacePromise = (!refresh && !validIsrc)
+        ? quickIsrcPromise.then(async (dIsrc) => {
+            if (!dIsrc) return null;
+            const hit = await getCachedLosslessEntry(dIsrc, coreTitle || title, coreArtist || artist, env);
+            return hit && hit.url ? { stream: hit, isrc: dIsrc } : null;
+          })
+        : Promise.resolve(null);
+
+      let lStream = null;
+      let resolvedIsrc = validIsrc;
+      try {
+        const fastCacheWinner = await Promise.any([
+          isrcCacheRacePromise.then((res) => {
+            if (res && res.stream && res.stream.url) return { kind: "cache", ...res };
+            throw new Error("cache miss");
+          }),
+          titleMirrorPromise.then((res) => {
+            if (res && res.url) return { kind: "mirror", stream: res, isrc: "" };
+            throw new Error("mirror miss");
+          }),
+        ]);
+        if (fastCacheWinner && fastCacheWinner.stream && fastCacheWinner.stream.url) {
+          lStream = fastCacheWinner.stream;
+          resolvedIsrc = fastCacheWinner.isrc || validIsrc;
+          if (fastCacheWinner.kind === "cache") {
+            try { mirrorRaceCtrl.abort(); } catch {}
+          }
+        }
+      } catch {}
+
+      if (lStream && lStream.url) {
+        const discoveredIsrc = resolvedIsrc || await raceTimeout(quickIsrcPromise, 60, "");
+        return rememberAndReturn(formatLosslessPayload(lStream, discoveredIsrc));
+      }
+
+      if (!fast) {
+        const discoveredIsrc = await quickIsrcPromise;
+        if (discoveredIsrc && discoveredIsrc !== validIsrc) {
+          if (!refresh) {
+            const cachedByDiscovered = await getCachedLosslessEntry(discoveredIsrc, coreTitle || title, coreArtist || artist, env);
+            if (cachedByDiscovered && cachedByDiscovered.url) {
+              return rememberAndReturn(formatLosslessPayload(cachedByDiscovered, discoveredIsrc));
+            }
+          }
+          const lStreamByIsrc = await losslessStreamByIsrcOrQuery({
+            isrc: discoveredIsrc,
+            title,
+            artist,
+            duration: targetDur,
+            timeoutMs: 1800,
+          });
+          if (lStreamByIsrc && lStreamByIsrc.url) {
+            return rememberAndReturn(formatLosslessPayload(lStreamByIsrc, discoveredIsrc));
+          }
+        }
+      }
+    } catch {}
+  }
+
   if (id) {
     try {
-      const fastRaces = [resolveForVideoId(id)];
+      const fastRaces = [resolveForVideoId(id, fast)];
       for (const candId of rawCandidates.slice(0, 2)) {
-        const p = new Promise((res, rej) => setTimeout(() => resolveForVideoId(candId).then(res, rej), 380));
+        const p = new Promise((res, rej) => setTimeout(() => resolveForVideoId(candId, fast).then(res, rej), 380));
         p.catch(() => {});
         fastRaces.push(p);
       }
@@ -1861,6 +2036,9 @@ export async function handleYtStream(url) {
           format: stream.format || "",
           mimeType: stream.mimeType || "",
           quality: stream.quality || "",
+          qualityTier: stream.qualityTier || qualityTier,
+          bitrate: stream.bitrate || "",
+          lossless: Boolean(stream.lossless),
           duration: stream.duration || 0,
           source: "youtube",
           isPreview: false,
@@ -2007,6 +2185,36 @@ export async function handleYtStream(url) {
         }
       }
       if (bestCatalog) {
+        if (qualityTier === "lossless" && bestCatalog.isrc) {
+          try {
+            const catLossless = await losslessStreamByIsrcOrQuery({
+              isrc: bestCatalog.isrc,
+              title: bestCatalog.title,
+              artist: bestCatalog.artist,
+              duration: targetDur,
+              timeoutMs: 2000,
+            });
+            if (catLossless && catLossless.url) {
+              putCachedLosslessEntry(bestCatalog.isrc, bestCatalog.title, bestCatalog.artist, catLossless, env);
+              return rememberAndReturn({
+                url: `/api/stream?url=${encodeURIComponent(catLossless.url)}${buildMetaExtra(id)}`,
+                directUrl: catLossless.url,
+                videoId: id || "",
+                format: catLossless.format || "flac",
+                mimeType: catLossless.mimeType || "audio/flac",
+                quality: catLossless.quality || "FLAC 16-bit/44.1kHz",
+                qualityTier: "lossless",
+                bitrate: catLossless.bitrate || "1411200",
+                bitDepth: catLossless.bitDepth || 16,
+                sampleRate: catLossless.sampleRate || 44100,
+                lossless: Boolean(catLossless.lossless !== false),
+                duration: catLossless.duration || targetDur || 0,
+                source: catLossless.source || "lossless",
+                isPreview: false,
+              });
+            }
+          } catch {}
+        }
         const repArtistTokens = bestCatalog.artist
           .replace(/\s*[\[(]?\s*(?:feat\.?|ft\.?|featuring)\s+.*$/i, "")
           .split(/\s*(?:,|&|\/|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)
@@ -2042,7 +2250,7 @@ export async function handleYtStream(url) {
         }
         if (repIds.length) {
           const repStream = await Promise.any(repIds.map((vid) =>
-            cached(`ytstream:${vid}`, 15 * 60 * 1000, () => youtubeAudioStream(vid)).then((s) => {
+            cached(`ytstream:${vid}:${qualityTier}`, 15 * 60 * 1000, () => youtubeAudioStream(vid, qualityTier)).then((s) => {
               if (!s || !s.url) throw new Error("empty");
               return { ...s, videoId: vid };
             })
@@ -2056,6 +2264,9 @@ export async function handleYtStream(url) {
               format: repStream.format || "",
               mimeType: repStream.mimeType || "",
               quality: repStream.quality || "",
+              qualityTier: repStream.qualityTier || qualityTier,
+              bitrate: repStream.bitrate || "",
+              lossless: Boolean(repStream.lossless),
               duration: repStream.duration || 0,
               source: "youtube",
               isPreview: false,
@@ -4375,13 +4586,27 @@ export async function handleDeezerProxy(url) {
   return json(400, { error: "Missing path or query" });
 }
 
+export function handleLyricsConfig(request, env) {
+  const resp = json(200, {
+    version: 1,
+    engineVer: 4,
+    updatedAt: "2026-12-19",
+    providers: [],
+    disabledIds: [],
+    overrides: {},
+  }, request, env);
+  resp.headers.set("Cache-Control", "public, max-age=86400, s-maxage=86400");
+  return resp;
+}
+
 export async function handleLyrics(url) {
   const title = url.searchParams.get("title") || "";
   const artist = url.searchParams.get("artist") || "";
   const album = url.searchParams.get("album") || "";
   const dur = Number(url.searchParams.get("duration")) || 0;
   const videoId = String(url.searchParams.get("videoId") || url.searchParams.get("v") || "").trim();
-  const data = await lyricsFor({ title, artist, album, duration: dur, videoId });
+  const isrc = String(url.searchParams.get("isrc") || "").trim().toUpperCase();
+  const data = await lyricsFor({ title, artist, album, duration: dur, videoId, isrc });
   return json(200, data);
 }
 

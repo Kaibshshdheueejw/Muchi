@@ -6,6 +6,8 @@ on:
     branches: [main, staging]
     paths:
       - "public/**"
+      - "native-shell/**"
+      - "scripts/**"
       - "android/**"
       - "capacitor.config.ts"
       - "package.json"
@@ -44,11 +46,17 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x android/gradlew
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install dependencies and run tests
+        run: |
+          npm ci
+          npm test
 
-      - name: Sync Capacitor (web → native)
-        run: npx cap sync android
+      - name: Sync Capacitor and restore filtered native Android bundle
+        run: |
+          npx cap sync android
+          rm -rf android/app/src/main/assets/public/vendor/ffmpeg android/app/src/main/assets/public/ffmpeg-transcode.js
+          npm run native:sync
+          npm run native:check
 
       # Signing material is NEVER in the repo. Add these secrets to
       # Settings → Secrets and variables → Actions:

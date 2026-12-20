@@ -13,11 +13,13 @@
 		8A1B2C3D4E5F6A7B8C9D0E12 /* MuchiAudioPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A1B2C3D4E5F6A7B8C9D0E11 /* MuchiAudioPlugin.swift */; };
 		8A1B2C3D4E5F6A7B8C9D0E14 /* MuchiBridgeViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A1B2C3D4E5F6A7B8C9D0E13 /* MuchiBridgeViewController.swift */; };
 		8A1B2C3D4E5F6A7B8C9D0E16 /* MuchiDownloadPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A1B2C3D4E5F6A7B8C9D0E15 /* MuchiDownloadPlugin.swift */; };
+		8A1B2C3D4E5F6A7B8C9D0E18 /* MuchiFaradayCipher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A1B2C3D4E5F6A7B8C9D0E17 /* MuchiFaradayCipher.swift */; };
 		504EC30D1FED79650016851F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30B1FED79650016851F /* Main.storyboard */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9582B6822FE993A50072D4E8 /* SceneDelegate.swift */; };
+		8A1B2C3D4E5F6A7B8C9D0E21 /* LAME in Frameworks */ = {isa = PBXBuildFile; productRef = 8A1B2C3D4E5F6A7B8C9D0E20 /* LAME */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -27,6 +29,7 @@
 		8A1B2C3D4E5F6A7B8C9D0E11 /* MuchiAudioPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuchiAudioPlugin.swift; sourceTree = "<group>"; };
 		8A1B2C3D4E5F6A7B8C9D0E13 /* MuchiBridgeViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuchiBridgeViewController.swift; sourceTree = "<group>"; };
 		8A1B2C3D4E5F6A7B8C9D0E15 /* MuchiDownloadPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuchiDownloadPlugin.swift; sourceTree = "<group>"; };
+		8A1B2C3D4E5F6A7B8C9D0E17 /* MuchiFaradayCipher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuchiFaradayCipher.swift; sourceTree = "<group>"; };
 		504EC30C1FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
@@ -42,6 +45,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				4D22ABE92AF431CB00220026 /* CapApp-SPM in Frameworks */,
+				8A1B2C3D4E5F6A7B8C9D0E21 /* LAME in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -74,6 +78,7 @@
 				8A1B2C3D4E5F6A7B8C9D0E11 /* MuchiAudioPlugin.swift */,
 				8A1B2C3D4E5F6A7B8C9D0E13 /* MuchiBridgeViewController.swift */,
 				8A1B2C3D4E5F6A7B8C9D0E15 /* MuchiDownloadPlugin.swift */,
+				8A1B2C3D4E5F6A7B8C9D0E17 /* MuchiFaradayCipher.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -101,6 +106,7 @@
 			name = App;
 			packageProductDependencies = (
 				4D22ABE82AF431CB00220026 /* CapApp-SPM */,
+				8A1B2C3D4E5F6A7B8C9D0E20 /* LAME */,
 			);
 			productName = App;
 			productReference = 504EC3041FED79650016851F /* App.app */;
@@ -133,6 +139,7 @@
 			mainGroup = 504EC2FB1FED79650016851F;
 			packageReferences = (
 				D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */,
+				8A1B2C3D4E5F6A7B8C9D0E19 /* XCRemoteSwiftPackageReference "LAME-xcframework" */,
 			);
 			productRefGroup = 504EC3051FED79650016851F /* Products */;
 			projectDirPath = "";
@@ -167,6 +174,7 @@
 				8A1B2C3D4E5F6A7B8C9D0E12 /* MuchiAudioPlugin.swift in Sources */,
 				8A1B2C3D4E5F6A7B8C9D0E14 /* MuchiBridgeViewController.swift in Sources */,
 				8A1B2C3D4E5F6A7B8C9D0E16 /* MuchiDownloadPlugin.swift in Sources */,
+				8A1B2C3D4E5F6A7B8C9D0E18 /* MuchiFaradayCipher.swift in Sources */,
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -309,14 +317,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 50;
+				CURRENT_PROJECT_VERSION = 51;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.10.4;
+				MARKETING_VERSION = 1.10.5;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = app.muchi.music;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -332,14 +340,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 50;
+				CURRENT_PROJECT_VERSION = 51;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.10.4;
+				MARKETING_VERSION = 1.10.5;
 				PRODUCT_BUNDLE_IDENTIFIER = app.muchi.music;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
@@ -378,11 +386,27 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		8A1B2C3D4E5F6A7B8C9D0E19 /* XCRemoteSwiftPackageReference "LAME-xcframework" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/BB9z/LAME-xcframework.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 3.100.3;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		4D22ABE82AF431CB00220026 /* CapApp-SPM */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = D4C12C0A2AAA248700AAC8A2 /* XCLocalSwiftPackageReference "CapApp-SPM" */;
 			productName = "CapApp-SPM";
+		};
+		8A1B2C3D4E5F6A7B8C9D0E20 /* LAME */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8A1B2C3D4E5F6A7B8C9D0E19 /* XCRemoteSwiftPackageReference "LAME-xcframework" */;
+			productName = LAME;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
