@@ -89,7 +89,12 @@ dependencies {
     implementation "com.github.teamnewpipe:NewPipeExtractor:v0.27.1"
     coreLibraryDesugaring "com.android.tools:desugar_jdk_libs_nio:2.1.5"
     // MUCHI on-device audio transcoding: LAME MP3 + pure-Java libopus
-    implementation 'com.github.naman14:TAndroidLame:1.1'
+    // TAndroidLame:1.1 declares unused com.android.support:appcompat-v7:26.1.0
+    // (its bytecode has zero android.support.* references), which pulls legacy
+    // support-media-compat/support-compat:26.1.0 and clashes with AndroidX.
+    implementation('com.github.naman14:TAndroidLame:1.1') {
+        exclude group: 'com.android.support'
+    }
     implementation 'io.github.jaredmdobson:concentus:1.0.2'
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"

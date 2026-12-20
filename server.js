@@ -366,7 +366,17 @@ export async function startMuchiServer({ port = PORT, host = HOST, userDataDir, 
   });
 }
 
-const isDirectEntry = Boolean(process.argv[1] && path.resolve(process.argv[1]) === __filename);
+function resolveRealPath(filePath) {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
+const isDirectEntry = Boolean(
+  process.argv[1] && resolveRealPath(process.argv[1]) === resolveRealPath(__filename)
+);
 if (isDirectEntry) {
   startMuchiServer({ port: PORT, host: HOST }).then(({ port, host }) => {
     console.log(`Muchi server running on http://${host}:${port}`);

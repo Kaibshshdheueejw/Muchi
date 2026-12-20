@@ -1,0 +1,6 @@
+# Exclude the 30.7 MiB FFmpeg WASM binary from Cloudflare Workers Static Assets
+# (Workers enforces a 25 MiB per-asset limit).
+# The file stays on disk for Electron extraResources, Express dev, and sync-ffmpeg --check.
+# On Web/PWA, public/ffmpeg-transcode.js automatically falls back to jsDelivr CDN
+# (@ffmpeg/core@0.12.10), which is already allowed by connect-src 'self' https: blob:.
+vendor/ffmpeg/ffmpeg-core.wasm

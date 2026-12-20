@@ -204,16 +204,30 @@ async function withServer(settings, dbFixture, action) {
     });
     await new Promise((resolveReady, reject) => {
       let output = "";
-      const deadline = setTimeout(() => reject(new Error("Isolated server startup timed out")), 15000);
+      let stderrOutput = "";
+      const tail = (text) => text.trim().slice(-500);
+      const formatFailure = (baseMessage) => {
+        const outTail = tail(output);
+        const errTail = tail(stderrOutput);
+        const details = [];
+        if (outTail) details.push(`stdout: ${outTail}`);
+        if (errTail) details.push(`stderr: ${errTail}`);
+        return new Error(details.length ? `${baseMessage}\n${details.join("\n")}` : baseMessage);
+      };
+      const deadline = setTimeout(() => reject(formatFailure("Isolated server startup timed out")), 15000);
       const finish = (error) => { clearTimeout(deadline); error ? reject(error) : resolveReady(); };
-      child.once("error", () => finish(new Error("Isolated server failed to start")));
-      child.once("exit", (code) => finish(new Error(`Isolated server exited before readiness (${code})`)));
+      child.once("error", () => finish(formatFailure("Isolated server failed to start")));
+      child.once("exit", (code, signal) => finish(formatFailure(`Isolated server exited before readiness (${code}${signal ? `, ${signal}` : ""})`)));
       child.stdout.on("data", (chunk) => {
         output += String(chunk);
+        if (output.length > 8192) output = output.slice(-8192);
         if (output.includes("Muchi server running on")) finish();
       });
-      // Consume stderr without echoing it: the test never logs request headers.
-      child.stderr.resume();
+      // Buffer stderr only for startup failure diagnostics (no requests exist yet).
+      child.stderr.on("data", (chunk) => {
+        stderrOutput += String(chunk);
+        if (stderrOutput.length > 8192) stderrOutput = stderrOutput.slice(-8192);
+      });
     });
     await action(`http://127.0.0.1:${port}`, dbPath);
   } finally {
