@@ -263,11 +263,15 @@ export async function deezerArtist(name) {
       }
     }
     if (pick && pick.id) {
-      return setCached(cacheKey, {
+      const out = {
         id: String(pick.id),
         name: clean(pick.name) || raw,
         artwork: clean(pick.picture_xl || pick.picture_big || pick.picture_medium) || "",
-      });
+      };
+      if (pick.nb_fan !== undefined) out.nb_fan = Number(pick.nb_fan) || 0;
+      if (pick.nb_album !== undefined) out.nb_album = Number(pick.nb_album);
+      if (typeof pick.radio === "boolean") out.radio = pick.radio;
+      return setCached(cacheKey, out);
     }
   } catch {}
 
@@ -286,8 +290,7 @@ export async function deezerArtist(name) {
               clean(
                 t.artist.picture_xl ||
                 t.artist.picture_big ||
-                t.artist.picture_medium ||
-                (t.album && (t.album.cover_big || t.album.cover_medium))
+                t.artist.picture_medium
               ) || "",
           });
         }

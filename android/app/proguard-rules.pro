@@ -22,6 +22,7 @@
 
 -keep class com.naman14.androidlame.** { *; }
 -keep class org.concentus.** { *; }
+-keep class io.github.jaredmdobson.concentus.** { *; }
 -keepclasseswithmembernames,includedescriptorclasses class com.naman14.androidlame.** {
     native <methods>;
 }

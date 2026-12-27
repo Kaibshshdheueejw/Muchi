@@ -9,9 +9,38 @@
   let cachedCoreBlobUrl = "";
   let jobLock = Promise.resolve();
 
-  const CDN_FFMPEG_JS = "https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/umd/ffmpeg.js";
-  const CDN_CORE_JS = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd/ffmpeg-core.js";
-  const CDN_CORE_WASM = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd/ffmpeg-core.wasm";
+  const LOCAL_FFMPEG_JS = "/vendor/ffmpeg/ffmpeg.js";
+  const LOCAL_CORE_JS = "/vendor/ffmpeg/ffmpeg-core.js";
+  const LOCAL_CORE_WASM = "/vendor/ffmpeg/ffmpeg-core.wasm";
+
+  function readAsciiSlice(u8, start, end) {
+    let s = "";
+    const lim = Math.min(u8.length, end);
+    for (let i = Math.max(0, start); i < lim; i++) {
+      const b = u8[i];
+      s += (b >= 32 && b <= 126) ? String.fromCharCode(b) : " ";
+    }
+    return s;
+  }
+
+  function detectWebmAudioCodec(u8) {
+    if (!u8 || u8.length < 16) return "";
+    const head = readAsciiSlice(u8, 0, Math.min(u8.length, 16384));
+    if (head.indexOf("A_OPUS") >= 0) return "opus";
+    if (head.indexOf("A_VORBIS") >= 0) return "vorbis";
+    if (head.indexOf("A_AAC") >= 0) return "aac";
+    if (head.indexOf("A_FLAC") >= 0) return "flac";
+    return "";
+  }
+
+  function detectOggAudioCodec(u8) {
+    if (!u8 || u8.length < 36) return "";
+    const head = readAsciiSlice(u8, 0, Math.min(u8.length, 256));
+    if (head.indexOf("OpusHead") >= 0) return "opus";
+    if (head.indexOf("vorbis") >= 0) return "vorbis";
+    if (head.indexOf("FLAC") >= 0) return "flac";
+    return "";
+  }
 
   function detectAudioMagic(u8) {
     if (!u8 || u8.length < 4) return "";
@@ -20,15 +49,211 @@
         && u8[8] === 0x57 && u8[9] === 0x41 && u8[10] === 0x56 && u8[11] === 0x45) return "wav";
     if (u8[0] === 0x4f && u8[1] === 0x67 && u8[2] === 0x67 && u8[3] === 0x53) return "opus";
     if (u8[0] === 0x1a && u8[1] === 0x45 && u8[2] === 0xdf && u8[3] === 0xa3) return "webm";
-    if ((u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33) || (u8[0] === 0xff && (u8[1] & 0xe0) === 0xe0 && (u8[1] & 0x06) !== 0)) return "mp3";
+    if ((u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33)
+        || (u8[0] === 0xff && (u8[1] & 0xe0) === 0xe0 && (u8[1] & 0x06) !== 0)) return "mp3";
     if (u8.length >= 12 && u8[4] === 0x66 && u8[5] === 0x74 && u8[6] === 0x79 && u8[7] === 0x70) {
-      let headStr = "";
-      const lim = Math.min(u8.length, 4096);
-      for (let i = 0; i < lim; i++) headStr += String.fromCharCode(u8[i]);
+      const headStr = readAsciiSlice(u8, 0, Math.min(u8.length, 4096));
       if (headStr.indexOf("alac") >= 0) return "alac";
       return "m4a";
     }
     return "";
+  }
+
+  function isValidAudioMagic(u8) {
+    return Boolean(detectAudioMagic(u8));
+  }
+
+  function parseFlacInfo(u8) {
+    const out = { sampleRate: 0, channels: 0, bitDepth: 0, durationSec: 0 };
+    if (!u8 || u8.length < 42) return out;
+    if (u8[0] !== 0x66 || u8[1] !== 0x4c || u8[2] !== 0x61 || u8[3] !== 0x43) return out;
+    const blockType = u8[4] & 0x7f;
+    const blockLen = (u8[5] << 16) | (u8[6] << 8) | u8[7];
+    if (blockType !== 0 || blockLen < 34) return out;
+    const p = 8;
+    const sr = (u8[p + 10] << 12) | (u8[p + 11] << 4) | (u8[p + 12] >>> 4);
+    const ch = ((u8[p + 12] >>> 1) & 0x07) + 1;
+    const bps = (((u8[p + 12] & 0x01) << 4) | (u8[p + 13] >>> 4)) + 1;
+    const totalHi = u8[p + 13] & 0x0f;
+    const totalLo = ((u8[p + 14] << 24) >>> 0) + (u8[p + 15] << 16) + (u8[p + 16] << 8) + u8[p + 17];
+    const totalSamples = totalHi * 0x100000000 + totalLo;
+    out.sampleRate = sr || 0;
+    out.channels = ch || 0;
+    out.bitDepth = bps || 0;
+    if (sr > 0 && totalSamples > 0) out.durationSec = totalSamples / sr;
+    return out;
+  }
+
+  function parseWavInfo(u8) {
+    const out = { sampleRate: 0, channels: 0, bitDepth: 0, bitrateKbps: 0, durationSec: 0 };
+    if (!u8 || u8.length < 44) return out;
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let pos = 12;
+    let byteRate = 0;
+    let dataSize = 0;
+    while (pos + 8 <= u8.length) {
+      const id = readAsciiSlice(u8, pos, pos + 4);
+      const size = dv.getUint32(pos + 4, true);
+      if (id === "fmt " && size >= 16 && pos + 24 <= u8.length) {
+        out.channels = dv.getUint16(pos + 10, true);
+        out.sampleRate = dv.getUint32(pos + 12, true);
+        byteRate = dv.getUint32(pos + 16, true);
+        out.bitDepth = dv.getUint16(pos + 22, true);
+        if (byteRate > 0) out.bitrateKbps = Math.round((byteRate * 8) / 1000);
+      } else if (id === "data") {
+        dataSize = size;
+        break;
+      }
+      pos += 8 + size + (size & 1);
+    }
+    if (byteRate > 0 && dataSize > 0) out.durationSec = dataSize / byteRate;
+    return out;
+  }
+
+  function parseMp3FirstFrame(u8) {
+    const out = { sampleRate: 0, bitrateKbps: 0 };
+    if (!u8 || u8.length < 16) return out;
+    let pos = 0;
+    if (u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33 && u8.length >= 10) {
+      const tagSize = ((u8[6] & 0x7f) << 21) | ((u8[7] & 0x7f) << 14) | ((u8[8] & 0x7f) << 7) | (u8[9] & 0x7f);
+      pos = 10 + tagSize;
+    }
+    const brV1L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+    const brV2L3 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
+    const srV1 = [44100, 48000, 32000, 0];
+    const srV2 = [22050, 24000, 16000, 0];
+    const srV25 = [11025, 12000, 8000, 0];
+    const lim = Math.min(u8.length - 4, pos + 4096);
+    for (let i = pos; i < lim; i++) {
+      if (u8[i] === 0xff && (u8[i + 1] & 0xe0) === 0xe0) {
+        const ver = (u8[i + 1] >>> 3) & 0x03;
+        const layer = (u8[i + 1] >>> 1) & 0x03;
+        const brIdx = (u8[i + 2] >>> 4) & 0x0f;
+        const srIdx = (u8[i + 2] >>> 2) & 0x03;
+        if (ver === 1 || layer !== 1 || brIdx === 0 || brIdx === 15 || srIdx === 3) continue;
+        out.bitrateKbps = ver === 3 ? brV1L3[brIdx] : brV2L3[brIdx];
+        out.sampleRate = ver === 3 ? srV1[srIdx] : (ver === 2 ? srV2[srIdx] : srV25[srIdx]);
+        break;
+      }
+    }
+    return out;
+  }
+
+  function parseOggOpusSampleRate(u8) {
+    if (!u8 || u8.length < 64) return { sampleRate: 0, channels: 0 };
+    const head = readAsciiSlice(u8, 0, Math.min(u8.length, 256));
+    const idx = head.indexOf("OpusHead");
+    if (idx < 0 || idx + 16 > u8.length) return { sampleRate: 0, channels: 0 };
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    return {
+      channels: u8[idx + 9] || 0,
+      sampleRate: dv.getUint32(idx + 12, true) || 48000,
+    };
+  }
+
+  function probeAudioBuffer(u8, sourceMime, headers, durationHint) {
+    const bytes = u8 instanceof Uint8Array ? u8 : new Uint8Array(u8 || 0);
+    const getHdr = function (name) {
+      if (!headers) return "";
+      if (typeof headers.get === "function") return headers.get(name) || "";
+      const k = Object.keys(headers).find(function (x) { return x.toLowerCase() === name.toLowerCase(); });
+      return k ? String(headers[k] || "") : "";
+    };
+    const hdrSource = getHdr("X-Muchi-Source");
+    const hdrQuality = getHdr("X-Muchi-Quality");
+    const hdrLossless = getHdr("X-Muchi-Lossless").toLowerCase();
+    const hdrCodec = getHdr("X-Muchi-Codec").toLowerCase();
+    const hdrBitrateRaw = Number(getHdr("X-Muchi-Bitrate") || 0) || 0;
+    const hdrBitrateKbps = hdrBitrateRaw > 1000 ? Math.round(hdrBitrateRaw / 1000) : Math.round(hdrBitrateRaw);
+
+    const magic = detectAudioMagic(bytes);
+    let container = magic || "";
+    let codec = "";
+    let sampleRate = 0;
+    let bitDepth = 0;
+    let channels = 0;
+    let durationSec = Number(durationHint) || 0;
+    let bitrateKbps = hdrBitrateKbps || 0;
+    let bitrateEstimated = false;
+
+    if (magic === "flac") {
+      codec = "flac";
+      const info = parseFlacInfo(bytes);
+      sampleRate = info.sampleRate;
+      bitDepth = info.bitDepth;
+      channels = info.channels;
+      if (info.durationSec > 0) durationSec = info.durationSec;
+    } else if (magic === "wav") {
+      codec = "pcm";
+      const info = parseWavInfo(bytes);
+      sampleRate = info.sampleRate;
+      bitDepth = info.bitDepth;
+      channels = info.channels;
+      if (info.bitrateKbps > 0) bitrateKbps = info.bitrateKbps;
+      if (info.durationSec > 0) durationSec = info.durationSec;
+    } else if (magic === "alac") {
+      container = "m4a";
+      codec = "alac";
+    } else if (magic === "m4a") {
+      container = "m4a";
+      codec = hdrCodec === "alac" ? "alac" : "aac";
+    } else if (magic === "mp3") {
+      codec = "mp3";
+      const info = parseMp3FirstFrame(bytes);
+      if (info.sampleRate > 0) sampleRate = info.sampleRate;
+      if (!bitrateKbps && info.bitrateKbps > 0) {
+        bitrateKbps = info.bitrateKbps;
+        bitrateEstimated = true;
+      }
+    } else if (magic === "webm") {
+      container = "webm";
+      codec = detectWebmAudioCodec(bytes) || (hdrCodec || "opus");
+      if (codec === "opus") sampleRate = 48000;
+    } else if (magic === "opus") {
+      const oggCodec = detectOggAudioCodec(bytes);
+      codec = oggCodec || (hdrCodec || "opus");
+      container = codec === "opus" ? "opus" : "ogg";
+      if (codec === "opus") {
+        const info = parseOggOpusSampleRate(bytes);
+        sampleRate = info.sampleRate || 48000;
+        channels = info.channels || 0;
+      }
+    } else {
+      const m = String(sourceMime || "").toLowerCase();
+      if (m.includes("flac")) { container = "flac"; codec = "flac"; }
+      else if (m.includes("wav")) { container = "wav"; codec = "pcm"; }
+      else if (m.includes("webm")) { container = "webm"; codec = hdrCodec || "opus"; }
+      else if (m.includes("opus")) { container = "opus"; codec = "opus"; }
+      else if (m.includes("ogg")) { container = "ogg"; codec = hdrCodec || "vorbis"; }
+      else if (m.includes("mpeg") || m.includes("mp3")) { container = "mp3"; codec = "mp3"; }
+      else if (m.includes("mp4") || m.includes("aac") || m.includes("m4a")) { container = "m4a"; codec = "aac"; }
+    }
+
+    if (durationSec > 0 && bytes.length > 0 && (!bitrateKbps || bitrateEstimated)) {
+      const est = Math.round((bytes.length * 8) / durationSec / 1000);
+      if (est >= 16 && est <= 10000) {
+        bitrateKbps = est;
+        bitrateEstimated = true;
+      }
+    }
+
+    const magicIsLossless = (magic === "flac" || magic === "wav" || magic === "alac");
+    const isLossless = magicIsLossless && hdrLossless !== "false";
+
+    return {
+      container: container,
+      codec: codec,
+      isLossless: isLossless,
+      bitrateKbps: bitrateKbps,
+      bitrateEstimated: bitrateEstimated,
+      sampleRate: sampleRate,
+      bitDepth: bitDepth,
+      channels: channels,
+      durationSec: durationSec,
+      source: hdrSource,
+      qualityLabel: hdrQuality,
+      sizeBytes: bytes.length,
+    };
   }
 
   function extAndMimeForTarget(target) {
@@ -38,13 +263,18 @@
       case "alac": return { ext: "m4a", mime: "audio/mp4" };
       case "mp3": return { ext: "mp3", mime: "audio/mpeg" };
       case "opus": return { ext: "opus", mime: "audio/ogg" };
+      case "ogg": return { ext: "ogg", mime: "audio/ogg" };
+      case "webm": return { ext: "webm", mime: "audio/webm" };
       case "m4a":
       case "aac":
       default: return { ext: "m4a", mime: "audio/mp4" };
     }
   }
 
-  function buildArgs(target, inPath, outPath) {
+  function buildArgs(target, inPath, outPath, opts) {
+    if (opts && opts.streamCopy) {
+      return ["-y", "-i", inPath, "-vn", "-c:a", "copy", outPath];
+    }
     switch (String(target || "").toLowerCase()) {
       case "flac":
         return ["-y", "-i", inPath, "-vn", "-c:a", "flac", "-compression_level", "5", outPath];
@@ -486,7 +716,7 @@
     return { bytes: out, ext: "opus", mime: "audio/ogg", transcoded: true };
   }
 
-  // ── Single-Threaded FFmpeg.wasm Loader ──
+  // ── Single-Threaded Local FFmpeg.wasm Loader (CSP-safe: zero external CDN fallback) ──
   function injectScript(src) {
     return new Promise(function (resolve, reject) {
       const s = document.createElement("script");
@@ -502,30 +732,21 @@
     if (g.FFmpegWASM && g.FFmpegWASM.FFmpeg) return Promise.resolve();
     if (scriptLoadPromise) return scriptLoadPromise;
     scriptLoadPromise = (async function () {
-      const localSrc = "/vendor/ffmpeg/ffmpeg.js";
-      let localValid = false;
-      try {
-        const res = await fetch(localSrc, { credentials: "same-origin" });
-        if (res && res.ok) {
-          const ct = String(res.headers.get("content-type") || "").toLowerCase();
-          if (!ct.includes("text/html")) {
-            const text = await res.text();
-            if (text && !/^\s*</.test(text) && text.includes("FFmpegWASM")) {
-              localValid = true;
-            }
-          }
-        }
-      } catch {}
-      if (localValid) {
-        await injectScript(localSrc);
-        if (g.FFmpegWASM && g.FFmpegWASM.FFmpeg) return;
+      const res = await fetch(LOCAL_FFMPEG_JS, { credentials: "same-origin" });
+      if (!res || !res.ok) {
+        throw new Error("Local FFmpeg script unavailable (" + LOCAL_FFMPEG_JS + " HTTP " + (res ? res.status : "ERR") + ")");
       }
-      // Fallback when local /vendor/ffmpeg/ is absent (uses CDN worker blob if needed)
-      try {
-        await injectScript(CDN_FFMPEG_JS);
-        if (g.FFmpegWASM && g.FFmpegWASM.FFmpeg) return;
-      } catch {}
-      throw new Error("Could not load FFmpeg script");
+      const ct = String(res.headers.get("content-type") || "").toLowerCase();
+      if (ct.includes("text/html")) {
+        throw new Error("Local FFmpeg script returned HTML instead of JS");
+      }
+      const text = await res.text();
+      if (!text || /^\s*</.test(text) || !text.includes("FFmpegWASM")) {
+        throw new Error("Local FFmpeg script payload is invalid");
+      }
+      await injectScript(LOCAL_FFMPEG_JS);
+      if (g.FFmpegWASM && g.FFmpegWASM.FFmpeg) return;
+      throw new Error("FFmpegWASM global missing after loading " + LOCAL_FFMPEG_JS);
     })().catch(function (err) {
       scriptLoadPromise = null;
       throw err;
@@ -533,30 +754,27 @@
     return scriptLoadPromise;
   }
 
-  async function resolveAssetUrl(localUrl, cdnUrl, mimeType, validateMagic) {
-    try {
-      const r = await fetch(localUrl, { credentials: "same-origin" });
-      if (r && r.ok) {
-        const ct = String(r.headers.get("content-type") || "").toLowerCase();
-        if (!ct.includes("text/html")) {
-          if (!validateMagic) {
-            const text = await r.text();
-            if (text && !/^\s*</.test(text)) {
-              return (g.location && g.location.href) ? new URL(localUrl, g.location.href).href : localUrl;
-            }
-          } else {
-            const buf = new Uint8Array(await r.arrayBuffer());
-            if (buf.length > 4 && buf[0] === 0x00 && buf[1] === 0x61 && buf[2] === 0x73 && buf[3] === 0x6d) {
-              return URL.createObjectURL(new Blob([buf], { type: mimeType }));
-            }
-          }
-        }
+  async function resolveLocalAssetUrl(localUrl, mimeType, validateMagic) {
+    const r = await fetch(localUrl, { credentials: "same-origin" });
+    if (!r || !r.ok) {
+      throw new Error("Local FFmpeg asset unavailable (" + localUrl + " HTTP " + (r ? r.status : "ERR") + ")");
+    }
+    const ct = String(r.headers.get("content-type") || "").toLowerCase();
+    if (ct.includes("text/html")) {
+      throw new Error("Local FFmpeg asset returned HTML: " + localUrl);
+    }
+    if (!validateMagic) {
+      const text = await r.text();
+      if (!text || /^\s*</.test(text)) {
+        throw new Error("Local FFmpeg asset payload is invalid: " + localUrl);
       }
-    } catch {}
-    const cr = await fetch(cdnUrl);
-    if (!cr || !cr.ok) throw new Error("Failed to fetch " + cdnUrl);
-    const cBuf = new Uint8Array(await cr.arrayBuffer());
-    return URL.createObjectURL(new Blob([cBuf], { type: mimeType }));
+      return (g.location && g.location.href) ? new URL(localUrl, g.location.href).href : localUrl;
+    }
+    const buf = new Uint8Array(await r.arrayBuffer());
+    if (!(buf.length > 4 && buf[0] === 0x00 && buf[1] === 0x61 && buf[2] === 0x73 && buf[3] === 0x6d)) {
+      throw new Error("Local FFmpeg WASM magic invalid: " + localUrl);
+    }
+    return URL.createObjectURL(new Blob([buf], { type: mimeType }));
   }
 
   async function ensureFfmpeg() {
@@ -567,10 +785,10 @@
       const FFmpegCtor = g.FFmpegWASM && g.FFmpegWASM.FFmpeg;
       if (!FFmpegCtor) throw new Error("FFmpeg constructor unavailable");
       if (!cachedCoreBlobUrl) {
-        cachedCoreBlobUrl = await resolveAssetUrl("/vendor/ffmpeg/ffmpeg-core.js", CDN_CORE_JS, "text/javascript", false);
+        cachedCoreBlobUrl = await resolveLocalAssetUrl(LOCAL_CORE_JS, "text/javascript", false);
       }
       if (!cachedWasmBlobUrl) {
-        cachedWasmBlobUrl = await resolveAssetUrl("/vendor/ffmpeg/ffmpeg-core.wasm", CDN_CORE_WASM, "application/wasm", true);
+        cachedWasmBlobUrl = await resolveLocalAssetUrl(LOCAL_CORE_WASM, "application/wasm", true);
       }
       const inst = new FFmpegCtor();
       await inst.load({
@@ -619,16 +837,22 @@
     try {
       const workerBytes = inputBytes instanceof Uint8Array ? inputBytes.slice() : new Uint8Array(inputBytes || 0);
       await ffmpeg.writeFile(inPath, workerBytes, options.signal ? { signal: options.signal } : undefined);
-      const args = buildArgs(target, inPath, outPath);
+      const args = buildArgs(target, inPath, outPath, { streamCopy: Boolean(options.streamCopy) });
       const rc = await ffmpeg.exec(args, -1, options.signal ? { signal: options.signal } : undefined);
       if (rc !== 0) {
-        throw new Error("FFmpeg conversion exited with status " + rc + (logs.length ? " (" + logs.slice(-4).join(" | ") + ")" : ""));
+        throw new Error("FFmpeg exited with status " + rc + (logs.length ? " (" + logs.slice(-4).join(" | ") + ")" : ""));
       }
       const outBytes = await ffmpeg.readFile(outPath, "binary", options.signal ? { signal: options.signal } : undefined);
       if (!outBytes || !outBytes.length) {
         throw new Error("FFmpeg produced empty audio output");
       }
-      return { bytes: outBytes, ext: outInfo.ext, mime: outInfo.mime, transcoded: true };
+      return {
+        bytes: outBytes,
+        ext: outInfo.ext,
+        mime: outInfo.mime,
+        transcoded: !options.streamCopy,
+        remuxed: Boolean(options.streamCopy),
+      };
     } finally {
       ffmpeg.off("log", onLog);
       if (onProg) ffmpeg.off("progress", onProg);
@@ -643,10 +867,48 @@
     const safeInput = inputBytes instanceof Uint8Array ? inputBytes.slice() : new Uint8Array(inputBytes || 0);
     const detected = detectAudioMagic(safeInput);
     const srcExt = detected || String(sourceExtHint || "m4a").toLowerCase().replace(/[^a-z0-9]/g, "") || "m4a";
+    const webmCodec = detected === "webm" ? detectWebmAudioCodec(safeInput) : "";
+
+    // Remux Opus-in-WebM -> Ogg Opus via FFmpeg stream-copy (-c:a copy) for both "opus" and "auto"
+    // so metadata/cover tags can be written without lossy re-encoding to ~160 kbps!
+    if (detected === "webm" && webmCodec === "opus" && (!target || target === "auto" || target === "opus" || target === "ogg")) {
+      return withJobLock(async function () {
+        if (options.signal && options.signal.aborted) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        try {
+          const res = await transcodeViaFfmpeg(safeInput, "webm", "opus", {
+            signal: options.signal,
+            onProgress: options.onProgress,
+            streamCopy: true,
+          });
+          return {
+            bytes: res.bytes,
+            ext: "opus",
+            mime: "audio/ogg",
+            transcoded: false,
+            remuxed: true,
+            codec: "opus",
+          };
+        } catch (remuxErr) {
+          if (remuxErr && (remuxErr.name === "AbortError" || remuxErr.message === "cancelled")) throw remuxErr;
+          console.warn("[MuchiTranscoder] Opus WebM -> Ogg stream-copy remux failed; keeping original WebM:", remuxErr);
+          return {
+            bytes: safeInput,
+            ext: "webm",
+            mime: "audio/webm",
+            transcoded: false,
+            remuxed: false,
+            remuxError: String((remuxErr && remuxErr.message) || remuxErr),
+            codec: "opus",
+          };
+        }
+      });
+    }
 
     if (!target || target === "auto" || target === detected) {
       const info = extAndMimeForTarget(target && target !== "auto" ? target : srcExt);
-      return { bytes: safeInput, ext: info.ext, mime: info.mime, transcoded: false };
+      return { bytes: safeInput, ext: info.ext, mime: info.mime, transcoded: false, remuxed: false };
     }
 
     const outInfo = extAndMimeForTarget(target);
@@ -682,6 +944,10 @@
 
   g.MuchiTranscoder = {
     detectAudioMagic: detectAudioMagic,
+    detectWebmAudioCodec: detectWebmAudioCodec,
+    detectOggAudioCodec: detectOggAudioCodec,
+    isValidAudioMagic: isValidAudioMagic,
+    probeAudioBuffer: probeAudioBuffer,
     transcodeAudio: transcodeAudio,
     extAndMimeForTarget: extAndMimeForTarget,
     encodeWavFromPcm: encodeWavFromPcm,

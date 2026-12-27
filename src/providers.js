@@ -830,12 +830,23 @@ async function probeDabMirror(base, want, timeoutMs, signal) {
   };
 }
 
+function classifyMirrorError(err) {
+  const msg = String((err && err.message) || err || "");
+  if (/abort|timeout|timed out/i.test(msg)) return "timeout";
+  if (/enotfound|nxdomain|getaddrinfo|dns/i.test(msg)) return "DNS";
+  if (/ssl|tls|cert|handshake|unrecognized name/i.test(msg)) return "SSL";
+  const httpM = msg.match(/\bHTTP\s+(\d{3})\b/i) || msg.match(/\bstatus\s+(\d{3})\b/i) || msg.match(/\b(403|404|429|500|502|503|504)\b/);
+  if (httpM) return `HTTP ${httpM[1]}`;
+  if (/no (?:hifi|dab) (?:match|track url|stream url)/i.test(msg)) return "no_match";
+  return "other";
+}
+
 export async function losslessStreamByIsrcOrQuery(opts = {}) {
   const isrc = normalizeIsrc(opts.isrc || "");
   const title = String(opts.title || "").trim();
   const artist = String(opts.artist || "").trim();
   const duration = Number(opts.duration) || 0;
-  const timeoutMs = Math.min(Math.max(Number(opts.timeoutMs) || 2200, 600), 2500);
+  const timeoutMs = Math.min(Math.max(Number(opts.timeoutMs) || 1500, 600), 1500);
   if (!isrc && !title) return null;
   const allowRemix = /\b(remix|bootleg|mashup|karaoke|instrumental|sped\s*up|slowed|8d|nightcore)\b/i.test(`${title} ${artist}`);
   const want = { isrc, title, artist, duration, allowRemix };
@@ -849,9 +860,24 @@ export async function losslessStreamByIsrcOrQuery(opts = {}) {
     }
   }
   const deadlineTimer = setTimeout(() => raceCtrl.abort(), timeoutMs);
+  const runProbe = async (base, fn) => {
+    try {
+      return await fn(base, want, timeoutMs, raceCtrl.signal);
+    } catch (err) {
+      let host = base;
+      try { host = new URL(base).hostname; } catch {}
+      const category = classifyMirrorError(err);
+      if (category !== "no_match" && !(raceCtrl.signal.aborted && category === "timeout")) {
+        console.warn(`[lossless] ${host} failed (${category}): ${String((err && err.message) || err).slice(0, 140)}`);
+      } else if (raceCtrl.signal.aborted) {
+        console.warn(`[lossless] ${host} failed (timeout): aborted after ${timeoutMs}ms`);
+      }
+      throw err;
+    }
+  };
   const probes = [
-    ...HIFI_MIRRORS.map((base) => probeHifiMirror(base, want, timeoutMs, raceCtrl.signal)),
-    ...DAB_MIRRORS.map((base) => probeDabMirror(base, want, timeoutMs, raceCtrl.signal)),
+    ...HIFI_MIRRORS.map((base) => runProbe(base, probeHifiMirror)),
+    ...DAB_MIRRORS.map((base) => runProbe(base, probeDabMirror)),
   ];
   try {
     const winner = await Promise.any(probes);
@@ -1319,8 +1345,7 @@ async function _itunesSearchImpl(cleanQ, q, maxSongs, cacheKey, { includeExtra =
   if (artistsR && artistsR.status === "fulfilled") {
     for (const a of (artistsR.value && artistsR.value.results) || []) {
       if (!a.artistName) continue;
-      const art = a.artworkUrl100 ? String(a.artworkUrl100).replace("100x100bb", "400x400bb") : "/cover-default.jpg";
-      upsertArtist(a.artistName, a.artistId || a.artistName, art);
+      upsertArtist(a.artistName, a.artistId || a.artistName, "");
     }
   }
 
@@ -1364,7 +1389,7 @@ async function _itunesSearchImpl(cleanQ, q, maxSongs, cacheKey, { includeExtra =
 
     const art400 = String(t.artworkUrl100 || "").replace("100x100bb", "400x400bb") || "/cover-default.jpg";
     if (t.artistName) {
-      upsertArtist(t.artistName, t.artistId || t.artistName, art400);
+      upsertArtist(t.artistName, t.artistId || t.artistName, "");
     }
     if (t.collectionId && t.collectionName && !seenAlb.has(String(t.collectionId))) {
       seenAlb.add(String(t.collectionId));
@@ -1582,7 +1607,7 @@ async function _itunesSearchImpl(cleanQ, q, maxSongs, cacheKey, { includeExtra =
           ...(t.isrc ? { isrc: String(t.isrc).trim() } : {}),
         });
         if (t.artistName) {
-          upsertArtist(t.artistName, t.artistId || t.artistName, art400);
+          upsertArtist(t.artistName, t.artistId || t.artistName, "");
         }
       }
     } catch {}
@@ -1630,7 +1655,7 @@ async function _itunesSearchImpl(cleanQ, q, maxSongs, cacheKey, { includeExtra =
           ...((d.album && d.album.artist && (d.album.artist.name || d.album.artist)) ? { albumArtist: String(d.album.artist.name || d.album.artist).trim() } : {}),
           ...(d.isrc ? { isrc: String(d.isrc).trim() } : {}),
         });
-        upsertArtist(aName, (d.artist && d.artist.id) || aName, (d.artist && (d.artist.picture_big || d.artist.picture_medium)) || artUrl, "deezer");
+        upsertArtist(aName, (d.artist && d.artist.id) || aName, (d.artist && (d.artist.picture_big || d.artist.picture_medium)) || "", "deezer");
         if (d.album && d.album.id && cName && !seenAlb.has(String(d.album.id))) {
           seenAlb.add(String(d.album.id));
           playlists.push({
@@ -1678,7 +1703,7 @@ async function _itunesSearchImpl(cleanQ, q, maxSongs, cacheKey, { includeExtra =
             artworkUrl100: artUrl,
           });
           if (aName && !/^(youtube|unknown|various artists)$/i.test(aName)) {
-            upsertArtist(aName, aName, artUrl);
+            upsertArtist(aName, aName, "");
           }
           if (songs.length >= 50) break;
         }
@@ -1718,7 +1743,7 @@ async function _itunesSearchImpl(cleanQ, q, maxSongs, cacheKey, { includeExtra =
           query: `${al.collectionName || ""} ${al.artistName || ""}`.trim(),
         });
         if (al.artistName) {
-          upsertArtist(al.artistName, al.artistId || al.artistName, art400);
+          upsertArtist(al.artistName, al.artistId || al.artistName, "");
         }
       }
     }

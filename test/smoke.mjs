@@ -1426,7 +1426,10 @@ ok("parseLyricsHit empty → null", parseLyricsHit({}) === null);
     !iosAmbientAppCheck.includes("function paintHomeTasteSurface()")
   );
   ok("Stage 5 downloads: buttons expose preparing, progress, saving, saved, failed, cancelled, and retry states without duplicate jobs", (() => {
-    const activeNeedle = 'const DOWNLOAD_ACTIVE_STATUSES = new Set(["preparing", "resolving", "downloading", "saving"])';
+    const activeNeedle = 'const DOWNLOAD_ACTIVE_STATUSES = new Set(["preparing", "resolving", "downloading", "saving", "awaiting_choice", "remuxing"])';
+    const nativeActiveOk =
+      readFileSync("native-shell/android/public/app.js", "utf8").includes('const DOWNLOAD_ACTIVE_STATUSES = new Set(["preparing", "resolving", "awaiting_choice", "downloading", "saving"])') &&
+      readFileSync("native-shell/ios/public/app.js", "utf8").includes('const DOWNLOAD_ACTIVE_STATUSES = new Set(["preparing", "resolving", "awaiting_choice", "downloading", "saving"])');
     const stateNeedles = [
       'status: "preparing"', 'job.status = "resolving"', 'job.status = "downloading"', 'job.status = "saving"',
       'state: "saved"', 'state: "error"', 'state: "cancelled"', 'state: "idle"',
@@ -1434,6 +1437,7 @@ ok("parseLyricsHit empty → null", parseLyricsHit({}) === null);
     const stateOrder = stateNeedles.every((needle) => appJsCheck.includes(needle));
     const reserveBeforeResolve = appJsCheck.indexOf('status: "preparing"') < appJsCheck.indexOf('const resolved = await ensureStreamForDownload(t)');
     return appJsCheck.includes(activeNeedle) &&
+      nativeActiveOk &&
       stateOrder && reserveBeforeResolve &&
       appJsCheck.includes("function downloadJobForTrack(t)") &&
       appJsCheck.includes("function downloadButtonState(t)") &&
@@ -1634,7 +1638,7 @@ await (async () => {
   const iosFaradayCipher = readFileSync("ios/App/App/MuchiFaradayCipher.swift", "utf8");
   const iosPbxproj = readFileSync("ios/App/App.xcodeproj/project.pbxproj", "utf8");
 
-  ok("version: APP_VERSION is 1.10.5", APP_VERSION === "1.10.5" && appJs.includes('const APP_VERSION = "1.10.5"'));
+  ok("version: APP_VERSION is 1.10.6", APP_VERSION === "1.10.6" && appJs.includes('const APP_VERSION = "1.10.6"'));
   {
     const javaFiles = [
       ["MainActivity.java", androidMainActivity],
@@ -2975,8 +2979,8 @@ await (async () => {
   );
   ok("hero scenes: homepage Still up? bar renders scoped winter, christmas, and autumn scenes behind text", appJs.includes("homeHeroSceneHTML()") && appJs.includes('class="hero-scene hero-scene-winter"') && appJs.includes('class="winter-forest-svg"') && appJs.includes('class="hero-scene hero-scene-christmas"') && appJs.includes('class="xmas-sleigh-svg"') && appJs.includes('class="hero-scene hero-scene-autumn"') && appJs.includes('class="autumn-forest-svg"') && appJs.includes('class="autumn-leaves"') && appJs.includes('class="home-hero-copy"'));
   ok("styles: app-wide winter, christmas & autumn UI overhaul, mood color preservation, and mobile optimizations present in styles.css", stylesCss.includes('html[data-ui="winter"]') && stylesCss.includes('html[data-ui="christmas"]') && stylesCss.includes('html[data-ui="autumn"]') && stylesCss.includes('html[data-ui="autumn"] .mood') && stylesCss.includes("@keyframes santaNightSkyFlight") && stylesCss.includes("@keyframes alaskaSnowLoopFront") && stylesCss.includes("@keyframes autumnLeafDrift"));
-  ok("web mood cards: scroll-aware paint containment disables only expensive moving-state effects while preserving card surfaces", appJs.includes('document.body.classList.add("is-scroll-active")') && appJs.includes('viewEl.addEventListener("scroll", markScrollActive') && stylesCss.includes('body[data-view="home"] .moods > .mood') && stylesCss.includes('body[data-view="home"].is-scroll-active .moods > .mood') && stylesCss.includes('contain: layout paint') && stylesCss.includes('backdrop-filter: none !important') && stylesCss.includes('mix-blend-mode: normal !important'));
-  ok("web mood cards: licensed reference sprite gives every mood a unique picture and personality animation", appJs.includes("function moodDoodleHTML(") && appJs.includes("moodDoodleHTML(m, i)") && appJs.includes('moodDoodleVariant(m, index') && appJs.includes('"headphone"') && appJs.includes('"strawberry"') && appJs.includes('doodle-motion-accent') && stylesCss.includes('background-image: url("/assets/mood-doodles-v1.webp")') && stylesCss.includes("background-size: 300% 400%") && stylesCss.includes("@keyframes moodDoodleFlight") && stylesCss.includes("@keyframes moodDoodleBerry") && stylesCss.includes("@keyframes moodDoodleAccentPop") && stylesCss.includes("prefers-reduced-motion: reduce") && stylesCss.includes("is-scroll-active .mood-doodle") && readFileSync("public/sw.js", "utf8").includes('/assets/mood-doodles-v1.webp'));
+  ok("web mood cards: scroll-aware paint containment disables expensive moving-state effects while preserving card surfaces and readability", appJs.includes('document.body.classList.add("is-scroll-active")') && appJs.includes('viewEl.addEventListener("scroll", markScrollActive') && stylesCss.includes('body[data-view="home"] .moods > .mood') && stylesCss.includes('body[data-view="home"].is-scroll-active .moods > .mood') && stylesCss.includes('body[data-view="home"].is-scroll-active .moods > .mood::after') && stylesCss.includes('contain: layout paint') && stylesCss.includes('backdrop-filter: none !important') && stylesCss.includes('box-shadow: none !important') && stylesCss.includes('color: #141918 !important'));
+  ok("web mood cards: native-style glass reflection and tilted inner rounded-square box render clean title labels without mood-doodle", appJs.includes('<span class="mood-label">${escapeHTML(m.title)}</span>') && !appJs.includes("moodDoodleHTML(m, i)") && stylesCss.includes('html:not([data-native="1"]) .mood::before') && stylesCss.includes('html:not([data-native="1"]) .mood::after') && stylesCss.includes("border-radius: 20px;") && stylesCss.includes("transform: rotate(22deg);") && stylesCss.includes("transform: rotate(18deg) translate(-2px, -2px);") && stylesCss.includes("mix-blend-mode: normal;") && stylesCss.includes('html:not([data-native="1"]) body[data-view="home"] .mood-label') && stylesCss.includes("z-index: 2;"));
   ok("homepage: 'Customize taste' and Settings 'Music Taste & Setup' removed (onboarding is 1-time only for new users)", !appJs.includes("customizeTasteHomeBtn") && !appJs.includes(">Customize taste<") && !appJs.includes("openTasteSetup") && !appJs.includes("Music Taste & Setup"));
   ok("taste: Web moves tastePlaylistSection to Explore while native keeps the Home shelf", appJs.includes('${forYouSection()}\n      ${isNativeApp() ? tastePlaylistSection() : ""}\n      ${viralSection()}') && appJs.includes('${isNativeApp() ? "" : tastePlaylistSection()}'));
   ok("taste: tastePlaylistList always tops up to 10 playlists (never stops at 4 when only artists are followed)", appJs.includes("taste-country-genre-") && appJs.includes("taste-country-artist-") && appJs.includes("cards.length >= 10") && appJs.includes("return cards.slice(0, 10);"));

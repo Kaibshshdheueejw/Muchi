@@ -12,6 +12,7 @@ on:
       - "capacitor.config.ts"
       - "package.json"
       - "package-lock.json"
+      - ".github/workflows/ios-capacitor.yml"
 
 jobs:
   ios:

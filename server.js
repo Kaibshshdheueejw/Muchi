@@ -233,21 +233,26 @@ export function createMuchiApp(options = {}) {
   // fallback or a static-file route, even if a developer creates it locally.
   app.get(["/.muchi-cloud-db.json", "/muchi-cloud-db.json"], (_req, res) => res.sendStatus(404));
 
+  // Serve static assets from public/ directory (or Electron extraResources dir)
+  const publicDir = (options && typeof options.publicDir === "string" && options.publicDir.trim())
+    ? path.resolve(options.publicDir.trim())
+    : path.join(__dirname, "public");
+
   const ffmpegVendorFiles = {
     "/vendor/ffmpeg/ffmpeg.js": {
-      filePath: path.join(__dirname, "node_modules", "@ffmpeg", "ffmpeg", "dist", "umd", "ffmpeg.js"),
+      filePath: path.join(publicDir, "vendor", "ffmpeg", "ffmpeg.js"),
       contentType: "application/javascript; charset=utf-8",
     },
     "/vendor/ffmpeg/814.ffmpeg.js": {
-      filePath: path.join(__dirname, "node_modules", "@ffmpeg", "ffmpeg", "dist", "umd", "814.ffmpeg.js"),
+      filePath: path.join(publicDir, "vendor", "ffmpeg", "814.ffmpeg.js"),
       contentType: "application/javascript; charset=utf-8",
     },
     "/vendor/ffmpeg/ffmpeg-core.js": {
-      filePath: path.join(__dirname, "node_modules", "@ffmpeg", "core", "dist", "umd", "ffmpeg-core.js"),
+      filePath: path.join(publicDir, "vendor", "ffmpeg", "ffmpeg-core.js"),
       contentType: "application/javascript; charset=utf-8",
     },
     "/vendor/ffmpeg/ffmpeg-core.wasm": {
-      filePath: path.join(__dirname, "node_modules", "@ffmpeg", "core", "dist", "umd", "ffmpeg-core.wasm"),
+      filePath: path.join(publicDir, "vendor", "ffmpeg", "ffmpeg-core.wasm"),
       contentType: "application/wasm",
     },
   };
@@ -259,10 +264,6 @@ export function createMuchiApp(options = {}) {
     return res.sendFile(entry.filePath);
   });
 
-  // Serve static assets from public/ directory (or Electron extraResources dir)
-  const publicDir = (options && typeof options.publicDir === "string" && options.publicDir.trim())
-    ? path.resolve(options.publicDir.trim())
-    : path.join(__dirname, "public");
   app.use(express.static(publicDir));
 
   app.get(["/privacy", "/privacy.html"], (req, res) => {

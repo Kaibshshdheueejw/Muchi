@@ -32,31 +32,166 @@ function getDlResolved(key) {
   return hit;
 }
 
-function putDlResolved(key, src, mime) {
+const EXPOSE_HEADERS = "Content-Disposition, Content-Length, Content-Range, Accept-Ranges, X-Muchi-Source, X-Muchi-Quality, X-Muchi-Lossless, X-Muchi-Codec, X-Muchi-Bitrate";
+const WIN_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+const AUDIUS_MISMATCH_TERMS = [
+  "remix",
+  "cover",
+  "slowed",
+  "reverb",
+  "sped up",
+  "nightcore",
+  "karaoke",
+  "instrumental",
+  "mashup",
+  "live",
+  "edit",
+  "bootleg",
+];
+
+function putDlResolved(key, src, mime, meta = null) {
   if (!key || !src) return;
   if (dlResolvedCache.size > 300) {
     const oldest = dlResolvedCache.keys().next().value;
     if (oldest !== undefined) dlResolvedCache.delete(oldest);
   }
-  dlResolvedCache.set(key, { src, mime: mime || "audio/mp4", at: Date.now() });
+  dlResolvedCache.set(key, {
+    src,
+    mime: mime || "audio/mp4",
+    meta: meta || null,
+    at: Date.now(),
+  });
 }
 
 function invalidateDlResolved(key) {
   if (key) dlResolvedCache.delete(key);
 }
 
-function sanitizeForFilename(name) {
-  const clean = String(name || "").replace(/[\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim();
-  return (clean || "download").slice(0, 120);
+export function sanitizeForFilename(name) {
+  let clean = String(name || "")
+    .replace(/[\x00-\x1f\x7f]/g, " ")
+    .replace(/[\\/:*?"<>|]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.\s]+$/g, "");
+  if (!clean) clean = "download";
+  if (WIN_RESERVED_NAME_RE.test(clean)) clean = `_${clean}`;
+  return clean.slice(0, 120).replace(/[.\s]+$/g, "") || "download";
 }
 
-function extFor(mime) {
+export function extFor(mime) {
   const m = String(mime || "").toLowerCase();
   if (m.includes("flac")) return "flac";
   if (m.includes("wav") || m.includes("wave")) return "wav";
-  if (m.includes("webm") || m.includes("ogg") || m.includes("opus")) return "webm";
+  if (m.includes("alac")) return "m4a";
+  if (m.includes("opus")) return "opus";
+  if (m.includes("ogg")) return "ogg";
+  if (m.includes("webm")) return "webm";
   if (m.includes("mpeg") || m.includes("mp3")) return "mp3";
   return "m4a";
+}
+
+function codecForMime(mime, fallbackCodec = "") {
+  if (fallbackCodec) return String(fallbackCodec).toLowerCase();
+  const m = String(mime || "").toLowerCase();
+  if (m.includes("flac")) return "flac";
+  if (m.includes("alac")) return "alac";
+  if (m.includes("wav") || m.includes("wave")) return "pcm";
+  if (m.includes("opus")) return "opus";
+  if (m.includes("vorbis")) return "vorbis";
+  if (m.includes("ogg")) return "ogg";
+  if (m.includes("webm")) return "opus";
+  if (m.includes("mpeg") || m.includes("mp3")) return "mp3";
+  if (m.includes("mp4") || m.includes("aac") || m.includes("m4a")) return "aac";
+  return "";
+}
+
+function normMatchText(str) {
+  return String(str || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\p{L}\p{N}\s]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function tokenizeSignificant(str, dropStop = true) {
+  const tokens = normMatchText(str).split(" ").filter(Boolean);
+  if (!dropStop) return tokens;
+  const filtered = tokens.filter((w) => w.length > 1 && !/^(the|and|for|with|from|feat|ft)$/.test(w));
+  return filtered.length ? filtered : tokens;
+}
+
+function hasMismatchTerm(text, term) {
+  if (term === "sped up") return /\bsped\s*up\b/i.test(text);
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${escaped}\\b`, "i").test(text);
+}
+
+export function matchesAudiusFallback(cand, want = {}) {
+  if (!cand) return false;
+  const rawCandTitle = String(cand.title || "").trim();
+  const rawCandArtist = String(cand.artist || "").trim();
+  const audDur = Number(cand.duration || 0);
+  const wantTitle = String(want.title || want.query || "").trim();
+  const wantArtist = String(want.artist || "").trim();
+  const wantDur = Number(want.duration || 0);
+
+  if (!rawCandTitle) return false;
+  if (audDur > 0 && audDur < 60 && !(wantDur > 0 && wantDur < 75)) return false;
+
+  // Reject remix/cover/slowed/live/edit/etc. unless requested title itself includes that term.
+  const wantTitleNorm = wantTitle.toLowerCase();
+  for (const term of AUDIUS_MISMATCH_TERMS) {
+    if (hasMismatchTerm(rawCandTitle, term) && !hasMismatchTerm(wantTitleNorm, term)) {
+      return false;
+    }
+  }
+
+  // Enforce duration tolerance when target duration is known.
+  if (wantDur > 0 && audDur > 0) {
+    const tol = Math.max(12, Math.round(wantDur * 0.12));
+    if (Math.abs(audDur - wantDur) > tol) return false;
+  }
+
+  // Strict title token match
+  const wantTitleCore = tidyTitle(wantTitle);
+  const candTitleCore = tidyTitle(rawCandTitle);
+  const wantTitleTokens = tokenizeSignificant(wantTitleCore || wantTitle);
+  const candTitleTokenSet = new Set(tokenizeSignificant(candTitleCore || rawCandTitle, false));
+  if (wantTitleTokens.length > 0) {
+    let titleHits = 0;
+    for (const tok of wantTitleTokens) {
+      if (candTitleTokenSet.has(tok)) titleHits++;
+    }
+    const minHits = wantTitleTokens.length <= 2
+      ? wantTitleTokens.length
+      : Math.ceil(wantTitleTokens.length * 0.7);
+    if (titleHits < minHits) return false;
+  }
+
+  // Strict artist token match against candidate artist field ONLY (never candidate title).
+  const strippedWantArtist = tidyArtist(wantArtist);
+  const primaryWantArtist = String(strippedWantArtist || wantArtist || "")
+    .split(/[,&/]|(?:\b(?:feat|ft|with|x)\b)/i)[0]
+    .trim();
+  const wantArtistNorm = normMatchText(primaryWantArtist || strippedWantArtist || wantArtist);
+  if (wantArtistNorm) {
+    const candArtistNorm = normMatchText(rawCandArtist);
+    if (!candArtistNorm) return false;
+    const wantArtistTokens = tokenizeSignificant(primaryWantArtist || wantArtist);
+    const candArtistTokens = new Set(tokenizeSignificant(rawCandArtist, false));
+    const exactOrSub =
+      candArtistNorm === wantArtistNorm ||
+      candArtistNorm.includes(wantArtistNorm) ||
+      wantArtistNorm.includes(candArtistNorm);
+    const tokenHits = wantArtistTokens.filter((t) => candArtistTokens.has(t)).length;
+    const tokenOk = wantArtistTokens.length > 0 && tokenHits === wantArtistTokens.length;
+    if (!exactOrSub && !tokenOk) return false;
+  }
+
+  return true;
 }
 
 async function pipeUrl(request, src, accept, overrideMime) {
@@ -238,7 +373,7 @@ async function pipeUrl(request, src, accept, overrideMime) {
               "Content-Length": String(totalBytes),
               "Accept-Ranges": "bytes",
               "Cache-Control": "no-store",
-              "Access-Control-Expose-Headers": "Content-Disposition, Content-Length, Content-Range, Accept-Ranges",
+              "Access-Control-Expose-Headers": EXPOSE_HEADERS,
               ...corsHeaders(request),
             },
           });
@@ -277,7 +412,7 @@ async function pipeUrl(request, src, accept, overrideMime) {
     delete outHeaders["content-range"];
   }
 
-  outHeaders["Access-Control-Expose-Headers"] = "Content-Disposition, Content-Length, Content-Range, Accept-Ranges";
+  outHeaders["Access-Control-Expose-Headers"] = EXPOSE_HEADERS;
   return new Response(r.body, {
     status: (clientHadRange && r.status === 206) ? 206 : (r.status === 206 && !clientHadRange ? 200 : r.status),
     headers: outHeaders,
@@ -366,60 +501,75 @@ async function fetchForDownload(request, src, accept, overrideMime) {
   if (!isYt) {
     const res = await pipeUrl(request, src, accept, overrideMime);
     if (clientRange || !res || res.status >= 400 || !res.body) return res;
-    const expectedLen = Number(res.headers.get("content-length") || 0);
-    // Keep Cloudflare Workers well under the 128 MB RAM limit: stream large lossless files directly as pass-through.
-    if (expectedLen > 24 * 1024 * 1024) {
-      return res;
+    const reqSignal = request && request.signal;
+    const reader = res.body.getReader();
+    const cancelUpstream = () => {
+      try { reader.cancel(); } catch {}
+    };
+    if (reqSignal && reqSignal.aborted) {
+      cancelUpstream();
+      return json(499, { error: "download aborted" });
     }
     try {
-      const chunks = [];
-      let received = 0;
-      const reader = res.body.getReader();
+      let firstChunk = null;
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         if (value && value.byteLength) {
-          chunks.push(value);
-          received += value.byteLength;
-          if (received > 28 * 1024 * 1024) {
-            // Re-stream cleanly if an unannounced-length file exceeds safe Worker buffer size
-            const overflowStream = new ReadableStream({
-              async start(ctrl) {
-                try {
-                  for (const c of chunks) ctrl.enqueue(c);
-                  chunks.length = 0;
-                  while (true) {
-                    const next = await reader.read();
-                    if (next.done) break;
-                    if (next.value && next.value.byteLength) ctrl.enqueue(next.value);
-                  }
-                  ctrl.close();
-                } catch (err) {
-                  ctrl.error(err);
-                }
-              },
-            });
-            return new Response(overflowStream, { status: 200, headers: new Headers(res.headers) });
-          }
+          firstChunk = value;
+          break;
         }
       }
-      if (received === 0 || (expectedLen > 0 && received < expectedLen)) {
+      if (!firstChunk || !firstChunk.byteLength) {
         return json(502, { error: "incomplete upstream download" });
       }
-      const buf = new Uint8Array(received);
-      let off = 0;
-      for (const c of chunks) {
-        buf.set(c, off);
-        off += c.byteLength;
-      }
-      if (buf[0] === 0x7b || buf[0] === 0x3c) {
+      if (firstChunk[0] === 0x7b || firstChunk[0] === 0x3c) {
+        cancelUpstream();
         return json(502, { error: "invalid upstream audio payload" });
       }
+      const onAbort = () => cancelUpstream();
+      if (reqSignal && typeof reqSignal.addEventListener === "function") {
+        reqSignal.addEventListener("abort", onAbort, { once: true });
+      }
+      let firstSent = false;
+      const bodyStream = new ReadableStream({
+        async pull(ctrl) {
+          try {
+            if (!firstSent) {
+              firstSent = true;
+              ctrl.enqueue(firstChunk);
+              firstChunk = null;
+              return;
+            }
+            const { done, value } = await reader.read();
+            if (done) {
+              if (reqSignal && typeof reqSignal.removeEventListener === "function") {
+                try { reqSignal.removeEventListener("abort", onAbort); } catch {}
+              }
+              ctrl.close();
+              return;
+            }
+            if (value && value.byteLength) ctrl.enqueue(value);
+          } catch (err) {
+            if (reqSignal && typeof reqSignal.removeEventListener === "function") {
+              try { reqSignal.removeEventListener("abort", onAbort); } catch {}
+            }
+            ctrl.error(err);
+          }
+        },
+        cancel() {
+          if (reqSignal && typeof reqSignal.removeEventListener === "function") {
+            try { reqSignal.removeEventListener("abort", onAbort); } catch {}
+          }
+          cancelUpstream();
+        },
+      });
       const h = new Headers(res.headers);
-      h.set("Content-Length", String(buf.byteLength));
       h.delete("content-range");
-      return new Response(buf, { status: 200, headers: h });
+      h.set("Access-Control-Expose-Headers", EXPOSE_HEADERS);
+      return new Response(bodyStream, { status: 200, headers: h });
     } catch {
+      cancelUpstream();
       return json(502, { error: "upstream stream interrupted" });
     }
   }
@@ -493,7 +643,7 @@ async function fetchForDownload(request, src, accept, overrideMime) {
               "Content-Length": String(bytes.byteLength),
               "Accept-Ranges": "bytes",
               "Cache-Control": "no-store",
-              "Access-Control-Expose-Headers": "Content-Disposition, Content-Length, Content-Range, Accept-Ranges",
+              "Access-Control-Expose-Headers": EXPOSE_HEADERS,
               ...corsHeaders(request),
             };
             if (total > 0) {
@@ -507,20 +657,20 @@ async function fetchForDownload(request, src, accept, overrideMime) {
     return json(403, { error: "range chunk failed" });
   }
 
-  // Full-file download (!clientRange): buffer and verify complete audio bytes before returning 200 OK
-  // so a mid-stream 403 on chunk 2+ or premature socket close never causes an unhandled ReadableStream crash.
-  const chunks = [];
-  let received = 0;
+  // Full-file download (!clientRange): stream directly with no arbitrary size cutoff,
+  // verifying the first chunk is non-empty and non-JSON/HTML before sending 200 OK.
+  const reqSignal = request && request.signal;
   let totalBytes = clen;
   let detectedCt = overrideMime || "";
-
-  // Step 1: Try single-connection full-file fetch (open Range header, or full &range=0-(clen-1) query param)
   const isMobileYtClient = /c=(?:ANDROID|IOS)(?:&|$)/i.test(src);
+
+  // Step 1: Try single-connection full-file streaming pass-through
   if (!isMobileYtClient) {
     try {
       const rFull = await fetchPublic(src, {
         headers: { ...baseHeaders, Range: "bytes=0-" },
-        });
+        signal: reqSignal,
+      });
       if ((rFull.status === 206 || rFull.status === 200) && rFull.body) {
         if (!detectedCt) detectedCt = rFull.headers.get("content-type") || "";
         if (!totalBytes) {
@@ -530,36 +680,88 @@ async function fetchForDownload(request, src, accept, overrideMime) {
           else totalBytes = Number(rFull.headers.get("content-length") || 0);
         }
         const reader = rFull.body.getReader();
+        let firstChunk = null;
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
           if (value && value.byteLength) {
-            chunks.push(value);
-            received += value.byteLength;
-            if (received > 45 * 1024 * 1024) break;
+            firstChunk = value;
+            break;
           }
         }
+        if (firstChunk && firstChunk.byteLength && firstChunk[0] !== 0x7b && firstChunk[0] !== 0x3c) {
+          const onAbort = () => { try { reader.cancel(); } catch {} };
+          if (reqSignal && typeof reqSignal.addEventListener === "function") {
+            reqSignal.addEventListener("abort", onAbort, { once: true });
+          }
+          let firstSent = false;
+          const bodyStream = new ReadableStream({
+            async pull(ctrl) {
+              try {
+                if (!firstSent) {
+                  firstSent = true;
+                  ctrl.enqueue(firstChunk);
+                  firstChunk = null;
+                  return;
+                }
+                const { done, value } = await reader.read();
+                if (done) {
+                  if (reqSignal && typeof reqSignal.removeEventListener === "function") {
+                    try { reqSignal.removeEventListener("abort", onAbort); } catch {}
+                  }
+                  ctrl.close();
+                  return;
+                }
+                if (value && value.byteLength) ctrl.enqueue(value);
+              } catch (err) {
+                if (reqSignal && typeof reqSignal.removeEventListener === "function") {
+                  try { reqSignal.removeEventListener("abort", onAbort); } catch {}
+                }
+                ctrl.error(err);
+              }
+            },
+            cancel() {
+              if (reqSignal && typeof reqSignal.removeEventListener === "function") {
+                try { reqSignal.removeEventListener("abort", onAbort); } catch {}
+              }
+              try { reader.cancel(); } catch {}
+            },
+          });
+          let ct = overrideMime || detectedCt || "audio/mp4";
+          if (ct === "application/octet-stream") ct = "audio/mp4";
+          const outHeaders = {
+            "Content-Type": ct.split(";")[0],
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "no-store",
+            "Access-Control-Expose-Headers": EXPOSE_HEADERS,
+            ...corsHeaders(request),
+          };
+          if (totalBytes > 0) outHeaders["Content-Length"] = String(totalBytes);
+          return new Response(bodyStream, { status: 200, headers: outHeaders });
+        }
+        try { reader.cancel(); } catch {}
       }
-    } catch {}
+    } catch {
+      if (reqSignal && reqSignal.aborted) {
+        return json(499, { error: "download aborted" });
+      }
+    }
   }
 
-  // Step 2: If single-connection was skipped, failed with 403, or ended before totalBytes,
-  // fetch remaining bytes in verified 960 KB chunks (retrying each chunk with Range header and &range= query param).
+  // Step 2: Pull-based 960 KB chunked streaming (no 45 MB cap, bounded RAM, abort-safe).
   const CHUNK_SIZE = 983040;
-  let rn = 1;
-  while (totalBytes === 0 || received < totalBytes) {
-    const end = totalBytes > 0 ? Math.min(received + CHUNK_SIZE - 1, totalBytes - 1) : (received + CHUNK_SIZE - 1);
-    let chunkBytes = null;
+  const fetchChunkAt = async (offset, rn) => {
+    const end = totalBytes > 0 ? Math.min(offset + CHUNK_SIZE - 1, totalBytes - 1) : (offset + CHUNK_SIZE - 1);
     let lastStatus = 403;
-
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (reqSignal && reqSignal.aborted) return { bytes: null, status: 499, expectedLen: 0, aborted: true };
       try {
         const useQueryParam = attempt === 1;
-        const target = useQueryParam ? withQueryRange(src, received, end, rn) : src;
+        const target = useQueryParam ? withQueryRange(src, offset, end, rn) : src;
         const reqHeaders = useQueryParam
           ? { ...baseHeaders }
-          : { ...baseHeaders, Range: `bytes=${received}-${end}` };
-        const rChunk = await fetchPublic(target, { headers: reqHeaders });
+          : { ...baseHeaders, Range: `bytes=${offset}-${end}` };
+        const rChunk = await fetchPublic(target, { headers: reqHeaders, signal: reqSignal });
         lastStatus = rChunk.status || 403;
         if ((rChunk.status === 206 || rChunk.status === 200) && rChunk.body) {
           if (!detectedCt) detectedCt = rChunk.headers.get("content-type") || "";
@@ -572,57 +774,84 @@ async function fetchForDownload(request, src, accept, overrideMime) {
           const ab = await rChunk.arrayBuffer();
           const b = new Uint8Array(ab);
           if (b.byteLength > 0) {
-            chunkBytes = b;
-            break;
+            return { bytes: b, status: rChunk.status, expectedLen: end - offset + 1, aborted: false };
           }
         }
-      } catch {}
+      } catch {
+        if (reqSignal && reqSignal.aborted) return { bytes: null, status: 499, expectedLen: 0, aborted: true };
+      }
     }
+    return { bytes: null, status: lastStatus, expectedLen: end - offset + 1, aborted: false };
+  };
 
-    if (!chunkBytes || !chunkBytes.byteLength) {
-      return json(lastStatus >= 400 ? lastStatus : 403, {
-        error: `chunk ${received}-${end} failed with ${lastStatus}`,
-      });
-    }
-
-    chunks.push(chunkBytes);
-    const expectedChunkLen = end - received + 1;
-    received += chunkBytes.byteLength;
-    rn++;
-
-    if (received > 45 * 1024 * 1024) break;
-    if (totalBytes > 0 && received >= totalBytes) break;
-    if (totalBytes === 0 && chunkBytes.byteLength < expectedChunkLen) break;
+  // Verify the very first chunk before committing to 200 OK
+  const first = await fetchChunkAt(0, 1);
+  if (first.aborted) return json(499, { error: "download aborted" });
+  if (!first.bytes || !first.bytes.byteLength) {
+    return json(first.status >= 400 ? first.status : 403, {
+      error: `chunk 0 failed with ${first.status}`,
+    });
   }
-
-  if (received === 0 || (totalBytes > 0 && received < totalBytes)) {
-    return json(502, { error: "incomplete audio stream" });
-  }
-
-  const fullBuf = new Uint8Array(received);
-  let offset = 0;
-  for (const c of chunks) {
-    fullBuf.set(c, offset);
-    offset += c.byteLength;
-  }
-  if (fullBuf[0] === 0x7b || fullBuf[0] === 0x3c) {
+  if (first.bytes[0] === 0x7b || first.bytes[0] === 0x3c) {
     return json(502, { error: "non-audio payload" });
   }
 
-  let ct = overrideMime || detectedCt || "audio/mp4";
-  if (ct === "application/octet-stream") ct = "audio/mp4";
+  let offset = first.bytes.byteLength;
+  let rn = 2;
+  let firstChunkPending = first.bytes;
+  const firstWasShort = totalBytes === 0 && first.bytes.byteLength < first.expectedLen;
+  let streamDone = firstWasShort || (totalBytes > 0 && offset >= totalBytes);
+  let cancelled = false;
 
-  return new Response(fullBuf, {
-    status: 200,
-    headers: {
-      "Content-Type": ct.split(";")[0],
-      "Content-Length": String(fullBuf.byteLength),
-      "Accept-Ranges": "bytes",
-      "Cache-Control": "no-store",
-      "Access-Control-Expose-Headers": "Content-Disposition, Content-Length, Content-Range, Accept-Ranges",
-      ...corsHeaders(request),
+  const chunkedStream = new ReadableStream({
+    async pull(ctrl) {
+      if (cancelled || (reqSignal && reqSignal.aborted)) {
+        ctrl.close();
+        return;
+      }
+      if (firstChunkPending) {
+        const b = firstChunkPending;
+        firstChunkPending = null;
+        ctrl.enqueue(b);
+        if (streamDone) ctrl.close();
+        return;
+      }
+      if (streamDone || (totalBytes > 0 && offset >= totalBytes)) {
+        ctrl.close();
+        return;
+      }
+      const next = await fetchChunkAt(offset, rn++);
+      if (cancelled || next.aborted) {
+        ctrl.close();
+        return;
+      }
+      if (!next.bytes || !next.bytes.byteLength) {
+        ctrl.error(new Error(`chunk ${offset} failed with ${next.status}`));
+        return;
+      }
+      offset += next.bytes.byteLength;
+      ctrl.enqueue(next.bytes);
+      if ((totalBytes > 0 && offset >= totalBytes) || (totalBytes === 0 && next.bytes.byteLength < next.expectedLen)) {
+        streamDone = true;
+        ctrl.close();
+      }
+    },
+    cancel() {
+      cancelled = true;
     },
   });
+
+  let ct = overrideMime || detectedCt || "audio/mp4";
+  if (ct === "application/octet-stream") ct = "audio/mp4";
+  const outHeaders = {
+    "Content-Type": ct.split(";")[0],
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "no-store",
+    "Access-Control-Expose-Headers": EXPOSE_HEADERS,
+    ...corsHeaders(request),
+  };
+  if (totalBytes > 0) outHeaders["Content-Length"] = String(totalBytes);
+  return new Response(chunkedStream, { status: 200, headers: outHeaders });
 }
 
 /**
@@ -667,6 +896,20 @@ export async function handleDownload(request, url) {
 
   let src = "";
   let mime = url.searchParams.get("mime") || (trackId ? "audio/mpeg" : "audio/mp4");
+  let dlMeta = { source: "", quality: "", lossless: false, codec: "", bitrate: "" };
+  let audiusRejected = false;
+
+  const setMeta = (patch = {}) => {
+    const m = patch.mime || mime;
+    const isLossless = Boolean(patch.lossless) && /flac|wav|wave|alac/i.test(String(m || patch.codec || ""));
+    dlMeta = {
+      source: patch.source || dlMeta.source || "",
+      quality: patch.quality || "",
+      lossless: isLossless,
+      codec: codecForMime(m, patch.codec || ""),
+      bitrate: patch.bitrate ? String(patch.bitrate) : "",
+    };
+  };
 
   const collectYtCandidateIds = async (seedId) => {
     const ids = [];
@@ -713,18 +956,30 @@ export async function handleDownload(request, url) {
         if (inner) src = isPreviewStreamUrl(inner) ? "" : inner;
       }
     } catch {}
+    if (src) {
+      const srcIsYt = /googlevideo\.com|youtube\.com/i.test(src);
+      const srcIsAud = /audius|cidstream|open-audio-validator/i.test(src);
+      setMeta({
+        source: srcIsYt ? "youtube" : (srcIsAud ? "audius" : "direct"),
+        lossless: false,
+        mime,
+      });
+    }
   }
   if (!src && dlKey) {
     const cachedDl = getDlResolved(dlKey);
     if (cachedDl && cachedDl.src) {
       src = cachedDl.src;
       mime = cachedDl.mime || mime;
+      if (cachedDl.meta) dlMeta = { ...cachedDl.meta };
+      else setMeta({ source: "cache", lossless: false, mime });
     }
   }
   if (!src && trackId) {
     try {
       src = await audiusStreamUrl(trackId);
       mime = "audio/mpeg";
+      setMeta({ source: "audius", quality: "MP3 (Audius)", lossless: false, codec: "mp3", mime });
     } catch (e) {
       return json(502, { error: String((e && e.message) || e) });
     }
@@ -733,7 +988,7 @@ export async function handleDownload(request, url) {
   const cleanName = sanitizeForFilename(name) || "track";
   let orig = src ? await fetchForDownload(request, src, PROXY_ACCEPT, mime) : { status: 502 };
   if (src && orig.status < 400 && dlKey) {
-    putDlResolved(dlKey, src, mime);
+    putDlResolved(dlKey, src, mime, dlMeta);
   } else if (src && orig.status >= 400 && dlKey) {
     invalidateDlResolved(dlKey);
   }
@@ -752,7 +1007,7 @@ export async function handleDownload(request, url) {
         title,
         artist,
         duration: targetDur,
-        timeoutMs: 2200,
+        timeoutMs: 1500,
       });
       if (lStream && lStream.url) {
         const lMime = lStream.mimeType || "audio/flac";
@@ -761,7 +1016,15 @@ export async function handleDownload(request, url) {
           src = lStream.url;
           mime = lMime;
           orig = lOrig;
-          if (dlKey) putDlResolved(dlKey, src, mime);
+          setMeta({
+            source: lStream.source || "lossless",
+            quality: lStream.quality || "FLAC",
+            lossless: lStream.lossless !== false,
+            codec: lStream.format || "",
+            bitrate: lStream.bitrate || "",
+            mime: lMime,
+          });
+          if (dlKey) putDlResolved(dlKey, src, mime, dlMeta);
         }
       }
     } catch {}
@@ -784,8 +1047,9 @@ export async function handleDownload(request, url) {
         src = await audiusStreamUrl(audCleanId);
         mime = "audio/mpeg";
         orig = await fetchForDownload(request, src, PROXY_ACCEPT, mime);
-        if (orig.status < 400 && dlKey) {
-          putDlResolved(dlKey, src, mime);
+        if (orig.status < 400) {
+          setMeta({ source: "audius", quality: "MP3 (Audius)", lossless: false, codec: "mp3", mime });
+          if (dlKey) putDlResolved(dlKey, src, mime, dlMeta);
         }
       } else if (vId || rawCands.length || query) {
         if (vId && streamUrl) {
@@ -804,7 +1068,15 @@ export async function handleDownload(request, url) {
                 src = s.url;
                 mime = testMime;
                 orig = testOrig;
-                if (dlKey) putDlResolved(dlKey, src, mime);
+                setMeta({
+                  source: "youtube",
+                  quality: s.quality || "",
+                  lossless: false,
+                  codec: codecForMime(testMime),
+                  bitrate: s.bitrate || "",
+                  mime: testMime,
+                });
+                if (dlKey) putDlResolved(dlKey, src, mime, dlMeta);
                 break;
               }
             }
@@ -820,7 +1092,15 @@ export async function handleDownload(request, url) {
                   src = fresh.url;
                   mime = freshMime;
                   orig = freshOrig;
-                  if (dlKey) putDlResolved(dlKey, src, mime);
+                  setMeta({
+                    source: "youtube",
+                    quality: fresh.quality || "",
+                    lossless: false,
+                    codec: codecForMime(freshMime),
+                    bitrate: fresh.bitrate || "",
+                    mime: freshMime,
+                  });
+                  if (dlKey) putDlResolved(dlKey, src, mime, dlMeta);
                   break;
                 }
               }
@@ -833,17 +1113,11 @@ export async function handleDownload(request, url) {
     } catch {}
   }
 
-  // Strict full-song Audius fallback ONLY if both title and artist genuinely match (Unicode/CJK & feat. aware)
+  // Strict full-song Audius fallback ONLY if title, artist, duration, and version descriptors genuinely match.
   if ((!src || orig.status >= 400) && (title || query)) {
     try {
-      const normText = (str) => String(str || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
       const strippedT = tidyTitle(title || query);
       const strippedA = tidyArtist(artist);
-      const cleanT = normText(title || query);
-      const coreT = normText(strippedT) || cleanT;
-      const cleanA = normText(strippedA || artist);
-      const primaryA = normText(String(strippedA || artist || "").split(/[,&/]|(?:\b(?:feat|ft|with|x)\b)/i)[0]);
-
       const searchQueries = [];
       for (const qCand of [
         `${strippedT} ${strippedA}`.trim(),
@@ -855,28 +1129,18 @@ export async function handleDownload(request, url) {
       }
 
       let matchedAud = null;
+      let sawCandidates = false;
       for (const sq of searchQueries.slice(0, 2)) {
         const audHits = await audiusSearch(sq).catch(() => []);
         if (!Array.isArray(audHits) || !audHits.length) continue;
-        matchedAud = audHits.find((a) => {
-          const ht = normText(a.title);
-          const htCore = normText(tidyTitle(a.title)) || ht;
-          const ha = normText(a.artist);
-          if (!ht || (a.duration || 0) < 60) return false;
-          const titleMatch =
-            (cleanT && (ht.includes(cleanT) || cleanT.includes(ht))) ||
-            (coreT && (ht.includes(coreT) || coreT.includes(ht) || htCore.includes(coreT) || coreT.includes(htCore)));
-          const artistMatch =
-            !cleanA ||
-            (ha && (ha.includes(cleanA) || cleanA.includes(ha))) ||
-            (primaryA && ha && (ha.includes(primaryA) || primaryA.includes(ha))) ||
-            (cleanA && ht.includes(cleanA)) ||
-            (primaryA && ht.includes(primaryA)) ||
-            (cleanT && ha && cleanT.includes(ha));
-          return titleMatch && artistMatch;
-        });
+        sawCandidates = true;
+        matchedAud = audHits.find((a) =>
+          matchesAudiusFallback(a, { title, artist, query, duration: targetDur })
+        );
         if (matchedAud) break;
       }
+
+      if (!matchedAud && sawCandidates) audiusRejected = true;
 
       const audId = matchedAud ? String(matchedAud.trackId || matchedAud.id || "").replace(/^audius:/, "") : "";
       if (audId) {
@@ -885,30 +1149,177 @@ export async function handleDownload(request, url) {
           src = audUrl;
           mime = "audio/mpeg";
           orig = await fetchForDownload(request, src, PROXY_ACCEPT, mime);
-          if (orig.status < 400 && dlKey) {
-            putDlResolved(dlKey, src, mime);
+          if (orig.status < 400) {
+            setMeta({ source: "audius", quality: "MP3 (Audius)", lossless: false, codec: "mp3", mime });
+            if (dlKey) putDlResolved(dlKey, src, mime, dlMeta);
           }
         }
       }
     } catch {}
   }
 
-  // Never fall back to 30-second Deezer/iTunes previews or synthetic previewAudioWav tunes!
+  // Never fall back to 30-second Deezer/iTunes previews, wrong Audius tracks, or synthetic previewAudioWav tunes!
   if (!src || orig.status >= 400) {
+    if (audiusRejected || !src) {
+      return json(404, {
+        error: "No matching audio stream found for this track",
+        reason: audiusRejected ? "no_matching_fallback" : "no_stream_available",
+      });
+    }
     return orig instanceof Response ? orig : json(orig.status || 502, { error: "download failed" });
   }
-  const ext = extFor(mime);
+  const effectiveMime = (orig.headers.get("Content-Type") || mime || "audio/mp4").split(";")[0];
+  const ext = extFor(mime || effectiveMime);
   const asciiName = cleanName.replace(/[^\x20-\x7E]/g, "_");
   const encodedName = encodeURIComponent(`${cleanName}.${ext}`).replace(/['()]/g, escape).replace(/\*/g, "%2A");
   const disposition = `attachment; filename="${asciiName}.${ext}"; filename*=UTF-8''${encodedName}`;
   const h = new Headers(orig.headers);
   h.set("Content-Disposition", disposition);
-  h.set("Content-Type", (mime || orig.headers.get("Content-Type") || "audio/mp4").split(";")[0]);
-  h.set("Access-Control-Expose-Headers", "Content-Disposition, Content-Length, Content-Range, Accept-Ranges");
+  h.set("Content-Type", (mime || effectiveMime || "audio/mp4").split(";")[0]);
+  h.set("Access-Control-Expose-Headers", EXPOSE_HEADERS);
+  h.set("X-Muchi-Source", dlMeta.source || "unknown");
+  h.set("X-Muchi-Quality", dlMeta.quality || "");
+  h.set("X-Muchi-Lossless", dlMeta.lossless ? "true" : "false");
+  h.set("X-Muchi-Codec", dlMeta.codec || codecForMime(mime || effectiveMime));
+  if (dlMeta.bitrate) h.set("X-Muchi-Bitrate", String(dlMeta.bitrate));
   const clientHadRange = Boolean(request.headers.get("range"));
   const dlStatus = (clientHadRange && orig.status === 206) ? 206 : 200;
   if (!clientHadRange) h.delete("content-range");
   return new Response(orig.body, { status: dlStatus, headers: h });
+}
+
+/**
+ * /api/download/probe?videoId=…&title=…&artist=…&isrc=…&dur=…
+ * Lightweight availability probe that discovers genuinely available source tiers
+ * without downloading full audio bytes twice.
+ */
+export async function handleDownloadProbe(request, url) {
+  const videoId = (url.searchParams.get("videoId") || url.searchParams.get("v") || "").trim();
+  const title = (url.searchParams.get("title") || "").trim();
+  const artist = (url.searchParams.get("artist") || "").trim();
+  const query = (url.searchParams.get("query") || url.searchParams.get("q") || `${title} ${artist}`.trim()).trim();
+  const isrc = normalizeIsrc(url.searchParams.get("isrc") || "");
+  const targetDur = Number(url.searchParams.get("dur") || url.searchParams.get("duration") || 0) || 0;
+
+  if (!videoId && !title && !isrc && !query) {
+    return json(400, { error: "Missing videoId, isrc, or title" }, request);
+  }
+
+  const tiers = [];
+  const seenKey = new Set();
+  const addTier = (t) => {
+    if (!t || !t.id) return;
+    const key = `${t.source}|${t.codec}|${t.bitrate || ""}|${t.lossless ? "1" : "0"}`;
+    if (seenKey.has(key)) return;
+    seenKey.add(key);
+    tiers.push(t);
+  };
+
+  const tasks = [];
+
+  // 1. Check lossless mirrors (fast 1500ms race, metadata only)
+  if (isrc || title) {
+    tasks.push((async () => {
+      try {
+        const l = await losslessStreamByIsrcOrQuery({
+          isrc,
+          title,
+          artist,
+          duration: targetDur,
+          timeoutMs: 1500,
+          signal: request && request.signal,
+        });
+        if (l && l.url) {
+          const lMime = l.mimeType || "audio/flac";
+          const br = Number(l.bitrate || 0) || 0;
+          addTier({
+            id: "lossless",
+            label: l.quality || "FLAC (lossless)",
+            codec: codecForMime(lMime, l.format || "flac"),
+            mime: lMime,
+            container: extFor(lMime),
+            bitrate: br,
+            bitrateKbps: br > 0 ? Math.round(br / 1000) : 0,
+            lossless: l.lossless !== false,
+            source: l.source || "lossless",
+            available: true,
+          });
+        }
+      } catch {}
+    })());
+  }
+
+  // 2. Check YouTube stream tiers (metadata only, no body download)
+  if (videoId) {
+    for (const tier of ["high_m4a", "standard", "data_saver"]) {
+      tasks.push((async () => {
+        try {
+          const cacheKey = `ytstream:${videoId}:${tier}`;
+          const s = await cached(cacheKey, 15 * 60 * 1000, () => youtubeAudioStreamDirect(videoId, tier)).catch(() => null);
+          if (s && s.url) {
+            const sMime = s.mimeType || "audio/mp4";
+            const br = Number(s.bitrate || 0) || 0;
+            const codec = codecForMime(sMime);
+            const kbps = br > 0 ? Math.round(br / 1000) : 0;
+            addTier({
+              id: tier,
+              label: s.quality || `${codec.toUpperCase()}${kbps ? ` ~${kbps} kbps` : ""}`,
+              codec,
+              mime: sMime,
+              container: extFor(sMime),
+              bitrate: br,
+              bitrateKbps: kbps,
+              lossless: false,
+              source: "youtube",
+              available: true,
+            });
+          }
+        } catch {}
+      })());
+    }
+  }
+
+  // 3. Check strict Audius fallback match (metadata only)
+  if (title || query) {
+    tasks.push((async () => {
+      try {
+        const sq = `${tidyTitle(title || query)} ${tidyArtist(artist)}`.trim() || query;
+        const hits = await audiusSearch(sq).catch(() => []);
+        const match = Array.isArray(hits)
+          ? hits.find((a) => matchesAudiusFallback(a, { title, artist, query, duration: targetDur }))
+          : null;
+        if (match) {
+          addTier({
+            id: "audius",
+            label: "MP3 (Audius)",
+            codec: "mp3",
+            mime: "audio/mpeg",
+            container: "mp3",
+            bitrate: 0,
+            bitrateKbps: 0,
+            lossless: false,
+            source: "audius",
+            available: true,
+            trackId: String(match.trackId || match.id || "").replace(/^audius:/, ""),
+          });
+        }
+      } catch {}
+    })());
+  }
+
+  await Promise.all(tasks);
+
+  // Sort lossless first, then highest known bitrate first
+  tiers.sort((a, b) => {
+    if (Boolean(a.lossless) !== Boolean(b.lossless)) return a.lossless ? -1 : 1;
+    return (Number(b.bitrateKbps) || 0) - (Number(a.bitrateKbps) || 0);
+  });
+
+  return json(200, {
+    ok: true,
+    track: { title, artist, isrc, duration: targetDur },
+    tiers,
+  }, request);
 }
 
 /** /api/img?url=… — buffered artwork proxy (server.js:2015). */

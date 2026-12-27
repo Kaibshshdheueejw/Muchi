@@ -212,7 +212,7 @@
     return {
       schema: "muchi-backup",
       schemaVersion: SCHEMA_VERSION,
-      version: String(appVersion || "1.10.5"),
+      version: String(appVersion || "1.10.6"),
       exportedAt: new Date().toISOString(),
       privacy: "No tokens, cookies, OAuth credentials, passwords, or device paths are included.",
       liked,

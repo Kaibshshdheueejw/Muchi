@@ -69,6 +69,7 @@ preview-router.cjs
 
 # AI/development planning artifacts are not product source.
 .aistudio/
+public/assets/aistudio/
 .playwright-cli/
 
 # Windows desktop build output and local Electron deps

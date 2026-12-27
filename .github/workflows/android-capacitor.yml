@@ -12,6 +12,7 @@ on:
       - "capacitor.config.ts"
       - "package.json"
       - "package-lock.json"
+      - ".github/workflows/android-capacitor.yml"
 
 permissions:
   contents: write
@@ -37,13 +38,13 @@ jobs:
           SDKMGR="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDKMGR" ]; then
             yes | "$SDKMGR" --licenses || true
-            "$SDKMGR" "platforms;android-37.0" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "build-tools;35.0.0"
+            "$SDKMGR" "platforms;android-36" "build-tools;36.0.0" "platforms;android-37.0" "build-tools;37.0.0"
           else
             yes | sdkmanager --licenses || true
-            sdkmanager "platforms;android-37.0" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "build-tools;35.0.0"
+            sdkmanager "platforms;android-36" "build-tools;36.0.0" "platforms;android-37.0" "build-tools;37.0.0"
           fi
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
             ln -s "$SDK_ROOT/platforms/android-37.0" "$SDK_ROOT/platforms/android-37"
           fi
 

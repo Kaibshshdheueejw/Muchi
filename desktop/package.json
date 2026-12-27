@@ -1,6 +1,6 @@
 {
   "name": "muchi-desktop",
-  "version": "1.10.5",
+  "version": "1.10.6",
   "private": true,
   "description": "Muchi Windows Desktop Player",
   "type": "module",

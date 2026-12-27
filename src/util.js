@@ -69,7 +69,7 @@ export function corsOnlyHeaders(reqOrOrigin, env) {
   const headers = {
     "Access-Control-Allow-Methods": "GET,POST,HEAD,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization, Range, If-Range, X-Admin-Key, X-Hub-Signature-256, X-Webhook-Signature, X-Webhook-Timestamp",
-    "Access-Control-Expose-Headers": "Content-Disposition, Content-Length, Content-Range, Accept-Ranges",
+    "Access-Control-Expose-Headers": "Content-Disposition, Content-Length, Content-Range, Accept-Ranges, X-Muchi-Source, X-Muchi-Quality, X-Muchi-Lossless, X-Muchi-Codec, X-Muchi-Bitrate",
   };
   if (origin) {
     headers["Vary"] = "Origin";

@@ -92,11 +92,31 @@
     if (!src) return [];
     const { text, stash } = protectCompoundArtists(src);
     const parts = text.split(
-      /\s*(?:,|;|&|\+|\b(?:feat\.?|ft\.?|featuring|with)\b)\s*|\s+(?:x|×|\/)\s+/i
+      /\s*(?:·|,|;|&|\+|\b(?:feat\.?|ft\.?|featuring|with)\b)\s*|\s+(?:x|×|\/)\s+/i
     );
     return parts
       .map((p) => cleanSingleArtistToken(restoreProtectedArtists(p, stash)))
       .filter((name) => name && !NOISE_ARTIST_RE.test(name));
+  }
+
+  function primaryArtistForLookup(raw) {
+    const src = String(raw || "").split("·")[0].trim();
+    if (!src) return "";
+    const parts = splitArtistFragment(src);
+    return (parts && parts[0]) || "";
+  }
+
+  function isVerifiedArtistPortraitUrl(url, meta) {
+    const raw = String(url || "").trim();
+    if (!raw || raw === "/cover-default.jpg" || raw.startsWith("/cover")) return false;
+    if (/dzcdn\.net\/images\/artist|googleusercontent\.com|ggpht\.com/i.test(raw)) return true;
+    const isFlaggedPortrait = Boolean(
+      meta && (meta.artworkIsPortrait === true || meta.artworkKind === "portrait")
+    );
+    if (isFlaggedPortrait) {
+      return /^\/api\/img\b/i.test(raw) || /^https?:\/\//i.test(raw);
+    }
+    return false;
   }
 
   function extractFeaturedFromTitle(title) {
@@ -1031,6 +1051,8 @@
 
   const api = {
     parseTrackArtists,
+    primaryArtistForLookup,
+    isVerifiedArtistPortraitUrl,
     shouldMarqueeTrackTitle,
     detectWebPlatform,
     classifyKeyboardShortcut,

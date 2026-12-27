@@ -28,7 +28,7 @@ import {
   handleArtist, handleRadio, handleRadioClick, handleDiscover, handleViral, handleRelated,
   handleLyrics, handleLyricsConfig, handleSimilarArtists, handleYtStream, handleItunesSearch, handleDeezerProxy,
 } from "./aggregate.js";
-import { handleStream, handleImg, handleAudiusStream, handleAudiusFile, handleDownload } from "./stream.js";
+import { handleStream, handleImg, handleAudiusStream, handleAudiusFile, handleDownload, handleDownloadProbe } from "./stream.js";
 import { handleSpotifyResolve } from "./spotify.js";
 import { maybeSweep } from "./db.js";
 import { handleAdmin } from "./admin.js";
@@ -125,6 +125,7 @@ function rateLimitForPath(request, url) {
   if (p === "/api/preview/audio") return rateLimit(request, "preview-audio", 20, 60 * 1000);
   if (/^\/api\/auth\//.test(p)) return rateLimit(request, "auth", 20, 10 * 60 * 1000);
   if (p === "/api/download") return rateLimit(request, "download", 20, 60 * 1000);
+  if (p === "/api/download/probe") return rateLimit(request, "download-probe", 40, 60 * 1000);
   if (p === "/api/stream" || p === "/api/img" || p.startsWith("/api/audius/file/")) {
     return rateLimit(request, "media-proxy", 180, 60 * 1000);
   }
@@ -274,6 +275,7 @@ async function handleApi(request, env, url) {
   if (p === "/api/stream") return handleStream(request, url);
   if (p.startsWith("/api/audius/stream/")) return handleAudiusStream(url);
   if (p.startsWith("/api/audius/file/")) return handleAudiusFile(request, url);
+  if (p === "/api/download/probe") return handleDownloadProbe(request, url);
   if (p === "/api/download") return handleDownload(request, url);
   if (p === "/api/img") return handleImg(request, url);
   if (p === "/api/discover" || p === "/api/for-you") return handleDiscover(url);

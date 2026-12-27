@@ -3794,6 +3794,10 @@ public class MuchiAudioService extends Service {
         }
     }
 
+    private static void cancelAudioCacheDownload(String videoId, String title, String artist, String isrc) {
+        cancelAudioCacheDownload(videoId, title, artist, isrc, sharedPrefQuality);
+    }
+
     private static void cancelAudioCacheDownload(String videoId, String title, String artist, String isrc, String qualityTier) {
         Set<AudioCacheDownload> states = new java.util.HashSet<>();
         synchronized (AUDIO_CACHE_LOCK) {

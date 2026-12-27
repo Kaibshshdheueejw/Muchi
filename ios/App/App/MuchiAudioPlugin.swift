@@ -1988,11 +1988,11 @@ public class MuchiAudioPlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                 }
             )
-            var tap: Unmanaged<MTAudioProcessingTap>?
+            var tap: MTAudioProcessingTap?
             let err = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
             if err == noErr, let createdTap = tap {
                 let params = AVMutableAudioMixInputParameters(track: audioTrack)
-                params.audioTapProcessor = createdTap.takeRetainedValue()
+                params.audioTapProcessor = createdTap
                 let mix = AVMutableAudioMix()
                 mix.inputParameters = [params]
                 DispatchQueue.main.async {

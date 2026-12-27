@@ -24,7 +24,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wght@8..144,400;8..144,500;8..144,600;8..144,700&display=swap" rel="stylesheet" />
     <meta http-equiv="Cache-Control" content="no-store" />
     <script src="/icons-shim.js?v=1"></script>
-    <link rel="stylesheet" href="/styles.css?v=118" />
+    <link rel="stylesheet" href="/styles.css?v=122" />
   </head>
   <body>
     <canvas id="sparkLayer" aria-hidden="true"></canvas>
@@ -47,9 +47,9 @@
             <span class="nav-ico"><span class="material-symbols-outlined">search</span></span>
             Search
           </button>
-          <button data-view="radio">
-            <span class="nav-ico"><span class="material-symbols-outlined">radio</span></span>
-            Radio
+          <button data-view="discovery" title="Explore">
+            <span class="nav-ico"><span class="material-symbols-outlined">explore</span></span>
+            Explore
           </button>
           <button data-view="library">
             <span class="nav-ico"><span class="material-symbols-outlined">library_music</span></span>
@@ -197,9 +197,9 @@
         <span class="nav-ico"><span class="material-symbols-outlined">search</span></span>
         Search
       </button>
-      <button type="button" data-view="radio">
-        <span class="nav-ico"><span class="material-symbols-outlined">radio</span></span>
-        Radio
+      <button type="button" data-view="discovery" aria-label="Explore">
+        <span class="nav-ico"><span class="material-symbols-outlined">explore</span></span>
+        Explore
       </button>
       <button type="button" data-view="library">
         <span class="nav-ico"><span class="material-symbols-outlined">library_music</span></span>
@@ -211,16 +211,17 @@
     <div id="nativePlayerModal" class="native-player-modal" hidden aria-label="Now Playing">
       <div class="np-wash" id="npWash"></div>
       <div class="np-card" id="npCard">
+        <section class="np-stage" id="npStage">
         <div class="np-drag-handle" aria-hidden="true"></div>
         <header class="np-header">
-          <button type="button" class="icon-btn np-close-btn" id="npCloseBtn" title="Close player">
+          <button type="button" class="icon-btn np-close-btn" id="npCloseBtn" title="Close player" aria-label="Close player">
             <span class="material-symbols-outlined">expand_more</span>
           </button>
           <div class="np-header-meta">
             <span class="np-kicker" id="npHeaderKicker">PLAYING FROM</span>
             <strong class="np-header-title" id="npHeaderTitle">Muchi Music</strong>
           </div>
-          <button type="button" class="icon-btn" id="npOptionsBtn" title="More options">
+          <button type="button" class="icon-btn" id="npOptionsBtn" title="More options" aria-label="More options" aria-haspopup="menu" aria-expanded="false" aria-controls="npOptionsOverlay">
             <span class="material-symbols-outlined">more_vert</span>
           </button>
         </header>
@@ -235,9 +236,6 @@
             <button type="button" id="npTrackArtist" class="np-track-artist artist-link">Pick a song to begin</button>
           </div>
           <div class="np-info-actions">
-            <button type="button" class="icon-btn np-action-btn" id="npLyricsBtn" title="Lyrics" aria-label="Lyrics">
-              <span class="material-symbols-outlined">lyrics</span>
-            </button>
             <button type="button" class="icon-btn np-action-btn" id="npQueueBtn" title="Queue" aria-label="Queue">
               <span class="material-symbols-outlined">queue_music</span>
             </button>
@@ -280,30 +278,31 @@
         <footer class="np-footer">
           <button type="button" class="np-device-pill" id="npDeviceBtn" title="Audio Output">
             <span class="material-symbols-outlined">speaker</span>
-            <span id="npDeviceLabel">Phone Speaker DSP</span>
+            <span id="npDeviceLabel">Phone Speaker</span>
+          </button>
+          <button type="button" class="np-lyrics-cue" id="npLyricsCue" title="Scroll to lyrics" aria-label="Scroll to lyrics">
+            <span>Lyrics</span>
+            <span class="material-symbols-outlined" aria-hidden="true">keyboard_arrow_down</span>
           </button>
           <button type="button" class="np-detail-pill" id="npDetailBtn" title="Song details & similar artists">
             <span class="material-symbols-outlined">info</span>
             <span>Details</span>
           </button>
         </footer>
+        </section>
+
+        <section id="npInlineLyricsSection" class="np-inline-lyrics" aria-label="Lyrics">
+          <div class="np-inline-lyrics-head">
+            <span class="material-symbols-outlined" aria-hidden="true">lyrics</span>
+            <strong>Lyrics</strong>
+          </div>
+          <div id="npLyricsBody" class="np-inline-lyrics-body ly-scroll">
+            <p class="np-empty-state">No lyrics loaded yet.</p>
+          </div>
+        </section>
       </div>
 
       <!-- In-Player Animated Overlays -->
-      <div id="npLyricsOverlay" class="np-sub-overlay" hidden>
-        <div class="np-sub-head">
-          <div class="np-sub-title-row">
-            <span class="material-symbols-outlined">lyrics</span>
-            <strong>Lyrics</strong>
-          </div>
-          <button type="button" class="icon-btn" id="npCloseLyrics" title="Close lyrics">
-            <span class="material-symbols-outlined">close</span>
-          </button>
-        </div>
-        <div id="npLyricsBody" class="np-sub-body ly-scroll">
-          <p class="np-empty-state">No lyrics loaded yet.</p>
-        </div>
-      </div>
 
       <div id="npQueueOverlay" class="np-sub-overlay" hidden>
         <div class="np-sub-head">
@@ -335,17 +334,9 @@
         </div>
       </div>
 
-      <div id="npOptionsOverlay" class="np-sub-overlay" hidden>
-        <div class="np-sub-head">
-          <div class="np-sub-title-row">
-            <span class="material-symbols-outlined">more_vert</span>
-            <strong>Song Options</strong>
-          </div>
-          <button type="button" class="icon-btn" id="npCloseOptions" title="Close options">
-            <span class="material-symbols-outlined">close</span>
-          </button>
-        </div>
-        <div id="npOptionsBody" class="np-sub-body np-options-list"></div>
+      <div id="npOptionsBackdrop" class="np-options-backdrop" hidden></div>
+      <div id="npOptionsOverlay" class="np-options-popover" role="menu" aria-label="Song options" hidden>
+        <div id="npOptionsBody" class="np-options-popover-body"></div>
       </div>
     </div>
 
@@ -396,6 +387,6 @@
     <script src="/lyrics/sync-engine.js?v=1"></script>
     <script src="/lyrics/lyrics-view.js?v=1"></script>
     <script src="/backup-engine.js?v=1"></script>
-    <script src="/app.js?v=123"></script>
+    <script src="/app.js?v=127"></script>
   </body>
 </html>

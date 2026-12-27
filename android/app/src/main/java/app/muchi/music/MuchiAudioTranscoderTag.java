@@ -10,10 +10,10 @@ import android.media.MediaMuxer;
 import com.naman14.androidlame.AndroidLame;
 import com.naman14.androidlame.LameBuilder;
 
-import org.concentus.OpusApplication;
-import org.concentus.OpusDecoder;
-import org.concentus.OpusEncoder;
-import org.concentus.OpusSignal;
+import io.github.jaredmdobson.concentus.OpusApplication;
+import io.github.jaredmdobson.concentus.OpusDecoder;
+import io.github.jaredmdobson.concentus.OpusEncoder;
+import io.github.jaredmdobson.concentus.OpusSignal;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;

@@ -765,9 +765,7 @@ public class MuchiDownloadPlugin: CAPPlugin, CAPBridgedPlugin {
         let bytesPerFrame = channels * 2
 
         for pkt in packets where !pkt.isEmpty {
-            guard let compBuf = AVAudioCompressedBuffer(format: opusFmt, packetCapacity: 1, maximumPacketSize: max(4096, pkt.count)) else {
-                continue
-            }
+            let compBuf = AVAudioCompressedBuffer(format: opusFmt, packetCapacity: 1, maximumPacketSize: max(4096, pkt.count))
             compBuf.packetCount = 1
             compBuf.byteLength = UInt32(pkt.count)
             pkt.copyBytes(to: compBuf.data.assumingMemoryBound(to: UInt8.self), count: pkt.count)
@@ -1374,10 +1372,10 @@ public class MuchiDownloadPlugin: CAPPlugin, CAPBridgedPlugin {
             if nFramesRead < frameSize {
                 tailPadRemaining = max(0, tailPadRemaining - (frameSize - nFramesRead))
             }
-            guard let pcmBuf = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: AVAudioFrameCount(frameSize)),
-                  let outBuf = AVAudioCompressedBuffer(format: opusFmt, packetCapacity: 2, maximumPacketSize: maxPktSize) else {
+            guard let pcmBuf = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: AVAudioFrameCount(frameSize)) else {
                 return false
             }
+            let outBuf = AVAudioCompressedBuffer(format: opusFmt, packetCapacity: 2, maximumPacketSize: maxPktSize)
             pcmBuf.frameLength = AVAudioFrameCount(frameSize)
             if let dst = pcmBuf.int16ChannelData?[0] {
                 let dstRaw = UnsafeMutableRawPointer(dst)
@@ -1741,13 +1739,13 @@ public class MuchiDownloadPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private static func makeMp4FullAtom(_ type: String, version: UInt8, flags: UInt32, body: Data) -> Data {
         let vf = (UInt32(version) << 24) | (flags & 0xFFFFFF)
-        var b = mp4Int32BE(Int(bitPattern: vf))
+        var b = mp4Int32BE(Int(Int32(bitPattern: vf)))
         b.append(body)
         return makeMp4Atom(type, body: b)
     }
 
     private static func makeMp4DataAtom(typeIndicator: UInt32, payload: Data) -> Data {
-        var b = mp4Int32BE(Int(bitPattern: typeIndicator))
+        var b = mp4Int32BE(Int(Int32(bitPattern: typeIndicator)))
         b.append(mp4Int32BE(0))
         b.append(payload)
         return makeMp4Atom("data", body: b)

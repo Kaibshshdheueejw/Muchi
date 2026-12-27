@@ -11,7 +11,7 @@ contextBridge.exposeInMainWorld("muchiDesktop", Object.freeze({
   isDesktopApp: true,
   platform: process.platform,
   arch: process.arch,
-  version: "1.10.5",
+  version: "1.10.6",
   authApiBase,
   openExternal: (url) => ipcRenderer.invoke("muchi:open-external", String(url || "")),
   onAuthCallback: (cb) => {

@@ -23,6 +23,10 @@
   <img src="https://img.shields.io/badge/Windows-x64%20.exe-0078d4?style=flat-square" alt="Windows x64" />
 </p>
 
+<p align="center">
+  <strong>Live Web App:</strong> <a href="https://muchi.twiarimascord.workers.dev">muchi.twiarimascord.workers.dev</a>
+</p>
+
 > [!WARNING]
 > Muchi is still in beta (lots of room to grow and more plans ahead!), so expect a few bugs! Reporting issues helps a lot <3
 
@@ -33,27 +37,27 @@
 
 ## How to install? <3
 
-1. Go to the [latest release](https://github.com/Kaibshshdheueejw/Muchi/releases) on GitHub (current version: **`1.10.5`**).
+1. Go to the [latest release](https://github.com/Kaibshshdheueejw/Muchi/releases) on GitHub (current version: **`1.10.6`**).
 2. Download the build for your device:
-   - **Android (`.apk`)**: Open the downloaded `Muchi.apk` (or `Muchi-1.10.5.apk`) file. If Android asks, allow installs from unknown sources for your browser or file manager, then tap **Install**.
-   - **Windows (`.exe`)**: Run `Muchi-Setup-1.10.5-x64.exe` and follow the installer (per-user install, no admin prompt required). You can verify it with `Muchi-Windows-SHA256SUMS.txt` on the release page.
-   - **iOS**: The release workflow currently outputs an **unsigned** Xcode archive (`Muchi-v1.10.5-ios.xcarchive.zip`). Build and sign it in Xcode (or with your own Apple signing workflow) to install an `.ipa` on iPhone or iPad.
-   - **Web**: Open the hosted web app directly in any modern browser — no install needed :D
+   - **Android (`.apk`)**: Open the downloaded `Muchi.apk` (or `Muchi-1.10.6.apk`) file. If Android asks, allow installs from unknown sources for your browser or file manager, then tap **Install**.
+   - **Windows (`.exe`)**: Run `Muchi-Setup-1.10.6-x64.exe` and follow the installer (per-user install, no admin prompt required). You can verify it with `Muchi-Windows-SHA256SUMS.txt` on the release page.
+   - **iOS**: The release workflow currently outputs an **unsigned** Xcode archive (`Muchi-v1.10.6-ios.xcarchive.zip`). Build and sign it in Xcode (or with your own Apple signing workflow) to install an `.ipa` on iPhone or iPad.
+   - **Web**: Open the live web app at [muchi.twiarimascord.workers.dev](https://muchi.twiarimascord.workers.dev) in any modern browser — no install needed :D
 
 | Build | Use it when |
 | :--- | :--- |
 | **Android (universal `.apk`)** | Installing on Android phones/tablets. The current repo config (`android/app/build.gradle`) builds a single universal APK (plus an AAB) without `arm64-v8a` ABI splits yet. |
-| **Windows (`Muchi-Setup-1.10.5-x64.exe`)** | Running Muchi as a standalone Windows x64 desktop app with an embedded local backend and full offline transcoding support. |
-| **iOS (`Muchi-v1.10.5-ios.xcarchive.zip`)** | Building/signing for iPhone or iPad via Xcode (unsigned archive in CI until Apple signing secrets are configured). |
-| **Web** | Instant music listening straight from your browser with zero installation. |
+| **Windows (`Muchi-Setup-1.10.6-x64.exe`)** | Running Muchi as a standalone Windows x64 desktop app with an embedded local backend and full offline transcoding support. |
+| **iOS (`Muchi-v1.10.6-ios.xcarchive.zip`)** | Building/signing for iPhone or iPad via Xcode (unsigned archive in CI until Apple signing secrets are configured). |
+| **Web ([Live Web App](https://muchi.twiarimascord.workers.dev))** | Instant music listening straight from your browser with zero installation. |
 
 > [!TIP]
 > Always download strictly from [`https://github.com/Kaibshshdheueejw/Muchi/releases`](https://github.com/Kaibshshdheueejw/Muchi/releases) so your account and logins stay safe.
 
 > [!NOTE]
 > Supported OS versions verified directly from this repository:
-> - **Android:** Android 7.0+ (`minSdkVersion = 24`, `targetSdkVersion = 36`, `versionCode 58`)
-> - **iOS:** iOS 15.0+ (`IPHONEOS_DEPLOYMENT_TARGET = 15.0`, build `51`)
+> - **Android:** Android 7.0+ (`minSdkVersion = 24`, `targetSdkVersion = 36`, `versionCode 59`)
+> - **iOS:** iOS 15.0+ (`IPHONEOS_DEPLOYMENT_TARGET = 15.0`, build `52`)
 > - **Windows:** Windows x64 NSIS installer (`asInvoker`, Electron `^35.1.5`)
 > - **Note on Android signing:** Release CI builds use the repository's keystore secrets (`MUCHI_KEYSTORE_B64`); if those secrets are unset, CI falls back to a debug-signed APK for testing only.
 
@@ -77,9 +81,30 @@ Yes! Muchi includes a synced lyrics engine with genuine word- and syllable-level
 
 ## Screenshots
 
-| Muchi Web (Dark Mode) | Muchi App (Dark Mode) |
-| :---: | :---: |
-| ![Muchi Web Dark Mode](.github/screenshots/muchi-web-dark.png) | ![Muchi App Dark Mode](.github/screenshots/muchi-native-dark.png) |
+### Home Dashboard
+<img src=".github/screenshots/home-dashboard.png" alt="Muchi Home Dashboard" width="100%" />
+
+<sub>Home screen with featured queue banner, frosted mood & mix cards, live Now Playing panel, lyrics preview, and Up Next queue.</sub>
+
+### Explore by Era
+<img src=".github/screenshots/explore-by-era.png" alt="Muchi Explore by Era" width="100%" />
+
+<sub>Discover music across 1920–2026 with era filters, Random Era, and tailored playlists.</sub>
+
+### Now Playing & Synced Lyrics
+<img src=".github/screenshots/now-playing-lyrics.png" alt="Muchi Now Playing and Synced Lyrics" width="100%" />
+
+<sub>Fullscreen synced lyrics with dynamic artwork backdrop and About the Artist bio card.</sub>
+
+### Artist Profile
+<img src=".github/screenshots/artist-profile.png" alt="Muchi Artist Profile" width="100%" />
+
+<sub>Artist pages with Muchi Verified badge, catalog counts, follow controls, and top tracks.</sub>
+
+### Player Options & Offline Lyrics
+<img src=".github/screenshots/player-options.png" alt="Muchi Player Options and Offline Lyrics" width="100%" />
+
+<sub>Listening quality picker, song downloads, offline `.LRC` lyrics controls, playlist/artist actions, and sleep timer over word-synced lyrics.</sub>
 
 ---
 

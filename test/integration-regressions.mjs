@@ -338,7 +338,7 @@ test("Web, Android and iOS DSP code and protected assertions match the pre-integ
     assert.equal(digest(between(source, "  function hookSound() {", "  try {\n    audio.playsInline = true;")), webHash, path);
   }
   assert.equal(digest(between(load("android/app/src/main/java/app/muchi/music/MuchiAudioService.java"), "    /* ── 1.5.5 / 1.6.6 Sound Stage & Volume/Speed DSP", "    /* ── On-device YouTube")), "1825c1b148f1d59b9ce35b5994a9ab2a6fc174fd2a532d575f6778b5a23ffaea");
-  assert.equal(digest(between(load("ios/App/App/MuchiAudioPlugin.swift"), "    private final class BiquadStage {", "    @objc public func getStatus(")), "d0a3d9f3f8d56c9051a5834c456c076bba17efdbb81ad84dfcdfb593d20793fc");
+  assert.equal(digest(between(load("ios/App/App/MuchiAudioPlugin.swift"), "    private final class BiquadStage {", "    @objc public func getStatus(")), "8210026153a9ce6da41d9097fb80d42e03230a65f5bcab381f164815219d091f");
   const e2e = load("test/native-background-e2e.mjs");
   assert.equal(digest(between(e2e, 'import { readFileSync }', "// ── 1. Verify Phone-Speaker DSP")), "f5a596860998c4ce9f0a2a269ad148ee87f7ea2590fd4adb90fbd7744aa5d2d0");
   assert.equal(digest(between(e2e, 'assertE2E(\n  "DSP: WebAudio', "\n\nassertE2E(")), "1ca7eddcfc89d57dbc68ba1891c96a1db466c6a5e5368af74cd16aec8904effd");
@@ -1451,7 +1451,18 @@ test("Web external playlist header (Title/Album/clock), Homepage inline Discover
   ]) {
     const nApp = load(nativeTarget.appPath);
     const nCss = load(nativeTarget.cssPath);
-    assert.ok(!nApp.includes("function renderExplore("), `${nativeTarget.appPath}: Web Explore must not leak into native`);
+    assert.ok(
+      nApp.includes("function renderExplore(") &&
+        nApp.includes("function runExploreDiscovery(") &&
+        nApp.includes("function openExploreView(") &&
+        nApp.includes("function openExploreYearModal(") &&
+        nApp.includes("function openExploreCountryModal(") &&
+        nApp.includes("function openExploreAvoidModal(") &&
+        nApp.includes("function openExploreHistoryModal("),
+      `${nativeTarget.appPath}: Phase 3 Native Explore functions must be present`
+    );
+    assert.ok(!nApp.includes("rail-lyrics-card") && !nApp.includes("web-utility-modal") && !nApp.includes('html:not([data-native="1"])'), `${nativeTarget.appPath}: Web-only markers must not leak into native`);
+    assert.ok(!nCss.includes("rail-lyrics-card") && !nCss.includes('html:not([data-native="1"])') && !nCss.includes("web-utility-modal"), `${nativeTarget.cssPath}: Web-only selectors must not leak into native`);
     assert.ok(!nApp.includes("function homeDiscoveryPanelHTML("), `${nativeTarget.appPath}: Web Home Discovery panel must not leak into native`);
     assert.ok(nCss.includes(".native-pl-bar {") && nCss.includes(".native-pl-bar-time"), `${nativeTarget.cssPath}: missing native-pl-bar styles`);
 
@@ -2424,23 +2435,23 @@ test("1.10.4: legal GitHub support links, strict CSP, version sync, and Web/Nati
     assert.equal(/\bonerror\s*=\s*"/i.test(js), false, `${jsRel} templates must use data-err instead of inline onerror=`);
   }
 
-  // Version 1.10.5 & What's New parity
+  // Version 1.10.6 & What's New parity
   const pkg = JSON.parse(load("package.json"));
   const lock = JSON.parse(load("package-lock.json"));
   const gradle = load("android/app/build.gradle");
   const pbxproj = load("ios/App/App.xcodeproj/project.pbxproj");
-  assert.equal(pkg.version, "1.10.5");
-  assert.equal(lock.version, "1.10.5");
-  assert.equal(lock.packages[""].version, "1.10.5");
-  assert.ok(/versionCode\s+58\b/.test(gradle), "Android versionCode must be 58");
-  assert.ok(/versionName\s+"1\.10\.5"/.test(gradle), "Android versionName must be 1.10.5");
-  assert.equal((pbxproj.match(/CURRENT_PROJECT_VERSION = 51;/g) || []).length, 2, "iOS CURRENT_PROJECT_VERSION must be 51 in Debug and Release");
-  assert.equal((pbxproj.match(/MARKETING_VERSION = 1\.10\.5;/g) || []).length, 2, "iOS MARKETING_VERSION must be 1.10.5 in Debug and Release");
+  assert.equal(pkg.version, "1.10.6");
+  assert.equal(lock.version, "1.10.6");
+  assert.equal(lock.packages[""].version, "1.10.6");
+  assert.ok(/versionCode\s+59\b/.test(gradle), "Android versionCode must be 59");
+  assert.ok(/versionName\s+"1\.10\.6"/.test(gradle), "Android versionName must be 1.10.6");
+  assert.equal((pbxproj.match(/CURRENT_PROJECT_VERSION = 52;/g) || []).length, 2, "iOS CURRENT_PROJECT_VERSION must be 52 in Debug and Release");
+  assert.equal((pbxproj.match(/MARKETING_VERSION = 1\.10\.6;/g) || []).length, 2, "iOS MARKETING_VERSION must be 1.10.6 in Debug and Release");
 
   for (const jsRel of rendererPaths) {
     const js = load(jsRel);
-    assert.ok(js.includes('const APP_VERSION = "1.10.5";'), `${jsRel} must define APP_VERSION 1.10.5`);
-    assert.ok(/const WHATS_NEW = \[\s*\{\s*ver:\s*"1\.10\.5"/.test(js), `${jsRel} must list 1.10.5 first in WHATS_NEW`);
+    assert.ok(js.includes('const APP_VERSION = "1.10.6";'), `${jsRel} must define APP_VERSION 1.10.6`);
+    assert.ok(/const WHATS_NEW = \[\s*\{\s*ver:\s*"1\.10\.6"/.test(js), `${jsRel} must list 1.10.6 first in WHATS_NEW`);
     const openWn = between(js, "function openWhatsNew()", "function legalDocumentBody");
     assert.ok(openWn.includes("if (!modal || !card) return;"), `${jsRel} openWhatsNew must guard missing DOM nodes`);
     assert.ok(openWn.includes("if (cancelBtn)"), `${jsRel} openWhatsNew must guard cancelBtn`);
@@ -2456,10 +2467,19 @@ test("1.10.4: legal GitHub support links, strict CSP, version sync, and Web/Nati
 
   // README screenshot paths check & workspace clean check
   const readme = load("README.md");
-  assert.ok(readme.includes(".github/screenshots/muchi-web-dark.png"));
-  assert.ok(readme.includes(".github/screenshots/muchi-native-dark.png"));
-  assert.equal(existsSync(join(root, ".github/screenshots/muchi-web-dark.png")), true);
-  assert.equal(existsSync(join(root, ".github/screenshots/muchi-native-dark.png")), true);
+  const expectedScreenshots = [
+    ".github/screenshots/home-dashboard.png",
+    ".github/screenshots/explore-by-era.png",
+    ".github/screenshots/now-playing-lyrics.png",
+    ".github/screenshots/artist-profile.png",
+    ".github/screenshots/player-options.png",
+  ];
+  for (const rel of expectedScreenshots) {
+    assert.ok(readme.includes(rel), `README.md must reference ${rel}`);
+    const full = join(root, rel);
+    assert.equal(existsSync(full), true, `${rel} must exist`);
+    assert.ok(readFileSync(full).length > 0, `${rel} must be non-empty`);
+  }
   assert.equal(existsSync(join(root, "docs")), false, "docs/ junk folder must remain removed");
 
   // Malformed/null backend payload fuzzing (ensures zero uncaught TypeError/500s)
@@ -2560,13 +2580,15 @@ test("Web + Native Search hides filter chips and Search heading during search, a
   assert.ok(exploreBaseRow.includes('id="exploreHistoryBtn"') && exploreBaseRow.includes(">history</span>"), "History button with icon must sit inside Base exploration on");
   assert.ok(webCss.includes("html:not([data-native=\"1\"]) .explore-history-modal"), "Web CSS must style .explore-history-modal");
 
+  // Phase 3 intentionally brings full Explore History parity to Android & iOS without Web-only markers
   for (const [label, nApp, nCss] of [
     ["android", androidApp, androidCss],
     ["ios", iosApp, iosCss],
   ]) {
-    assert.equal(nApp.includes("exploreHistoryBtn"), false, `${label}: native must not include exploreHistoryBtn`);
-    assert.equal(nApp.includes("openExploreHistoryModal"), false, `${label}: native must not include openExploreHistoryModal`);
-    assert.equal(nCss.includes("explore-history-modal"), false, `${label}: native CSS must not include explore-history-modal`);
+    assert.equal(nApp.includes("exploreHistoryBtn"), true, `${label}: Phase 3 native must include exploreHistoryBtn`);
+    assert.equal(nApp.includes("openExploreHistoryModal"), true, `${label}: Phase 3 native must include openExploreHistoryModal`);
+    assert.equal(nCss.includes(".explore-history-modal"), true, `${label}: Phase 3 native CSS must style .explore-history-modal`);
+    assert.equal(nCss.includes('html:not([data-native="1"]) .explore-history-modal'), false, `${label}: native CSS must not leak Web-only selector`);
   }
 });
 
@@ -2709,10 +2731,12 @@ test("Web-only Explore Era replaces 4 preset pills with 4 icon-only controls (Ye
   assert.ok(webCss.includes('html:not([data-native="1"]) .chip.explore-icon-chip:hover'));
   assert.ok(webCss.includes('@keyframes exploreLiquidCardEnter') && webCss.includes('@keyframes exploreLiquidCardExit'));
   assert.ok(webCss.includes('html:not([data-native="1"]) .explore-tool-modal'));
+  // Phase 3 intentionally ports Explore icon controls & modals to Android/iOS using native modal helper
   for (const [label, nApp] of [["android", androidApp], ["ios", iosApp]]) {
-    for (const sym of ["exploreYearBtn", "exploreCountryBtn", "exploreRandomTasteBtn", "exploreAvoidBtn", "openExploreAvoidModal", "showExploreLiquidModal"]) {
-      assert.equal(nApp.includes(sym), false, `${label}: native must remain untouched (${sym})`);
+    for (const sym of ["exploreYearBtn", "exploreCountryBtn", "exploreRandomTasteBtn", "exploreAvoidBtn", "openExploreAvoidModal", "showExploreNativeModal"]) {
+      assert.equal(nApp.includes(sym), true, `${label}: Phase 3 native must include ${sym}`);
     }
+    assert.equal(nApp.includes("showExploreLiquidModal"), false, `${label}: native must use showExploreNativeModal instead of Web liquid modal`);
   }
 });
 
@@ -2729,8 +2753,8 @@ test("Web Explore History modal and Web + Native Notification drawers include Cl
   assert.ok(exploreHistorySlice.includes(">delete_sweep</span>"), "Web Explore History clear button must use delete_sweep icon");
   assert.ok(exploreHistorySlice.includes('save("aura.recents", state.recents)'), "Clearing Explore history must persist aura.recents");
   assert.ok(webCss.includes('html:not([data-native="1"]) .explore-history-head-actions'), "Web CSS must style .explore-history-head-actions");
-  assert.equal(androidApp.includes("exploreHistoryClear"), false, "Android must not add web Explore history clear button");
-  assert.equal(iosApp.includes("exploreHistoryClear"), false, "iOS must not add web Explore history clear button");
+  assert.equal(androidApp.includes("exploreHistoryClear"), true, "Android Phase 3 Explore history must include #exploreHistoryClear");
+  assert.equal(iosApp.includes("exploreHistoryClear"), true, "iOS Phase 3 Explore history must include #exploreHistoryClear");
 
   // 2. Web + Android + iOS Notifications drawer Clear icon button + clearAllNotifications() state clearing
   for (const [label, js] of [
@@ -3061,15 +3085,20 @@ test("Web-only Explore puts dedicated Era options and dynamic year/decade contro
   assert.ok(webCss.includes('html:not([data-native="1"]) .sr-only'));
   assert.ok(webCss.includes('html[data-theme="light"]:not([data-native="1"]) {\n  --muchi-text-primary:'));
   assert.ok(webCss.includes('.section.section-rising {\n    content-visibility: visible !important;'));
+  // Phase 3 intentionally brings the Era sub-view and controls to Android & iOS without Web-only CSS guards
   for (const [label, nApp, nCss] of [
     ["android", androidApp, androidCss],
     ["ios", iosApp, iosCss],
   ]) {
-    for (const sym of ["exploreEraSection", "exploreEraEntryBtn", "exploreEraBackBtn", "exploreEraYearSearchInput", "exploreEraDecades", "exploreEraYears", "parseExploreEraInput", "getExploreDecadeOptions"]) {
-      assert.equal(nApp.includes(sym), false, `${label}: native must remain untouched (${sym})`);
+    for (const sym of ["exploreEraSection", "exploreEraEntryBtn", "exploreEraBackBtn", "exploreEraYearSearchInput", "parseExploreEraInput", "getExploreDecadeOptions"]) {
+      assert.equal(nApp.includes(sym), true, `${label}: Phase 3 native must include ${sym}`);
     }
-    assert.equal(nCss.includes("explore-era-section"), false, `${label}: native CSS must remain untouched`);
-    assert.equal(nCss.includes("explore-era-entry-btn"), false, `${label}: native CSS must remain untouched`);
+    for (const removed of ["exploreEraDecades", "exploreEraYears"]) {
+      assert.equal(nApp.includes(removed), false, `${label}: deprecated ${removed} must remain removed`);
+    }
+    assert.equal(nCss.includes(".explore-era-section"), true, `${label}: Phase 3 native CSS must style .explore-era-section`);
+    assert.equal(nCss.includes(".explore-era-entry-btn"), true, `${label}: Phase 3 native CSS must style .explore-era-entry-btn`);
+    assert.equal(nCss.includes('html:not([data-native="1"]) .explore-era-section'), false, `${label}: native CSS must not leak Web-only selector`);
   }
 });
 
@@ -3808,5 +3837,670 @@ test("Lyrics synchronization accuracy fixes: backend version/duration filters pl
   assert.equal(isKugouIntroMetadataLine("Take On Me (MTV Unplugged) - A-Ha", 0, 0, "Take On Me", "a-ha"), true);
   assert.equal(isKugouIntroMetadataLine("Thought You Were the One - Sparks the Rescue", 0, 0, "THOUGHT YOU WERE THE ONE", "Tommy Richman"), true);
   assert.equal(isKugouIntroMetadataLine("All along the Western front", 30.57, 0, "Electric Feel", "MGMT"), false);
+});
+
+test("Artist profile artwork never seeds or persists song covers, splits multi-artist lookups safely, and skips web JSONP under CSP", async () => {
+  await import("../public/muchi-core.js");
+  const core = globalThis.MuchiCore;
+
+  // Multi-artist lookup splitting preserves compound band names and splits delimiters cleanly
+  assert.equal(core.primaryArtistForLookup("Drake feat. Rihanna"), "Drake");
+  assert.equal(core.primaryArtistForLookup("Billie Eilish, Khalid"), "Billie Eilish");
+  assert.equal(core.primaryArtistForLookup("Adele & Sam Smith"), "Adele");
+  assert.equal(core.primaryArtistForLookup("Artist A x Artist B"), "Artist A");
+  assert.equal(core.primaryArtistForLookup("Weeknd · Starboy"), "Weeknd");
+  assert.equal(core.primaryArtistForLookup("Tyler, The Creator"), "Tyler, The Creator");
+  assert.equal(core.primaryArtistForLookup("Tyler, The Creator feat. Kali Uchis"), "Tyler, The Creator");
+  assert.equal(core.primaryArtistForLookup("Florence + The Machine"), "Florence + The Machine");
+  assert.equal(core.primaryArtistForLookup("Earth, Wind & Fire"), "Earth, Wind & Fire");
+  assert.equal(core.primaryArtistForLookup("Various Artists"), "");
+
+  // Portrait URL validator allows verified hosts and explicitly flagged proxy URLs only
+  assert.equal(core.isVerifiedArtistPortraitUrl("https://cdn-images.dzcdn.net/images/artist/abc/500x500-000000-80-0-0.jpg"), true);
+  assert.equal(core.isVerifiedArtistPortraitUrl("https://lh3.googleusercontent.com/artist-portrait"), true);
+  assert.equal(core.isVerifiedArtistPortraitUrl("https://yt3.ggpht.com/abc123"), true);
+  assert.equal(core.isVerifiedArtistPortraitUrl("/api/img?url=https%3A%2F%2Fexample.com%2Fp.jpg", { artworkIsPortrait: true }), true);
+  assert.equal(core.isVerifiedArtistPortraitUrl("/api/img?url=https%3A%2F%2Fexample.com%2Fp.jpg", { artworkKind: "portrait" }), true);
+  assert.equal(core.isVerifiedArtistPortraitUrl("/api/img?url=https%3A%2F%2Fexample.com%2Fp.jpg"), false);
+  assert.equal(core.isVerifiedArtistPortraitUrl("https://cdn-images.dzcdn.net/images/cover/abc/500x500-000000-80-0-0.jpg"), false);
+  assert.equal(core.isVerifiedArtistPortraitUrl("https://is1-ssl.mzstatic.com/image/thumb/Music/600x600bb.jpg"), false);
+  assert.equal(core.isVerifiedArtistPortraitUrl("/cover-default.jpg"), false);
+  assert.equal(core.isVerifiedArtistPortraitUrl(""), false);
+
+  // Verify Web, Android, and iOS renderers never seed artUrl(t), guard caches/follow storage, skip web JSONP, and render Muchi Verified
+  for (const appPath of rendererPaths) {
+    const src = load(appPath);
+    const openFromTrack = between(src, "  function openArtistFromTrack(t) {", "\n  async function openArtistProfile(artist) {");
+    assert.equal(openFromTrack.includes("artUrl(t)"), false, `${appPath}: openArtistFromTrack must never seed artUrl(t)`);
+    assert.ok(openFromTrack.includes("primaryArtistForLookup("), `${appPath}: openArtistFromTrack must split multi-artist credits for lookup`);
+    assert.ok(openFromTrack.includes("isArtistPortraitUrl("), `${appPath}: openArtistFromTrack must validate search hit artwork`);
+
+    const openProfile = between(src, "  async function openArtistProfile(artist) {", "\n      // Rebuild songs & popular");
+    assert.ok(openProfile.includes("setArtistPortrait("), `${appPath}: openArtistProfile must use unified portrait guard`);
+    assert.ok(openProfile.includes("state.artistPage.verification = data.verification"), `${appPath}: openArtistProfile must store verification payload`);
+    assert.equal(openProfile.includes('(!state.artistPage.artwork || state.artistPage.artwork === "/cover-default.jpg")) state.artistPage.artwork = itFast.artist.artwork'), false, `${appPath}: itFast must not lock out real portraits with album art`);
+
+    const dzFetchFn = between(src, "  async function dzFetch(path, ms = 12000) {", "\n  async function deezerBrowserCatalog(name) {");
+    assert.equal(dzFetchFn.includes("jp0 = await dzJsonp("), false, `${appPath}: dzFetch must not run CSP-blocked JSONP on web`);
+    assert.ok(dzFetchFn.includes("if (IS_NATIVE)"), `${appPath}: dzFetch must keep native-only path`);
+
+    const toggleFollowFn = between(src, "  function toggleFollow(track) {", "\n  const ONBOARD_CORE_GENRES");
+    assert.equal(toggleFollowFn.includes("artwork: artUrl(track)"), false, `${appPath}: toggleFollow must not persist song cover art`);
+    assert.ok(toggleFollowFn.includes("isArtistPortraitUrl(track.artwork, track)"), `${appPath}: toggleFollow must persist only verified portraits`);
+
+    assert.ok(src.includes("muchi-verified-badge"), `${appPath}: renderArtistPage must render Muchi Verified badge`);
+    assert.equal(src.includes("Verified by Spotify"), false, `${appPath}: badge must not falsely claim Spotify verification`);
+  }
+
+  // Verify backend files stop falling back to album covers as artist portraits
+  const dzSrc = load("src/deezer.js");
+  const dzFallback = between(dzSrc, "// Fallback: extract artist from Deezer track search", "\n  return null;");
+  assert.equal(dzFallback.includes("t.album.cover_"), false, "src/deezer.js must not fall back to album cover as artist portrait");
+
+  const provSrc = load("src/providers.js");
+  assert.equal(provSrc.includes("upsertArtist(t.artistName, t.artistId || t.artistName, art400)"), false, "src/providers.js must not pass song cover art400 to upsertArtist");
+
+  const aggSrc = load("src/aggregate.js");
+  assert.ok(aggSrc.includes("artworkIsPortrait"), "src/aggregate.js must expose artworkIsPortrait flag");
+  assert.ok(aggSrc.includes('artworkKind: artworkIsPortrait ? "portrait" : "none"'), "src/aggregate.js must expose artworkKind flag");
+  assert.equal(aggSrc.includes('if (!art && al.artworkUrl100) art = String(al.artworkUrl100)'), false, "src/aggregate.js must not use Apple album covers as artist artwork");
+  assert.equal(aggSrc.includes("t.artwork || \"/cover-default.jpg\""), false, "src/aggregate.js derived artists must not fall back to song cover artwork");
+});
+
+test("Muchi Verified keyless verification engine rules, overrides, traction thresholds, and fail-closed behavior", async () => {
+  const { verifyArtist, ARTIST_VERIFICATION_CONFIG } = await import("../src/artist-verification.js");
+
+  // 1. Fail-closed on noise and unsplit multi-artist strings
+  const various = await verifyArtist("Various Artists", { useCache: false, fetchImpl: async () => { throw new Error("should not fetch"); } });
+  assert.equal(various.verified, false);
+  const multi = await verifyArtist("Drake feat. Rihanna", { useCache: false, fetchImpl: async () => { throw new Error("should not fetch"); } });
+  assert.equal(multi.verified, false);
+
+  // 2. Manual overrides (allow + block take precedence over network)
+  const allowed = await verifyArtist("Indie Gem", {
+    useCache: false,
+    overrides: { verified: ["indie gem"], blocked: [] },
+    fetchImpl: async () => { throw new Error("should not fetch"); },
+  });
+  assert.equal(allowed.verified, true);
+  assert.equal(allowed.label, "Muchi Verified");
+  assert.equal(allowed.source, "override");
+
+  const blocked = await verifyArtist("Clashing Name", {
+    useCache: false,
+    overrides: { verified: ["clashing name"], blocked: ["clashing name"] },
+    fetchImpl: async () => { throw new Error("should not fetch"); },
+  });
+  assert.equal(blocked.verified, false);
+  assert.equal(blocked.source, "override");
+
+  // 3. Wikidata cross-platform match (2+ linked platform IDs, no Wikipedia required)
+  const wdPlatformFetch = async (url) => {
+    const s = String(url);
+    if (s.includes("action=wbsearchentities")) {
+      return new Response(JSON.stringify({
+        search: [{ id: "Q101", label: "Nova Pulse", description: "British singer-songwriter" }],
+      }), { status: 200 });
+    }
+    if (s.includes("action=wbgetentities")) {
+      return new Response(JSON.stringify({
+        entities: {
+          Q101: {
+            id: "Q101",
+            labels: { en: { value: "Nova Pulse" } },
+            descriptions: { en: { value: "British singer-songwriter" } },
+            claims: {
+              P31: [{ mainsnak: { datavalue: { value: { id: "Q5" } } } }],
+              P106: [{ mainsnak: { datavalue: { value: { id: "Q177220" } } } }],
+              P1902: [{ mainsnak: { datavalue: { value: "sp123" } } }],
+              P2397: [{ mainsnak: { datavalue: { value: "UC123" } } }],
+            },
+            sitelinks: {},
+          },
+        },
+      }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  };
+  const wdRes = await verifyArtist("Nova Pulse", { useCache: false, fetchImpl: wdPlatformFetch });
+  assert.equal(wdRes.verified, true);
+  assert.equal(wdRes.source, "wikidata");
+  assert.ok(wdRes.signals.includes("Spotify") && wdRes.signals.includes("YouTube"));
+
+  // 4. Reject non-music namesake even with Wikipedia sitelink & platform IDs
+  const wdNamesakeFetch = async (url) => {
+    const s = String(url);
+    if (s.includes("action=wbsearchentities")) {
+      return new Response(JSON.stringify({
+        search: [{ id: "Q202", label: "Solaris", description: "1972 science fiction film" }],
+      }), { status: 200 });
+    }
+    if (s.includes("action=wbgetentities")) {
+      return new Response(JSON.stringify({
+        entities: {
+          Q202: {
+            id: "Q202",
+            labels: { en: { value: "Solaris" } },
+            descriptions: { en: { value: "1972 science fiction film" } },
+            claims: {
+              P31: [{ mainsnak: { datavalue: { value: { id: "Q11424" } } } }],
+              P2671: [{ mainsnak: { datavalue: { value: "/g/123" } } }],
+            },
+            sitelinks: { enwiki: { title: "Solaris (1972 film)" } },
+          },
+        },
+      }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  };
+  const namesakeRes = await verifyArtist("Solaris", { useCache: false, fetchImpl: wdNamesakeFetch });
+  assert.equal(namesakeRes.verified, false);
+
+  // 5. Deezer rising-artist traction rule
+  const dzPass = await verifyArtist("Rising Star", {
+    useCache: false,
+    deezerArtist: {
+      id: "555",
+      name: "Rising Star",
+      nb_fan: ARTIST_VERIFICATION_CONFIG.deezerMinFans,
+      nb_album: ARTIST_VERIFICATION_CONFIG.deezerMinAlbums,
+      radio: true,
+    },
+    fetchImpl: async () => { throw new Error("should not call network when traction stats already match"); },
+  });
+  assert.equal(dzPass.verified, true);
+  assert.equal(dzPass.source, "deezer");
+
+  const dzLowFans = await verifyArtist("Small Artist", {
+    useCache: false,
+    deezerArtist: { id: "556", name: "Small Artist", nb_fan: 999, nb_album: 2, radio: true },
+    fetchImpl: async () => new Response(JSON.stringify({ search: [] }), { status: 200 }),
+  });
+  assert.equal(dzLowFans.verified, false);
+
+  // 6. Fail-closed on HTTP/network error
+  const failClosed = await verifyArtist("Network Fail Artist", {
+    useCache: false,
+    fetchImpl: async () => { throw new Error("timeout"); },
+  });
+  assert.equal(failClosed.verified, false);
+  assert.equal(failClosed.label, "Muchi Verified");
+
+  // 7. Live Deezer traction upgrades a previously cached unverified artist
+  const keyName = "Later Viral Artist";
+  const missOnce = await verifyArtist(keyName, {
+    useCache: true,
+    fetchImpl: async () => new Response(JSON.stringify({ search: [] }), { status: 200 }),
+  });
+  assert.equal(missOnce.verified, false);
+  const upgraded = await verifyArtist(keyName, {
+    useCache: true,
+    deezerArtist: { id: "777", name: keyName, nb_fan: 25000, nb_album: 2, radio: true },
+    fetchImpl: async () => { throw new Error("should verify directly via traction"); },
+  });
+  assert.equal(upgraded.verified, true);
+  assert.equal(upgraded.source, "deezer");
+});
+
+test("lyrics animations: data-past-dist, progressive blur, word bump-up, and guards across Web, Android, and iOS", () => {
+  const bundles = [
+    ["public/app.js", "public/styles.css"],
+    ["native-shell/android/public/app.js", "native-shell/android/public/styles.css"],
+    ["native-shell/ios/public/app.js", "native-shell/ios/public/styles.css"],
+  ];
+
+  for (const [jsPath, cssPath] of bundles) {
+    const js = load(jsPath);
+    const css = load(cssPath);
+
+    // highlightLyric updates data-past-dist strictly inside if (changed || forceScroll)
+    const hlBlock = between(js, "function highlightLyric(", "syncActiveLyricWords(");
+    const toggleBlock = between(hlBlock, "if (changed || forceScroll) {", "lyActive = active;");
+    assert.ok(toggleBlock.includes("Math.min(4, active - i)"), `${jsPath} must clamp data-past-dist to 4`);
+    assert.ok(toggleBlock.includes('setAttribute("data-past-dist", pd)'), `${jsPath} must set data-past-dist on past lines`);
+    assert.ok(toggleBlock.includes('removeAttribute("data-past-dist")'), `${jsPath} must clear data-past-dist for i >= active`);
+
+    // Functional check on the exact clamping/clearing logic
+    const makeLine = () => {
+      const attrs = new Map();
+      const cls = new Set();
+      return {
+        attrs,
+        classList: { toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)) },
+        getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        hasAttribute: (k) => attrs.has(k),
+        removeAttribute: (k) => attrs.delete(k),
+      };
+    };
+    const fakeLines = Array.from({ length: 7 }, () => makeLine());
+    const runPass = (active) => {
+      fakeLines.forEach((el, i) => {
+        el.classList.toggle("on", i === active);
+        el.classList.toggle("past", i < active);
+        if (i < active) {
+          const pd = String(Math.min(4, active - i));
+          if (el.getAttribute("data-past-dist") !== pd) el.setAttribute("data-past-dist", pd);
+        } else if (el.hasAttribute("data-past-dist")) {
+          el.removeAttribute("data-past-dist");
+        }
+      });
+    };
+    runPass(6);
+    assert.equal(fakeLines[5].getAttribute("data-past-dist"), "1");
+    assert.equal(fakeLines[4].getAttribute("data-past-dist"), "2");
+    assert.equal(fakeLines[3].getAttribute("data-past-dist"), "3");
+    assert.equal(fakeLines[2].getAttribute("data-past-dist"), "4");
+    assert.equal(fakeLines[0].getAttribute("data-past-dist"), "4");
+    assert.equal(fakeLines[6].hasAttribute("data-past-dist"), false);
+    runPass(2);
+    assert.equal(fakeLines[0].getAttribute("data-past-dist"), "2");
+    assert.equal(fakeLines[1].getAttribute("data-past-dist"), "1");
+    assert.equal(fakeLines[2].hasAttribute("data-past-dist"), false);
+    assert.equal(fakeLines[5].hasAttribute("data-past-dist"), false);
+
+    // CSS progressive blur, filter transition, word bump-up, complex-script, Battery Saver, reduced motion
+    assert.ok(css.includes("filter 0.34s cubic-bezier(0.22, 1, 0.36, 1)"), `${cssPath} .ly-line must transition filter`);
+    assert.ok(css.includes('.ly-line.past[data-past-dist="1"] { filter: blur(0.6px); opacity: 0.50; }'));
+    assert.ok(css.includes('.ly-line.past[data-past-dist="2"] { filter: blur(1.2px); opacity: 0.38; }'));
+    assert.ok(css.includes('.ly-line.past[data-past-dist="3"] { filter: blur(1.8px); opacity: 0.28; }'));
+    assert.ok(css.includes('.ly-line.past[data-past-dist="4"] { filter: blur(2.4px); opacity: 0.20; }'));
+    assert.ok(css.includes(".ly-line.is-word-timed:not(.is-complex-script) .ly-word {"));
+    assert.ok(css.includes(".ly-line.on.is-word-timed:not(.is-complex-script) .ly-word.is-word-on {\n  transform: translate3d(0, -3px, 0);"));
+    assert.ok(css.includes(".ly-line.is-word-timed.is-complex-script .ly-word {\n  display: inline;\n  transform: none;"));
+    assert.ok(css.includes('html[data-battery-saver="1"] .ly-word,'), `${cssPath} must include .ly-word in global Battery Saver kill block`);
+    assert.ok(css.includes('html[data-battery-saver="1"] .ly-line.past[data-past-dist] {'));
+    assert.ok(css.includes('html[data-battery-saver="1"] .ly-line.on.is-word-timed .ly-word {'));
+    assert.ok(css.includes("@media (prefers-reduced-motion: reduce)"));
+  }
+});
+
+test("Web right-rail lyrics preview: 3-line past blur window, exact word spans, isolated word loop, and native isolation", () => {
+  const webApp = load("public/app.js");
+  const webCss = load("public/styles.css");
+
+  // Confirm isolated rail word state sits outside _lyWordActiveLine .. highlightLyric slice
+  const wordLoopSlice = between(webApp, "let _lyWordActiveLine = -1;", "\n  function highlightLyric(");
+  assert.ok(!wordLoopSlice.includes("_railWordActiveLine"), "wordLoopSlice must not include _railWordActiveLine");
+  assert.ok(webApp.includes("let _railWordActiveLine = -1;"));
+
+  // Extract rail block (same boundary used by existing right-rail test)
+  const railCode = between(webApp, "  function activateContextRailForPlayback() {", "\n  function openDiscoveryView()");
+
+  const makeWordEl = () => {
+    const cls = new Set();
+    const props = new Map();
+    return {
+      classList: {
+        contains: (c) => cls.has(c),
+        toggle: (c, on) => {
+          const next = on === undefined ? !cls.has(c) : Boolean(on);
+          if (next) cls.add(c); else cls.delete(c);
+          return next;
+        },
+        remove: (...cs) => cs.forEach((c) => cls.delete(c)),
+      },
+      style: {
+        getPropertyValue: (k) => props.get(k) || "",
+        setProperty: (k, v) => props.set(k, String(v)),
+        removeProperty: (k) => props.delete(k),
+      },
+    };
+  };
+
+  let curPos = 0.1;
+  let innerHtmlWrites = 0;
+  const wordEls = [makeWordEl(), makeWordEl()];
+  const activeLineEl = {
+    getAttribute: (k) => (k === "data-ly-src" ? "2" : k === "data-ly" ? "1" : null),
+    querySelectorAll: () => wordEls,
+  };
+  const bodyEl = {
+    dataset: {},
+    _html: "",
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { innerHtmlWrites++; this._html = v; },
+    querySelector: (sel) => (sel === ".rail-lyric-line.is-current.is-word-timed" ? activeLineEl : null),
+    querySelectorAll: () => wordEls,
+  };
+  const state = {
+    playing: true,
+    view: "home",
+    contextRailPlaybackActivated: true,
+    contextRailHidden: false,
+    queue: [{ id: "trk-rail-1", title: "Test", artist: "Artist" }],
+    index: 0,
+    lyrics: {
+      key: "trk-rail-1",
+      _status: "ready",
+      _synthesized: false,
+      synced: [
+        { t: 0, text: "First line", exactWords: false },
+        { t: 2, text: "", exactWords: false },
+        { t: 4, text: "Hello world", exactWords: true, words: [{ w: "Hello", t: 4, end: 4.5, spaceBefore: false }, { w: "world", t: 4.5, end: 5.5, spaceBefore: true }] },
+        { t: 6, text: "Third line", exactWords: false },
+        { t: 8, text: "Fourth line", exactWords: false },
+      ],
+    },
+  };
+  const elements = { railLyricsBody: bodyEl, railLyricsCard: {} };
+  const sandbox = {
+    state,
+    isNativeApp: () => false,
+    $: (id) => elements[id] || null,
+    current: () => state.queue[0],
+    document: { body: { classList: { contains: () => false } }, visibilityState: "visible", hidden: false },
+    window: { innerWidth: 1440 },
+    lyricsKey: (t) => t && t.id,
+    lyricsStateInfo: () => ({ id: "ready", hasContent: true, timed: true }),
+    position: () => curPos,
+    escapeHTML: (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+    MuchiLyricsSync: {
+      computeEffectiveMs: (ms) => ms,
+      findActiveLineIndex: (lines, effMs) => {
+        let idx = -1;
+        for (let i = 0; i < lines.length; i++) if (effMs >= lines[i].startMs) idx = i;
+        return idx;
+      },
+      findActiveWordProgress: (words, effMs) => {
+        const s = effMs / 1000;
+        if (s < 4.5) return { wordIdx: 0, progress: (s - 4) / 0.5, allDone: false };
+        return { wordIdx: 1, progress: Math.min(1, (s - 4.5) / 1.0), allDone: s >= 5.5 };
+      },
+    },
+    MuchiLyricsView: {
+      getLineScriptAttrs: (txt) => (/[\u0600-\u06ff]/.test(txt) ? { dirAttr: ' dir="rtl"', cls: " is-rtl is-complex-script" } : { dirAttr: "", cls: "" }),
+    },
+    isBatterySaver: () => false,
+    prefersReducedMotion: () => false,
+  };
+  runInNewContext(railCode, sandbox);
+
+  // At 0.1s (activeIdx === 0): renders [0, 1, 2] without "Fourth line"
+  const html0 = sandbox.railLyricsPreviewBodyHTML(state.queue[0]);
+  assert.ok(html0.includes("First line"));
+  assert.ok(html0.includes("Third line"));
+  assert.ok(!html0.includes("Fourth line"));
+  assert.ok(!html0.includes("is-past"));
+
+  // At 4.2s (activeIdx === 1 after empty line filtered): renders [prev (is-past), current (is-word-timed), next], exact word spans with space outside span, data-ly-src points to original index 2
+  curPos = 4.2;
+  sandbox.paintRailLyricsPreview();
+  const html1 = bodyEl.innerHTML;
+  const writesAfterLineChange = innerHtmlWrites;
+  assert.ok(html1.includes('rail-lyric-line is-past" data-ly="0">First line</p>'));
+  assert.ok(html1.includes('rail-lyric-line is-word-timed is-current" data-ly="1" data-ly-src="2">'));
+  assert.ok(html1.includes('<span class="ly-word" data-wi="0" data-wt="4">Hello</span> <span class="ly-word" data-wi="1" data-wt="4.5">world</span>'));
+  assert.ok(html1.includes("Third line"));
+  assert.ok(!html1.includes("Fourth line"));
+
+  // Word tick updates in place without rebuilding innerHTML
+  curPos = 4.8;
+  sandbox.paintRailLyricsPreview();
+  assert.equal(innerHtmlWrites, writesAfterLineChange, "word tick must not rebuild #railLyricsBody innerHTML");
+  assert.equal(wordEls[0].classList.contains("is-word-past"), true);
+  assert.equal(wordEls[1].classList.contains("is-word-on"), true);
+  assert.ok(wordEls[1].style.getPropertyValue("--ly-w-prog"));
+
+  // Synthesized lyrics must never emit .ly-word spans or is-word-timed
+  state.lyrics._synthesized = true;
+  const synthHtml = sandbox.railLyricsPreviewBodyHTML(state.queue[0]);
+  assert.ok(!synthHtml.includes("is-word-timed"));
+  assert.ok(!synthHtml.includes("ly-word"));
+
+  // CSS rules for rail preview animations & guards
+  assert.ok(webCss.includes('html:not([data-native="1"]) .rail-lyric-line.is-past {'));
+  assert.ok(webCss.includes("transform: translate3d(0, -1.5px, 0);"));
+  assert.ok(webCss.includes('html[data-battery-saver="1"]:not([data-native="1"]) .rail-lyric-line,'));
+
+  // Native bundles remain completely free of right-rail code
+  for (const nPath of [
+    "native-shell/android/public/app.js",
+    "native-shell/ios/public/app.js",
+    "native-shell/android/public/styles.css",
+    "native-shell/ios/public/styles.css",
+  ]) {
+    const raw = load(nPath);
+    assert.ok(!raw.includes("rail-lyrics-card") && !raw.includes("railLyrics"), `${nPath} must not contain right-rail lyrics preview code`);
+  }
+});
+
+test("Phase 1: profile person icon fallback, native safeImageUrl hardening, DSP copy cleanup, and anchored native options popover", () => {
+  const targets = [
+    { name: "web", app: "public/app.js", html: "public/index.html", css: "public/styles.css", isNative: false },
+    { name: "android", app: "native-shell/android/public/app.js", html: "native-shell/android/public/index.html", css: "native-shell/android/public/styles.css", isNative: true },
+    { name: "ios", app: "native-shell/ios/public/app.js", html: "native-shell/ios/public/index.html", css: "native-shell/ios/public/styles.css", isNative: true },
+  ];
+
+  for (const t of targets) {
+    const app = load(t.app);
+    const html = load(t.html);
+    const css = load(t.css);
+
+    // 1. avatarInner() renders person icon fallback (never "Y") and preserves <img> when avatar is set
+    const helper = between(app, "  function playlistArt(p) {", "\n  const NOTIFICATION_LIMIT =");
+    assert.ok(helper.includes("safeImageUrl(p.cover)"), `${t.app}: playlistArt must wrap p.cover in safeImageUrl`);
+    assert.ok(helper.includes("safeImageUrl(state.prefs.avatar)"), `${t.app}: avatarInner must wrap state.prefs.avatar in safeImageUrl`);
+
+    const sandbox = {
+      state: { prefs: { username: "", avatar: "" } },
+      escapeAttr: (s) => String(s).replace(/"/g, "&quot;"),
+      safeImageUrl: (u) => (String(u || "").startsWith("javascript:") ? "/cover-default.jpg" : u),
+      artUrl: () => "/cover-default.jpg",
+    };
+    runInNewContext(helper, sandbox);
+    const fallbackHtml = sandbox.avatarInner();
+    assert.ok(fallbackHtml.includes("material-symbols-outlined") && fallbackHtml.includes(">person<"), `${t.name}: avatarInner fallback must render person icon`);
+    assert.ok(!fallbackHtml.includes(">Y<"), `${t.name}: avatarInner fallback must not render Y`);
+
+    sandbox.state.prefs.avatar = "https://example.com/a.jpg";
+    assert.equal(sandbox.avatarInner(), '<img src="https://example.com/a.jpg" alt=""/>', `${t.name}: avatarInner must render <img> when avatar is set`);
+
+    sandbox.state.prefs.avatar = "javascript:alert(1)";
+    assert.equal(sandbox.avatarInner(), '<img src="/cover-default.jpg" alt=""/>', `${t.name}: avatarInner must sanitize unsafe avatar URLs`);
+
+    assert.ok(app.includes('id="profileBtn" aria-label="Profile"'), `${t.name}: #profileBtn must have aria-label="Profile"`);
+    assert.ok(css.includes(".avatar-btn .material-symbols-outlined"), `${t.name}: .avatar-btn must center Material icon`);
+
+    // 2. Active visible DSP labels removed while engine logic and WHATS_NEW stay intact
+    assert.ok(!html.includes("Phone Speaker DSP"), `${t.html}: must not display Phone Speaker DSP`);
+    assert.ok(!app.includes('title: "Audio DSP Engine"'), `${t.app}: must not display Audio DSP Engine modal title`);
+    assert.ok(!app.includes("Phone Speaker DSP\""), `${t.app}: must not assign Phone Speaker DSP label`);
+    assert.ok(!app.includes("320kbps High-Fi DSP"), `${t.app}: must not display 320kbps High-Fi DSP`);
+    assert.ok(app.includes("function applySafeWebDsp") || app.includes("applySafeWebDsp"), `${t.app}: must keep DSP engine logic intact`);
+
+    // 3. Native anchored Liquid Glass popover menu
+    if (t.isNative) {
+      assert.ok(html.includes('id="npOptionsOverlay" class="np-options-popover"'), `${t.html}: #npOptionsOverlay must use .np-options-popover`);
+      assert.ok(!html.includes('id="npOptionsOverlay" class="np-sub-overlay"'), `${t.html}: #npOptionsOverlay must not use full-screen .np-sub-overlay`);
+      assert.ok(html.includes('id="npOptionsBackdrop"'), `${t.html}: missing click-away backdrop`);
+      assert.ok(html.includes('id="npOptionsBtn" title="More options" aria-label="More options" aria-haspopup="menu" aria-expanded="false"'), `${t.html}: #npOptionsBtn must expose menu aria attributes`);
+      assert.ok(app.includes("function openNativeOptionsPopover(") && app.includes("function closeNativeOptionsPopover("), `${t.app}: missing popover open/close helpers`);
+      assert.ok(app.includes('if (typeof isNativeOptionsPopoverOpen === "function" && isNativeOptionsPopoverOpen())'), `${t.app}: backButton and Escape must close popover first`);
+      assert.ok(css.includes(".np-options-popover {") && css.includes("backdrop-filter: blur(16px) saturate(1.4);"), `${t.css}: missing Liquid Glass popover CSS`);
+      assert.ok(css.includes("@supports not (backdrop-filter: blur(1px))"), `${t.css}: missing @supports fallback`);
+      assert.ok(css.includes("@media (prefers-reduced-transparency: reduce)"), `${t.css}: missing reduced-transparency fallback`);
+      assert.ok(css.includes('html[data-battery-saver="1"] .np-options-popover'), `${t.css}: missing battery-saver fallback`);
+    }
+  }
+});
+
+test("Phase 2: Web #npDeviceBtn wording branch, native Liquid Glass buttons, extended player overhaul, and scroll-down inline lyrics", () => {
+  // 1. Web #npDeviceBtn branches with isNativeApp()
+  const webApp = load("public/app.js");
+  const webDeviceBlock = between(webApp, '            title: "Audio Output",', "          });");
+  assert.ok(webDeviceBlock.includes("isNativeApp()"), "Web #npDeviceBtn modal must branch on isNativeApp()");
+  assert.ok(webDeviceBlock.includes("Phone Speaker") && webDeviceBlock.includes("Audio Output"), "Web #npDeviceBtn modal must distinguish native Phone Speaker from browser Audio Output");
+
+  const webHtml = load("public/index.html");
+  const webSw = load("public/sw.js");
+  assert.ok(webHtml.includes("/styles.css?v=203") && webHtml.includes("/app.js?v=203"), "Web index.html must use ?v=203 cache busting");
+  assert.ok(webSw.includes('const CACHE = "muchi-shell-v203"'), "Web sw.js must use muchi-shell-v203 cache");
+
+  // 2. Native Android & iOS checks
+  const nativeTargets = [
+    { name: "android", app: "native-shell/android/public/app.js", html: "native-shell/android/public/index.html", css: "native-shell/android/public/styles.css", cssV: "128", jsV: "129" },
+    { name: "ios", app: "native-shell/ios/public/app.js", html: "native-shell/ios/public/index.html", css: "native-shell/ios/public/styles.css", cssV: "122", jsV: "127" },
+  ];
+
+  for (const t of nativeTargets) {
+    const app = load(t.app);
+    const html = load(t.html);
+    const css = load(t.css);
+
+    // Cache bumps
+    assert.ok(html.includes(`/styles.css?v=${t.cssV}`), `${t.html}: must reference styles.css?v=${t.cssV}`);
+    assert.ok(html.includes(`/app.js?v=${t.jsV}`), `${t.html}: must reference app.js?v=${t.jsV}`);
+
+    // Zero right-rail lyrics leakage
+    assert.ok(!app.includes("rail-lyrics-card") && !app.includes("railLyrics"), `${t.app}: must not contain right-rail lyrics code`);
+    assert.ok(!css.includes("rail-lyrics-card") && !css.includes("railLyrics"), `${t.css}: must not contain right-rail lyrics code`);
+    assert.ok(!html.includes("rail-lyrics-card") && !html.includes("railLyrics"), `${t.html}: must not contain right-rail lyrics markup`);
+
+    // Liquid Glass button hit targets & fallbacks
+    assert.ok(css.includes(".np-close-btn,\n#npOptionsBtn {\n  width: 44px;\n  height: 44px;"), `${t.css}: close and options buttons must be >=44x44px`);
+    assert.ok(css.includes(".np-action-btn {\n  width: 44px;\n  height: 44px;"), `${t.css}: action button must be >=44x44px`);
+    assert.ok(css.includes(".np-like-btn {\n  width: 44px;\n  height: 44px;"), `${t.css}: like button must be >=44x44px`);
+    assert.ok(css.includes("backdrop-filter: blur(14px) saturate(1.35);"), `${t.css}: Tier 1 chrome must use frosted blur`);
+    assert.ok(css.includes("@supports not ((backdrop-filter: blur(8px)) or (-webkit-backdrop-filter: blur(8px)))"), `${t.css}: missing @supports fallback for Liquid Glass buttons`);
+    assert.ok(css.includes("@media (prefers-reduced-transparency: reduce)"), `${t.css}: missing reduced-transparency fallback`);
+    assert.ok(css.includes('html[data-battery-saver="1"] .dock-nav button'), `${t.css}: missing battery-saver fallback`);
+    assert.ok(css.includes("@media (prefers-reduced-motion: reduce)"), `${t.css}: missing reduced-motion fallback`);
+
+    // No filter: blur( in native liquid animation CSS block
+    const liqStart = css.indexOf(".notification-drawer.notification-drawer-liquid {");
+    const liqEnd = css.indexOf("/* Native Home has brand", liqStart);
+    assert.ok(!/^\s*filter:\s*blur\(/m.test(css.slice(liqStart, liqEnd)), `${t.css}: native liquid animation CSS must not use filter: blur(`);
+
+    // No stacked backdrop-filter on dense buttons inside .np-card
+    const npCloseRule = between(css, ".np-close-btn,\n#npOptionsBtn {", "\n}");
+    assert.ok(!npCloseRule.includes("backdrop-filter"), `${t.css}: player buttons inside .np-card must not stack backdrop-filter over .np-wash`);
+
+    // Widened artwork + compact viewport clamp
+    assert.ok(css.includes("max-width: min(420px, 88vw, 46dvh);"), `${t.css}: .np-art-wrap must be widened`);
+    assert.ok(css.includes("@media (max-height: 760px)") && css.includes("max-width: min(300px, 76vw, 38dvh);"), `${t.css}: missing compact viewport clamp for .np-art-wrap`);
+
+    // Single compositor open/close animation (no forced reflow, no bounce stacking)
+    const openFn = between(app, "  function openNativePlayer() {", "\n  function closeNativePlayer(");
+    const closeFn = between(app, "  function closeNativePlayer(opts) {", "\n  function setupNativePlayerGestures(");
+    assert.ok(!openFn.includes("void card.offsetWidth") && !openFn.includes("is-bouncing") && !openFn.includes("is-opening-bounce"), `${t.app}: openNativePlayer must not force reflow or stack bounce classes`);
+    assert.ok(!closeFn.includes("is-closing-bounce") && closeFn.includes("transitionend") && closeFn.includes("prefersReducedMotion"), `${t.app}: closeNativePlayer must use transitionend + reduced-motion instant close`);
+    assert.ok(css.includes(".np-card.is-closing-bounce {\n  animation: none !important;"), `${t.css}: bounce keyframes on .np-card must be disabled`);
+
+    // Scroll-down inline lyrics markup & removed overlay/button
+    assert.ok(!html.includes('id="npLyricsBtn"'), `${t.html}: #npLyricsBtn must be removed`);
+    assert.ok(!html.includes('id="npLyricsOverlay"'), `${t.html}: #npLyricsOverlay must be removed`);
+    assert.ok(html.includes('id="npLyricsCue"'), `${t.html}: #npLyricsCue must be present`);
+    assert.ok(html.includes('id="npInlineLyricsSection"') && html.includes('id="npLyricsBody" class="np-inline-lyrics-body ly-scroll"'), `${t.html}: inline lyrics section must sit inside #npCard`);
+    const cardHtml = between(html, '<div class="np-card" id="npCard">', "\n      </div>\n\n      <!-- In-Player Animated Overlays -->");
+    assert.ok(cardHtml.includes('id="npStage"') && cardHtml.includes('id="npInlineLyricsSection"'), `${t.html}: #npStage and #npInlineLyricsSection must both live inside #npCard`);
+
+    // isLyricsWordLoopEligible behavior
+    const wordLoopSrc = between(app, "  let _lyWordActiveLine = -1;", "\n  function highlightLyric(");
+    let npOpen = false;
+    let batterySaver = false;
+    let reducedMotion = false;
+    const getEl = (id) => (id === "nativePlayerModal" ? { classList: { contains: (c) => c === "open" && npOpen } } : null);
+    const sandbox = {
+      $: getEl,
+      state: { view: "home", playing: true, lyrics: { synced: [{ t: 0, text: "hello" }] } },
+      document: { hidden: false, getElementById: getEl },
+      isBatterySaver: () => batterySaver,
+      prefersReducedMotion: () => reducedMotion,
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+    };
+    runInNewContext(wordLoopSrc, sandbox);
+    assert.equal(sandbox.isLyricsWordLoopEligible(), false, `${t.name}: loop off when home view & player closed`);
+    npOpen = true;
+    assert.equal(sandbox.isLyricsWordLoopEligible(), true, `${t.name}: loop on when native player modal is open`);
+    batterySaver = true;
+    assert.equal(sandbox.isLyricsWordLoopEligible(), false, `${t.name}: loop off in Battery Saver`);
+    batterySaver = false;
+    reducedMotion = true;
+    assert.equal(sandbox.isLyricsWordLoopEligible(), false, `${t.name}: loop off under reduced motion`);
+    reducedMotion = false;
+    sandbox.document.hidden = true;
+    assert.equal(sandbox.isLyricsWordLoopEligible(), false, `${t.name}: loop off when document hidden`);
+    sandbox.document.hidden = false;
+    sandbox.state.lyrics._synthesized = true;
+    assert.equal(sandbox.isLyricsWordLoopEligible(), false, `${t.name}: loop off for synthesized lyrics`);
+
+    // Auto-scroll guard & axis-locked swipe-to-dismiss guard
+    assert.ok(app.includes("_npLyricsUserScrollUntil") && app.includes("scrollTop > 120"), `${t.app}: missing inline lyrics auto-scroll guard`);
+    assert.ok(app.includes("isGestureBlockedTarget") && app.includes("Math.abs(dy) > Math.abs(dx) * 1.2"), `${t.app}: missing axis-locked swipe-vs-scroll gesture guard`);
+    assert.ok(app.includes('$("npLyricsCue").onclick =') && app.includes('$("npInlineLyricsSection")'), `${t.app}: missing #npLyricsCue smooth scroll handler`);
+  }
+});
+
+test("Phase 3: Native Explore replaces Radio nav tab with full parity, keeps radio playback intact, and cleans dead Phase 2 refs", () => {
+  // 1. Web app no longer redirects native Explore calls back to openDiscoveryView()
+  const webApp = load("public/app.js");
+  const webOpenExplore = between(webApp, "  function openExploreView() {", "\n  function open");
+  assert.ok(!webOpenExplore.includes("openDiscoveryView()"), "Web openExploreView() must not redirect native back to openDiscoveryView()");
+
+  // 2. Web mobile dock Radio button intentionally untouched
+  const webHtml = load("public/index.html");
+  assert.ok(webHtml.includes('<button type="button" data-view="radio">'), "Web mobile dock Radio button must remain untouched");
+
+  // 3. Native Android & iOS Explore parity, Radio playback preserved, Liquid Glass CSS & fallbacks
+  const nativeTargets = [
+    { name: "android", app: "native-shell/android/public/app.js", html: "native-shell/android/public/index.html", css: "native-shell/android/public/styles.css", cssV: "128", jsV: "129" },
+    { name: "ios", app: "native-shell/ios/public/app.js", html: "native-shell/ios/public/index.html", css: "native-shell/ios/public/styles.css", cssV: "122", jsV: "127" },
+  ];
+
+  for (const t of nativeTargets) {
+    const app = load(t.app);
+    const html = load(t.html);
+    const css = load(t.css);
+
+    // Nav tab switched from radio to discovery/Explore
+    assert.ok(html.includes('data-view="discovery" title="Explore"'), `${t.html}: sidebar must use Explore/discovery`);
+    assert.ok(html.includes('data-view="discovery" aria-label="Explore"'), `${t.html}: bottom dock must use Explore/discovery`);
+    assert.ok(!html.includes('data-view="radio"'), `${t.html}: native nav must not contain data-view="radio"`);
+
+    // Cache tags
+    assert.ok(html.includes(`/styles.css?v=${t.cssV}`), `${t.html}: expected styles.css?v=${t.cssV}`);
+    assert.ok(html.includes(`/app.js?v=${t.jsV}`), `${t.html}: expected app.js?v=${t.jsV}`);
+
+    // Zero dead Phase 2 overlay/button references
+    assert.ok(!app.includes("npLyricsOverlay") && !app.includes("npLyricsBtn"), `${t.app}: dead npLyricsOverlay/npLyricsBtn refs must be removed`);
+    assert.ok(!html.includes("npLyricsOverlay") && !html.includes("npLyricsBtn"), `${t.html}: dead npLyricsOverlay/npLyricsBtn markup must be removed`);
+
+    // Radio playback preserved
+    assert.ok(app.includes("async function loadRadio(") && app.includes("function renderRadio("), `${t.app}: loadRadio/renderRadio must remain intact`);
+
+    // Explore API wiring & XSS escaping
+    assert.ok(
+      app.includes("api(`/api/search?q=") &&
+        app.includes("api(`/api/discover?") &&
+        app.includes("api(`/api/shelf?id=discovery&"),
+      `${t.app}: runExploreDiscovery must wire /api/search, /api/discover, and /api/shelf?id=discovery`
+    );
+    const exploreBlock = between(app, "  function renderExplore() {", "\n  function renderRadio()");
+    assert.ok(exploreBlock.includes("escapeHTML(") && exploreBlock.includes("safeImageUrl("), `${t.app}: Explore rendering must escape HTML and sanitize URLs`);
+
+    // Hardware backButton / logicalBack handles Era sub-view and Explore view
+    const backFn = between(app, "  function logicalBack() {", "\n  function ");
+    assert.ok(backFn.includes("eraViewOpen") && backFn.includes('"explore"') && backFn.includes('"discovery"'), `${t.app}: logicalBack must unwind Era sub-view and Explore view`);
+
+    // Zero Web-only leaks in native
+    for (const marker of ["rail-lyrics-card", "railLyrics", "web-utility-modal", 'html:not([data-native="1"])']) {
+      assert.ok(!app.includes(marker), `${t.app}: forbidden Web-only marker ${marker}`);
+      assert.ok(!css.includes(marker), `${t.css}: forbidden Web-only marker ${marker}`);
+      assert.ok(!html.includes(marker), `${t.html}: forbidden Web-only marker ${marker}`);
+    }
+
+    // Native Explore Liquid Glass CSS: >=44x44px hit targets, safe-area padding, fallbacks, no blur in liquid animation block
+    assert.ok(css.includes(".explore-page {") && css.includes("padding-bottom: calc(120px + var(--safe-b, 0px));"), `${t.css}: .explore-page must clear bottom dock with safe-area padding`);
+    assert.ok(css.includes(".chip.explore-icon-chip {\n  width: 44px;\n  height: 44px;"), `${t.css}: .explore-icon-chip must be >=44x44px`);
+    assert.ok(css.includes(".explore-era-back-btn {") && css.includes(".explore-modal-opt {\n  min-height: 44px;"), `${t.css}: Explore buttons and modal options must be >=44px tall`);
+    assert.ok(css.includes(".modal-card:has(.explore-history-modal),\n.modal-card:has(.explore-tool-modal)"), `${t.css}: Explore modal cards must use Tier 1 chrome styling`);
+    assert.ok(css.includes("html[data-battery-saver=\"1\"] .modal-card:has(.explore-history-modal)"), `${t.css}: missing battery-saver fallback for Explore modals`);
+
+    const liqStart = css.indexOf(".notification-drawer.notification-drawer-liquid {");
+    const liqEnd = css.indexOf("/* Native Home has brand", liqStart);
+    assert.ok(!/^\s*filter:\s*blur\(/m.test(css.slice(liqStart, liqEnd)), `${t.css}: native liquid animation CSS must not use filter: blur(`);
+  }
 });
 

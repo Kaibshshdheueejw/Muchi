@@ -42,6 +42,7 @@ import {
   resolveRisingPlaylistById,
   risingCanonicalSig,
 } from "./rising-playlists.js";
+import { verifyArtist, ARTIST_VERIFICATION_CONFIG } from "./artist-verification.js";
 
 const take = (r) => {
   if (!r) return [];
@@ -1214,7 +1215,7 @@ export async function handleSearch(env, url) {
         const cand = candidates[ci];
         const cf = fold(cand);
         if (!cf || cf.length < 2) continue;
-        const useArt = (ci === 0 && t.artistPicture) ? t.artistPicture : (t.artwork || "/cover-default.jpg");
+        const useArt = (ci === 0 && t.artistPicture && isRealArtistPhoto(t.artistPicture)) ? t.artistPicture : "";
         const useId = (ci === 0 && t.artistId)
           ? `artist:${t.source || "deezer"}:${t.artistId}`
           : `artist:${t.source || "youtube"}:${cand}`;
@@ -2353,7 +2354,6 @@ export async function handleArtist(url) {
             if (idMatchesArtist) {
               for (const al of rows) {
                 if (al.wrapperType !== "collection" && al.collectionType !== "Album") continue;
-                if (!art && al.artworkUrl100) art = String(al.artworkUrl100).replace("100x100bb", "600x600bb");
                 alb.push({
                   id: `album:${al.collectionId}`,
                   kind: "playlist",
@@ -2395,7 +2395,7 @@ export async function handleArtist(url) {
             const pack = await itunesSearch(q || name);
             const matchedArt = (pack.artists || []).find((a) => matchesTargetArtist(a.name))
               || (pack.artists || []).find((a) => foldName(a.name) === targetFold);
-            if (!art && matchedArt) art = matchedArt.artwork;
+            if (!art && matchedArt && /dzcdn\.net\/images\/artist|googleusercontent\.com|ggpht\.com/i.test(String(matchedArt.artwork || ""))) art = matchedArt.artwork;
             if (!nm && matchedArt) nm = matchedArt.name;
             songs = (pack.songs || []).filter((t) => matchesTargetArtist(t.artist));
             if (!alb.length) alb = (pack.playlists || []).filter((p) => matchesTargetArtist(p.artist));
@@ -2424,8 +2424,29 @@ export async function handleArtist(url) {
           return null;
         }
       })();
-      const [ap, ytRows, dz] = await Promise.all([appleJob, ytJob, dzJob]);
-      artwork = ap.art || "";
+      // Run keyless verification in parallel so it doesn't stall artwork/tracks
+      const isPortraitUrl = (u) => /dzcdn\.net\/images\/artist|googleusercontent\.com|ggpht\.com/i.test(String(u || ""));
+      const verifyJob = raceTimeout(
+        verifyArtist(artistName || q || name, {}),
+        ARTIST_VERIFICATION_CONFIG.timeoutMs + 400,
+        {
+          verified: false,
+          label: ARTIST_VERIFICATION_CONFIG.label,
+          reason: "Verification timed out",
+          signals: [],
+          source: "timeout",
+          checkedAt: new Date().toISOString(),
+        }
+      ).catch(() => ({
+        verified: false,
+        label: ARTIST_VERIFICATION_CONFIG.label,
+        reason: "Verification unavailable",
+        signals: [],
+        source: "none",
+        checkedAt: new Date().toISOString(),
+      }));
+      const [ap, ytRows, dz, earlyVerification] = await Promise.all([appleJob, ytJob, dzJob, verifyJob]);
+      artwork = isPortraitUrl(ap.art) ? ap.art : "";
       if (ap.nm && matchesTargetArtist(ap.nm)) artistName = ap.nm;
       albums = ap.alb;
       const normKey = (t) => `${canonSongTitle(t.title || "")}|${canonPrimaryArtist(t.artist || artistName || "")}`;
@@ -2440,7 +2461,7 @@ export async function handleArtist(url) {
       };
       const dzValid = dz && (!dz.artist.name || matchesTargetArtist(dz.artist.name));
       if (dzValid) {
-        if (dz.artist.artwork && (!artwork || !/dzcdn\.net\/images\/artist|googleusercontent\.com/i.test(artwork))) {
+        if (dz.artist.artwork && isPortraitUrl(dz.artist.artwork) && !isPortraitUrl(artwork)) {
           artwork = dz.artist.artwork;
         }
         if (dz.artist.name && matchesTargetArtist(dz.artist.name)) artistName = dz.artist.name;
@@ -2471,9 +2492,31 @@ export async function handleArtist(url) {
       // 2-hour mixes and other non-songs never reach the profile.
       songs = strictSongs(songs);
       if (!songs.length && !albums.length) throw new Error("artist upstream empty");
+      let verification = earlyVerification;
+      if ((!verification || !verification.verified) && dzValid && dz.artist) {
+        verification = await raceTimeout(
+          verifyArtist(artistName || q || name, { deezerArtist: dz.artist }),
+          ARTIST_VERIFICATION_CONFIG.timeoutMs + 200,
+          verification
+        ).catch(() => verification);
+      }
+      if (!verification || typeof verification.verified !== "boolean") {
+        verification = {
+          verified: false,
+          label: ARTIST_VERIFICATION_CONFIG.label,
+          reason: "Verification unavailable",
+          signals: [],
+          source: "none",
+          checkedAt: new Date().toISOString(),
+        };
+      }
+      const artworkIsPortrait = Boolean(artwork && isPortraitUrl(artwork));
       return {
         name: artistName || q || name,
-        artwork,
+        artwork: artworkIsPortrait ? artwork : "",
+        artworkIsPortrait,
+        artworkKind: artworkIsPortrait ? "portrait" : "none",
+        verification,
         popular: songs.slice(0, 20),
         songs: songs.slice(0, 500),
         albums: albums.slice(0, 300),
@@ -2486,7 +2529,24 @@ export async function handleArtist(url) {
     if (data) return json(200, data);
     // Every upstream failed: honest thin response — the client tops up via
     // /api/search so the profile never opens blank.
-    return json(200, { name: name || q, artwork: "", songs: [], albums: [], tracks: [], latest: null });
+    return json(200, {
+      name: name || q,
+      artwork: "",
+      artworkIsPortrait: false,
+      artworkKind: "none",
+      verification: {
+        verified: false,
+        label: ARTIST_VERIFICATION_CONFIG.label,
+        reason: "Verification unavailable",
+        signals: [],
+        source: "none",
+        checkedAt: new Date().toISOString(),
+      },
+      songs: [],
+      albums: [],
+      tracks: [],
+      latest: null,
+    });
   }
 
   let audius = [];
